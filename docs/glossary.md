@@ -59,8 +59,8 @@ and the nearest R or statistics idea. Add a row whenever a new term comes up.
 | Early stopping, patience | Stop when the validation score (here ROC AUC) hasn't improved for `patience` epochs, and go back to the best epoch's weights | `fit`, `patience` | |
 | Hyperparameter | A setting we choose rather than the model learning it: hidden size, dropout, learning rate, batch size | `configs/experiments/` | tuning parameter |
 | Grid search | Try every combination of hyperparameter values, each on every fold; the best mean validation ROC AUC wins | lists in experiment configs; `grid_settings` (sklearn `ParameterGrid`) and `cross_validate` in `train/run.py` | `expand.grid()` + a loop |
-| Seed | Fixed starting point for random numbers, so runs are reproducible. Reset before every model, so each setting and fold can be rerun on its own | `1984`; `torch.manual_seed` in `train_one_fold` | `set.seed()` |
-| Checkpoint, `state_dict` | The saved weights of a trained model (`.pt` file) | `runs/<experiment>/` | `saveRDS(model)` |
+| Seed | Fixed starting point for random numbers, so runs are reproducible. Reset before every model, so each setting and fold can be rerun on its own | `1984`; `torch.manual_seed` in `new_model` | `set.seed()` |
+| Checkpoint, `state_dict` | The saved weights of a trained model (`.pt` file): every layer's numbers, by layer name. Loading them needs the same architecture and hidden size, built first, then `load_state_dict` | `runs/<experiment>/model.pt`, written by `train_final_model` | `saveRDS(coef(model))` |
 | `torch.no_grad()` | Switches off gradient tracking when only predicting: faster, less memory | `train/loop.py` | |
 | Device, GPU, CUDA | Where tensors and computations live. GPU = graphics card, much faster for networks; CUDA = NVIDIA's GPU platform | `device: auto`, `choose_device` | |
 
@@ -76,8 +76,9 @@ historical_data (all 563,475 pixels)
     └── validation (1 fold)   early stopping and choosing settings
 ```
 
-After the 5 rounds, the chosen setting retrains on the whole pool, then
-scores once on test.
+After the 5 rounds, the chosen setting retrains on the whole pool, for the
+median of its folds' best epochs (no validation fold is left to stop on),
+then scores once on test (`train_final_model` in `run.py`).
 
 | Term | Plain meaning | In our code | R / stats analogy |
 |---|---|---|---|

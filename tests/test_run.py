@@ -1,5 +1,5 @@
 """Tests for edf_dnn.train.run: run folder, configs, pixel table, splits (step a),
-training on the folds and saving the results (step b).
+training on the folds and saving the results (step b), the final model (step c).
 
 All writing goes to pytest's temporary folders, never to the real runs/.
 Run with:  pixi run test
@@ -15,8 +15,11 @@ from rasterio.transform import from_origin
 from sklearn.preprocessing import MinMaxScaler
 
 import edf_dnn.train.run as run
-from edf_dnn.data.splits import assign_folds
-from edf_dnn.models import ARCHITECTURES
+from edf_dnn.data.batching import batch_loader, table_to_tensors
+from edf_dnn.data.normalise import load_scaler
+from edf_dnn.data.splits import assign_folds, hold_out_test
+from edf_dnn.models import ARCHITECTURES, get_architecture
+from edf_dnn.train.loop import predict_probabilities
 from edf_dnn.train.run import (
     REPO_ROOT,
     cross_validate,
@@ -24,6 +27,7 @@ from edf_dnn.train.run import (
     load_pixel_table,
     prepare_run_folder,
     save_splits,
+    train_final_model,
     train_one_fold,
 )
 
@@ -228,3 +232,104 @@ def test_results_are_saved_after_every_fold(tmp_path, monkeypatch):
         cross_validate(make_pool(), EXPERIMENT, FOLD_DATA, CPU, tmp_path)
 
     assert len(pd.read_csv(tmp_path / "cv_folds.csv")) == 1
+
+
+# ---------------------------------------------------------------------------
+# Step (c): the final model, on a finished run folder of 360 made-up pixels
+# ---------------------------------------------------------------------------
+TWO_SETTINGS = {**EXPERIMENT, "model": {**EXPERIMENT["model"], "hidden_size": [4, 8]}}
+
+
+def make_finished_run(run_dir, monkeypatch):
+    """A run folder after steps (a) and (b), as train_final_model expects to find it.
+
+    load_pixel_table is swapped for one that returns the made-up pixels.
+    Returns the pool and test pixels.
+    """
+    historical_data = make_pool(360).drop(columns="fold")
+    pool, test = hold_out_test(historical_data, "burned01", 0.2, seed=1984)
+    pool["fold"] = assign_folds(pool, "burned01", FOLD_DATA["n_folds"], seed=1984)
+    run_dir.mkdir()
+    with open(run_dir / "config.yaml", "w") as file:
+        yaml.safe_dump({"experiment": TWO_SETTINGS, "data": FOLD_DATA}, file)
+    save_splits(pool, test, run_dir)
+    cross_validate(pool, TWO_SETTINGS, FOLD_DATA, CPU, run_dir)
+    monkeypatch.setattr(run, "load_pixel_table", lambda data: historical_data)
+    return pool, test
+
+
+def test_final_model_trains_the_best_setting_and_scores_only_test_pixels(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    _, test = make_finished_run(run_dir, monkeypatch)
+
+    test_results = train_final_model(run_dir, CPU)
+
+    best_row = pd.read_csv(run_dir / "cv_results.csv").iloc[0]   # best mean validation ROC AUC
+    assert test_results["hidden_size"] == best_row["hidden_size"]
+    assert test_results["epochs"] == round(best_row["best_epoch_median"])
+    assert len(pd.read_csv(run_dir / "final_history.csv")) == test_results["epochs"]
+    test_predictions = pd.read_parquet(run_dir / "test_predictions.parquet")
+    assert sorted(test_predictions["cell_id"]) == sorted(test["cell_id"])
+    saved_results = pd.read_csv(run_dir / "test_results.csv")
+    assert saved_results.loc[0, "test_roc_auc"] == pytest.approx(test_results["test_roc_auc"])
+
+
+def test_final_scaler_is_fitted_on_the_whole_pool_and_nothing_else(tmp_path, monkeypatch):
+    # Not on test pixels (leakage), and not on the downsampled pixels only
+    run_dir = tmp_path / "finished_run"
+    pool, _ = make_finished_run(run_dir, monkeypatch)
+    fitted_on = []
+
+    class RecordingScaler(MinMaxScaler):
+        """MinMaxScaler that keeps a copy of what it was fitted on."""
+        def fit(self, features, *arguments, **keywords):
+            fitted_on.append(features.copy())
+            return super().fit(features, *arguments, **keywords)
+
+    monkeypatch.setattr(run, "MinMaxScaler", RecordingScaler)
+    # A class made inside a test can't be pickled; saving is checked in the next test
+    monkeypatch.setattr(run, "save_scaler", lambda scaler, run_dir: None)
+    train_final_model(run_dir, CPU)
+
+    # Matched by value: the made-up predictors are random decimals, so no two pixels share one
+    assert sorted(fitted_on[0]["first"]) == sorted(pool["first"])
+
+
+def test_saved_model_and_scaler_reproduce_the_test_predictions(tmp_path, monkeypatch):
+    # What predict.py will do: rebuild the model from model.pt and scaler.pkl alone
+    run_dir = tmp_path / "finished_run"
+    _, test = make_finished_run(run_dir, monkeypatch)
+    test_results = train_final_model(run_dir, CPU)
+
+    architecture = get_architecture(TWO_SETTINGS["model"]["architecture"])
+    model = architecture(2, test_results["hidden_size"], test_results["dropout"])
+    model.load_state_dict(torch.load(run_dir / "model.pt"))
+    scaler = load_scaler(run_dir)
+    loader = batch_loader(table_to_tensors(test, FOLD_DATA["variables"], scaler), 64, shuffle=False)
+    reloaded = predict_probabilities(model, loader, CPU)
+
+    saved = pd.read_parquet(run_dir / "test_predictions.parquet")
+    compared = saved.merge(reloaded, on="cell_id", suffixes=("_saved", "_reloaded"))
+    assert len(compared) == len(test)
+    assert np.allclose(compared["probability_saved"], compared["probability_reloaded"])
+
+
+def test_final_model_waits_for_cross_validation_to_finish(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+    folds = pd.read_csv(run_dir / "cv_folds.csv")
+    folds.iloc[:-1].to_csv(run_dir / "cv_folds.csv", index=False)   # as if the last fold were still running
+
+    with pytest.raises(RuntimeError, match="finish it"):
+        train_final_model(run_dir, CPU)
+    assert not (run_dir / "model.pt").exists()
+
+
+def test_final_model_refuses_data_that_changed_since_the_run(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+    one_pixel_fewer = run.load_pixel_table(None).iloc[1:]
+    monkeypatch.setattr(run, "load_pixel_table", lambda data: one_pixel_fewer)
+
+    with pytest.raises(ValueError, match="no longer matches"):
+        train_final_model(run_dir, CPU)

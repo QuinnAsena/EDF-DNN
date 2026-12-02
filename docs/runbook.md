@@ -78,6 +78,32 @@ On a GPU machine (e.g. NCAR Casper): `pixi install -e cuda`, then `pixi run -e c
 - Restart the console when things get weird: click the bin icon on the
   terminal, then Shift+Enter starts a fresh one.
 
+## Running an experiment
+
+A real grid takes hours, so start it in the background with a log file. The
+log sits next to the run folder, not in it: `run.py` replaces that folder.
+Commit first, so the run's `git_commit.txt` names a commit with no
+uncommitted changes. Set Windows sleep to "never" while it runs: WSL pauses
+when Windows sleeps.
+
+```bash
+nohup setsid pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml > runs/mlp_two_layer.log 2>&1 < /dev/null &
+tail -f runs/mlp_two_layer.log            # one line per finished fold; Ctrl+C stops watching, not the run
+ps aux | grep "[e]df_dnn.train.run"       # is it still running?
+```
+
+`nohup` and `setsid` detach the run from the terminal, so closing the
+terminal (or VS Code) doesn't stop it. The cv_ files in the run folder are
+rewritten after every fold, so they can be opened while the grid runs.
+
+Step (c), the final model, runs at the end on its own. To run only step (c)
+on a folder whose cross-validation has finished (e.g. a grid started before
+step (c) existed), add `--final-only`:
+
+```bash
+pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --final-only
+```
+
 ## Checking the pipeline step by step
 
 Scripts in `manual_zone/scratch/`, in pipeline order, to step through with

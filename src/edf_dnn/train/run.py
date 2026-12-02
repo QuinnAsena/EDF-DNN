@@ -2,23 +2,29 @@
 
 Usage (from the repo root):
     pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml
+    pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --final-only
 
 Reads the experiment config plus configs/data.yaml, and writes everything to
 runs/<experiment name>/. If that folder already exists, the run stops unless
-the config sets `overwrite: true`.
+the config sets `overwrite: true`. With --final-only, only step (c) runs, on
+the existing run folder, once its cross-validation has finished.
 
-Built in three steps (see docs/TODO.md):
-  (a) configs, run folder, pixel table, test set and folds   <- done
-  (b) every hyperparameter setting on every fold             <- done
-  (c) final retrain on the whole pool, scored once on the test set
+Three steps:
+  (a) configs, run folder, pixel table, test set and folds
+  (b) every hyperparameter setting on every fold
+  (c) final model: the best setting retrained on the whole pool, scored once on the test set
 
-Files in runs/<name>/ so far:
-  config.yaml, git_commit.txt  what produced the run
-  splits.csv                   test pixels, and each other pixel's fold
-  cv_folds.csv                 one row per setting and fold: best epoch, minutes, validation metrics
-  cv_results.csv               one row per setting: mean and sd over its folds, best setting first
-  cv_history.csv               every epoch of every setting and fold (learning curves)
-  cv_predictions.parquet       every validation pixel's probability, per setting and fold
+Files in runs/<name>/:
+  config.yaml, git_commit.txt  (a) what produced the run
+  splits.csv                   (a) test pixels, and each other pixel's fold
+  cv_folds.csv                 (b) one row per setting and fold: best epoch, minutes, validation metrics
+  cv_results.csv               (b) one row per setting: mean and sd over its folds, best setting first
+  cv_history.csv               (b) every epoch of every setting and fold (learning curves)
+  cv_predictions.parquet       (b) every validation pixel's probability, per setting and fold
+  model.pt, scaler.pkl         (c) the final model's weights and its scaler (what predict.py loads)
+  final_history.csv            (c) the final model's training loss per epoch
+  test_predictions.parquet     (c) every test pixel's probability
+  test_results.csv             (c) one row: the setting, its epochs, the test metrics
 The cv_ files are rewritten after every fold, so a crash loses only the fold in progress.
 """
 
@@ -37,9 +43,10 @@ from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import batch_loader, table_to_tensors
 from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.normalise import save_scaler
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 from edf_dnn.models import get_architecture
-from edf_dnn.train.loop import choose_device, fit, predict_probabilities
+from edf_dnn.train.loop import choose_device, fit, predict_probabilities, train_one_epoch
 from edf_dnn.train.metrics import compute_metrics
 
 # The repo's top folder, found from this file's location
@@ -124,6 +131,40 @@ def grid_settings(experiment):
     }))
 
 
+def prepare_loaders(training, evaluation, experiment, data):
+    """Scale, downsample and batch: one recipe for every fold and for the final model.
+
+    `training` is a fold's training pixels (or the whole pool); `evaluation` is
+    its validation fold (or the test set).
+
+    Returns the scaler, the training loader and the evaluation loader.
+    """
+    target, variables = data["target"], data["variables"]
+    # Scaler from the training pixels only, all of them (before downsampling),
+    # then applied unchanged to the evaluation pixels
+    scaler = MinMaxScaler().fit(training[variables])
+    balanced = downsample(training, target, data["random_seed"])
+    batch_size = experiment["training"]["batch_size"]
+    training_loader = batch_loader(table_to_tensors(balanced, variables, scaler, target),
+                                   batch_size, shuffle=True)
+    evaluation_loader = batch_loader(table_to_tensors(evaluation, variables, scaler, target),
+                                     batch_size, shuffle=False)
+    return scaler, training_loader, evaluation_loader
+
+
+def new_model(setting, experiment, data, device):
+    """A fresh model for one hyperparameter setting, with its optimizer and loss function."""
+    # Reset the random numbers before every model, like set.seed() before each
+    # model in R: starting weights, batch order and dropout are then the same
+    # whatever order the settings and folds run in, so any one can be rerun alone
+    torch.manual_seed(data["random_seed"])
+    architecture = get_architecture(experiment["model"]["architecture"])
+    model = architecture(len(data["variables"]), setting["hidden_size"], setting["dropout"]).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=setting["learning_rate"])
+    loss_function = torch.nn.BCEWithLogitsLoss()
+    return model, optimizer, loss_function
+
+
 def train_one_fold(pool, fold, setting, experiment, data, device):
     """Train a fresh model on every fold but `fold`, then predict the pixels of `fold`.
 
@@ -135,27 +176,11 @@ def train_one_fold(pool, fold, setting, experiment, data, device):
     best_epoch  : the epoch whose weights the model kept
     predictions : cell_id, label, probability for every validation pixel
     """
-    target, variables, seed = data["target"], data["variables"], data["random_seed"]
     training_settings = experiment["training"]
     training, validation = pool[pool["fold"] != fold], pool[pool["fold"] == fold]
-
-    # Scaler from this fold's training pixels only, all of them (before downsampling)
-    scaler = MinMaxScaler().fit(training[variables])
-    balanced = downsample(training, target, seed)
-    batch_size = training_settings["batch_size"]
-    training_loader = batch_loader(table_to_tensors(balanced, variables, scaler, target),
-                                   batch_size, shuffle=True)
-    validation_loader = batch_loader(table_to_tensors(validation, variables, scaler, target),
-                                     batch_size, shuffle=False)
-
-    # Reset the random numbers before every model, like set.seed() before each
-    # model in R: starting weights, batch order and dropout are then the same
-    # whatever order the settings and folds run in, so any one can be rerun alone
-    torch.manual_seed(seed)
-    architecture = get_architecture(experiment["model"]["architecture"])
-    model = architecture(len(variables), setting["hidden_size"], setting["dropout"]).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=setting["learning_rate"])
-    loss_function = torch.nn.BCEWithLogitsLoss()
+    # The fold's scaler isn't needed afterwards (_ = ignore it)
+    _, training_loader, validation_loader = prepare_loaders(training, validation, experiment, data)
+    model, optimizer, loss_function = new_model(setting, experiment, data, device)
 
     history, best_epoch = fit(model, training_loader, validation_loader, loss_function,
                               optimizer, device, training_settings["max_epochs"],
@@ -228,8 +253,89 @@ def cross_validate(pool, experiment, data, device, run_dir):
     return summary
 
 
-def main(experiment_path):
+def train_final_model(run_dir, device):
+    """Step (c): retrain the best setting on the whole pool, then score the test set once.
+
+    Everything comes from the run folder (config.yaml, splits.csv, the cv_
+    files), so the result is the same straight after cross-validation or a
+    day later with --final-only.
+
+    Returns test_results: the setting, its epochs and minutes, and the test metrics.
+    """
+    with open(run_dir / "config.yaml") as file:
+        saved_config = yaml.safe_load(file)
+    experiment, data = saved_config["experiment"], saved_config["data"]
+
+    # Cross-validation must be complete, or the "best" setting is only the best so far
+    folds_done = len(pd.read_csv(run_dir / "cv_folds.csv"))
+    folds_expected = len(grid_settings(experiment)) * data["n_folds"]
+    if folds_done != folds_expected:
+        raise RuntimeError(f"Cross-validation has {folds_done} of {folds_expected} folds; "
+                           "finish it before the final model")
+
+    # The winner: cv_results.csv is sorted best mean validation ROC AUC first.
+    # Its values come back as decimals (256.0), hence int() and float()
+    best_row = pd.read_csv(run_dir / "cv_results.csv").iloc[0]
+    setting = {"hidden_size": int(best_row["hidden_size"]), "dropout": float(best_row["dropout"]),
+               "learning_rate": float(best_row["learning_rate"])}
+    # No pixels are left to stop on, so the number of epochs comes from
+    # cross-validation: the median of the folds' best epochs (one odd fold
+    # can't pull it; the mean is saved alongside, to compare)
+    epochs = int(round(best_row["best_epoch_median"]))
+
+    # Pool and test pixels exactly as in steps (a) and (b), matched by cell_id
+    splits = pd.read_csv(run_dir / "splits.csv")
+    historical_data = load_pixel_table(data).merge(splits, on="cell_id")   # like dplyr::inner_join()
+    if len(historical_data) != len(splits):
+        raise ValueError("The pixel table no longer matches splits.csv: the data changed since this run")
+    pool = historical_data[historical_data["split"] != "test"]
+    test = historical_data[historical_data["split"] == "test"]
+
+    # The same recipe as one fold: the whole pool takes the place of the
+    # training folds, the test set the place of the validation fold
+    print(f"Final model: setting {int(best_row['setting'])} {setting}, {epochs} epochs "
+          f"on all {len(pool):,} pool pixels (downsampled)", flush=True)
+    scaler, training_loader, test_loader = prepare_loaders(pool, test, experiment, data)
+    model, optimizer, loss_function = new_model(setting, experiment, data, device)
+
+    # A fixed number of epochs and no early stopping: the test set must not
+    # steer training in any way, or its score would flatter the model
+    started = time.perf_counter()
+    training_losses = []
+    for epoch in range(epochs):
+        training_losses.append(train_one_epoch(model, training_loader, loss_function, optimizer, device))
+    minutes = (time.perf_counter() - started) / 60
+
+    # What predict.py will load: the weights (a state_dict: every layer's
+    # numbers, by name, like saveRDS() of the coefficients) and the scaler
+    torch.save(model.state_dict(), run_dir / "model.pt")
+    save_scaler(scaler, run_dir)
+
+    # The test set, scored once
+    test_predictions = predict_probabilities(model, test_loader, device)
+    test_metrics = compute_metrics(test_predictions["label"], test_predictions["probability"])
+
+    pd.DataFrame({"epoch": range(1, epochs + 1), "training_loss": training_losses}).to_csv(
+        run_dir / "final_history.csv", index=False)
+    test_predictions.to_parquet(run_dir / "test_predictions.parquet", index=False)
+    test_results = {"setting": int(best_row["setting"]), **setting, "epochs": epochs,
+                    "best_epoch_mean": best_row["best_epoch_mean"], "minutes": round(minutes, 2),
+                    **{f"test_{name}": value for name, value in test_metrics.items()}}
+    pd.DataFrame([test_results]).to_csv(run_dir / "test_results.csv", index=False)
+
+    print(f"Test set: ROC AUC {test_metrics['roc_auc']:.3f} "
+          f"(cross-validation mean {best_row['validation_roc_auc_mean']:.3f}), "
+          f"average precision {test_metrics['average_precision']:.3f}, {minutes:.1f} min", flush=True)
+    return test_results
+
+
+def main(experiment_path, final_only=False):
     experiment, data = load_configs(experiment_path)
+    if final_only:
+        # Step (c) alone, on a run folder whose cross-validation has finished
+        train_final_model(REPO_ROOT / "runs" / experiment["name"], choose_device(experiment["device"]))
+        return
+
     target, seed = data["target"], data["random_seed"]
     run_dir = prepare_run_folder(experiment, data)
 
@@ -251,7 +357,9 @@ def main(experiment_path):
     print(summary[["setting", "hidden_size", "dropout", "learning_rate", "best_epoch_median",
                    "validation_roc_auc_mean", "validation_roc_auc_sd",
                    "validation_average_precision_mean"]].round(4).to_string(index=False))
-    # Step (c) follows here: retrain the best setting on the whole pool, score once on test
+
+    # Step (c): the best setting retrained on the whole pool, scored once on the test set
+    train_final_model(run_dir, device)
 
 
 if __name__ == "__main__":
@@ -259,4 +367,9 @@ if __name__ == "__main__":
     # not when imported, e.g. by the tests
     parser = argparse.ArgumentParser(description="Train one experiment from its config file.")
     parser.add_argument("config", help="experiment YAML, e.g. configs/experiments/mlp_two_layer.yaml")
-    main(parser.parse_args().config)
+    # A switch: present = True, absent = False. argparse turns the dash into
+    # an underscore, so --final-only arrives as arguments.final_only
+    parser.add_argument("--final-only", action="store_true",
+                        help="only step (c), on a run folder whose cross-validation has finished")
+    arguments = parser.parse_args()
+    main(arguments.config, arguments.final_only)

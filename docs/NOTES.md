@@ -441,3 +441,45 @@ the first.
   of at least the patch radius, so no patch straddles training and
   validation. Probably the test set too: hold out whole blocks rather than
   random pixels.
+
+## run.py, step (c), and the first real grid (2026-11-25)
+
+- **What it does:** `train_final_model(run_dir, device)` takes the best
+  setting (first row of `cv_results.csv`), retrains it on the whole pool
+  for the median of its folds' best epochs, and scores the test set once.
+  It writes `model.pt` (the weights), `scaler.pkl` (fitted on every pool
+  pixel, before downsampling), `final_history.csv` (training loss per
+  epoch), `test_predictions.parquet` and `test_results.csv` (the setting,
+  its epochs, the mean best epoch to compare, minutes, test metrics).
+- **No early stopping in the final model.** No pixels are left to stop on:
+  the test set must not steer training, or its score would flatter the
+  model. The median best epoch comes from cross-validation instead.
+- **Same recipe as a fold, by construction.** Two helpers, `prepare_loaders`
+  (scale on all training pixels, downsample, batch) and `new_model` (reseed,
+  build, optimizer, loss), are shared by `train_one_fold` and
+  `train_final_model`. Moving them out of `train_one_fold` changed no
+  number: history and predictions identical before and after.
+- **Reads everything from the run folder** (`config.yaml`, `splits.csv`,
+  the cv_ files), so it gives the same result straight after
+  cross-validation or later with `--final-only`. It refuses to run if
+  cross-validation is unfinished (fewer fold rows than settings x folds) or
+  if the pixel table no longer matches `splits.csv` (the data changed).
+- **Tests:** 5 new (63 in total). Five deliberate breaks were all caught:
+  training on test pixels too, worst setting instead of best, saving an
+  untrained model, scaler on downsampled pixels, scoring pool pixels as test.
+- **On `dev_quick`** (`--final-only`, 20 epochs, 0.9 min): test ROC AUC
+  0.794 against a cross-validation mean of 0.780. Higher, as expected for
+  an undertrained model: the pool is 5/4 of a training fold, so each epoch
+  has 34 batches instead of 28, about 20% more weight updates for the same
+  number of epochs. For fully trained models the gap should shrink; if test
+  is far below the cross-validation mean, the setting choice overfitted the
+  folds.
+- **Grid made smaller while on development data:** learning rate 1e-4
+  dropped from all three MLP configs (slowest to learn, the most likely to
+  hit the 1000-epoch cap). 8 settings x 5 folds = 40 models per grid, at
+  most about 16 h for the two-layer grid.
+- **`mlp_two_layer` started 2026-11-25** in the background (see the runbook,
+  "Running an experiment"), before step (c) was written; run
+  `--final-only` on it once cross-validation has finished. Its
+  `git_commit.txt` says "uncommitted changes: yes": only the learning-rate
+  edit, which the run folder's `config.yaml` records.
