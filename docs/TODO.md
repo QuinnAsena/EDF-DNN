@@ -35,7 +35,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 - [x] `train/run.py` (c): final retrain on the whole pool for the median best epoch (log the mean too, to compare), scored once on the test set; `--final-only` for a folder whose cross-validation finished earlier
 - [x] MLP variant configs: `mlp_single`, `mlp_two_layer`, `mlp_tapered` (full grids), plus `dev_quick` for building code only
 - [ ] Run the three MLP grids (learning rate 1e-4 dropped on the development data: 8 settings each); compare single and two-layer with the old AUCs
-  - [ ] `mlp_two_layer`: started 2026-11-25, before step (c) existed; when it finishes, run `--final-only`, then `verify_run.py` on it
+  - [x] `mlp_two_layer` (finished 2026-12-01, step (c) via `--final-only`): cross-validation ROC AUC 0.918, test 0.928; `verify_run.py` all True
   - [ ] `mlp_single`, `mlp_tapered`
   - [ ] Check `epochs_run` and `best_epoch` in each `cv_folds.csv`: did any fold reach the 1000-epoch cap?
 - [ ] `verify_run.py`: a section for the step (c) files (test pixels = splits.csv's test set, test metrics recomputed, `model.pt` + `scaler.pkl` reproduce the test predictions)
@@ -48,14 +48,34 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 
 ## Phases 2-3, part 2: spatial folds and prediction
 
-- [ ] `data/blocks.py`: spatial block + fold map, saved once; replaces the random folds (and probably the random test set). Blocks larger than the CNN patch, so no patch straddles training and validation (see NOTES 2026-11-24)
+- [ ] Spatial folds, for every model (design and reasoning: NOTES 2026-12-02). **Parked 2026-12-02 until the master-grid data arrive**: what is left either needs the real data (block size, d, repeats) or is plumbing best done with them
+  - [x] `verify_blocks.py` (scratch): blocks of 25, 50 and 100 km, test blocks and folds, with maps; burned share and pixel count per fold; share of validation pixels kept at d = 2, 5 and 10 km (50 km to start; results in NOTES)
+  - [x] `data/blocks.py` + tests: block id from x/y (with `offset_km` for shifted grids); test blocks and folds (`StratifiedGroupKFold`); distance to the nearest training pixel (`KDTree`)
+  - [ ] On the real data: rerun `verify_blocks.py`; confirm the block size (50 km on the development data)
+  - [ ] `run.py` (a): blocks or random folds chosen in `data.yaml` (random runs stay reproducible); `block_id` in `splits.csv`; distance to training saved with the validation and test predictions
+  - [ ] `run.py` (b): repeated spatial cross-validation: `n_repeats` in `data.yaml`; repeat r shifts the block grid by r x block size / n_repeats and draws folds with seed + r; the test set stays fixed (unshifted grid); a `repeat` column in the cv files; setting chosen on the mean over repeats x folds, final epochs = their median
+  - [ ] One blocked `mlp_two_layer` grid: validation AUC by distance bin, settings' ranking and best epochs at a few d, from the saved predictions -> choose d (possibly 0)
+  - [ ] If d > 0: early stopping, grid search and test score use only pixels >= d; rerun the MLP grids
+  - [ ] CNN: the same map and d, checked with the CNN's own distance curve; U-Net tiles inside blocks
+  - [ ] Optional: block-bootstrap confidence interval on the test AUC from the saved predictions
 - [ ] Rebuild a float32 future stack from the future CSV via `ID`
 - [ ] `predict.py`: trained run -> future burn-probability GeoTIFF
 - [ ] Future pixels have no labels: `table_to_tensors` and the prediction function need a no-label path
 
 ## Phase 4: patch CNN, then U-Net
 
-- [ ] `PatchDataset` in `data/batching.py`; then replace `reprex_batches.py` with a real-data `verify_batching.py`
+Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and random folds: scores are "does it learn" checks only, not comparable with the MLP until spatial folds are in.
+
+- [x] `reprex_patches.py` (scratch): cut a patch by hand on a made-up 5 x 6 grid (cell_id -> row and column, padding the grid, missing cells as 0 plus a valid channel)
+- [x] `PatchDataset` in `data/batching.py` + tests: `table_to_grid` puts the scaled predictors back on the grid by `cell_id`, plus a valid channel; `PatchDataset` pads it and cuts a window per pixel on the fly (`unfold`), yielding `(patch, label, cell_id)` so the training loop works unchanged
+- [x] `verify_batching.py` on the real data: grid round trip, three patches plotted next to the map, every validation patch centre = the MLP's features, one epoch of batches timed without a model (results in NOTES)
+- [x] `PatchCNN` in `models/cnn.py` + tests (kernel, stride, padding, pooling, channels discussed first); registered in `ARCHITECTURES`
+  - [x] `reprex_cnn_layers.py` (scratch): a convolution checked by hand, padding and stride, pooling on feature maps, where the centre goes when an odd patch is pooled, four ways to end the convolutions
+  - [x] Design decisions: the recommended settings (NOTES 2026-12-03)
+  - [x] `reprex_cnn_learning.py` (scratch): how kernels learn, on a made-up landscape (asked for 2026-12-04)
+  - [x] `models/cnn.py` + tests; `run.py`'s `new_model` still builds MLPs only (it needs `patch_size` and the valid channel: last step)
+- [ ] One-fold walkthrough, a few epochs, timed: is a CNN grid feasible on the laptop's CPU?
+- [ ] `run.py` + `configs/experiments/cnn_patch.yaml`: the patch path in `prepare_loaders`, `patch_size` passed to the model and searched in the grid
 
 ## Phase 5: cluster (PBS scripts in `cluster_jobs/`, Casper GPU test, grid search as job array)
 
@@ -69,7 +89,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 - [ ] float32 rasters with band names and defined nodata
 - [ ] Decadal summaries: which periods, and a burn label per period?
 - [ ] Meaning of ysb = 100, and the reference date for years-since-burn
-- [ ] Burned fraction per pixel: threshold it to `burned01` (threshold in `data.yaml`, sensitivity check) or model the fraction directly? And which threshold made the current `burned01`? (see NOTES 2026-11-24)
+- [ ] Burned fraction per pixel: threshold it to `burned01` (threshold in `data.yaml`, sensitivity check) or model the fraction directly? And which threshold, and which fire years (about 40 years of perimeters, overlaid), made the current `burned01`? (see NOTES 2026-11-24)
 - [ ] Final variable set common to historical and future (and which skewed ones, like `flowacc_1km`, need a log before scaling: see NOTES 2026-11-18)
 
 ## Benched

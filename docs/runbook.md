@@ -112,10 +112,12 @@ Shift+Enter on the real data:
 1. `verify_grid.py`: load the rasters, crop to the future grid, pixel table
 2. `verify_splits.py`: test set, folds and downsampling, with maps
 3. `verify_normalise.py`: scaling (each variable on its own 0-1 scale)
-4. `reprex_batches.py`: mini-batches, on ten made-up pixels
-5. `walkthrough_mlp.py`: the whole MLP for one fold, top to bottom (about a minute)
-6. `verify_training.py`: training numbers against known answers (loss at start, memorising 64 pixels, logistic-regression baseline, early stopping; about 3 minutes)
-7. `verify_run.py`: a finished run folder's files against each other and the data (`runs/dev_quick/` by default; about 15 seconds)
+4. Batching: `reprex_batches.py` (mini-batches, on ten made-up pixels); `reprex_patches.py` (cutting CNN patches by hand, on a made-up 5 x 6 grid); `verify_batching.py` (patches on the real data: grid round trip, patches on the map, every validation patch centre against the MLP's features, epoch timing; about 30 seconds)
+5. `reprex_cnn_layers.py`: the CNN's building blocks on made-up numbers (a convolution checked by hand, padding and stride, pooling, where the centre pixel goes; a second); `reprex_cnn_learning.py`: the big picture (the patch is the predictors, the label is the centre pixel's), then a one-kernel CNN learning a hidden neighbourhood rule: random start, one learning step by hand, the learned kernel equals a logistic regression (about 15 seconds)
+6. `walkthrough_mlp.py`: the whole MLP for one fold, top to bottom (about a minute)
+7. `verify_training.py`: training numbers against known answers (loss at start, memorising 64 pixels, logistic-regression baseline, early stopping; about 3 minutes)
+8. `verify_run.py`: a finished run folder's files against each other and the data (`runs/dev_quick/` by default; about 15 seconds)
+9. `verify_blocks.py`: spatial block folds before they enter the package: blocks, test blocks and folds with maps, distance to the nearest training pixel, three block sizes compared (about 30 seconds)
 
 The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 

@@ -440,7 +440,8 @@ the first.
   blocks defined once"), with blocks larger than the CNN patch, or a buffer
   of at least the patch radius, so no patch straddles training and
   validation. Probably the test set too: hold out whole blocks rather than
-  random pixels.
+  random pixels. (Revised 2026-12-02, see "Spatial folds: design": the
+  buffer is set by how far labels are correlated, not by the patch radius.)
 
 ## run.py, step (c), and the first real grid (2026-11-25)
 
@@ -483,3 +484,308 @@ the first.
   `--final-only` on it once cross-validation has finished. Its
   `git_commit.txt` says "uncommitted changes: yes": only the learning-rate
   edit, which the run folder's `config.yaml` records.
+
+## Spatial folds: design (2026-12-02)
+
+From the user's write-up (with another Claude) and two rounds of questions.
+Nothing coded yet; the steps are in TODO.md.
+
+**What spatial folds are for here.** The task is "same pixels, new
+climate": the projection is made on the pixels we train on, and the
+historical map is already known, so its accuracy is not the goal. (NNDM,
+which matches the cross-validation distances to the prediction distances,
+would even endorse random folds: every prediction pixel is a training
+pixel.) The blocks serve model selection. Static predictors (six terrain
+variables, and even smooth climate summaries) can combine into a pixel's
+address. Random folds reward a model that memorises "this address burned",
+because the address's neighbours are in training; that memory can't respond
+to a new climate. Held-out blocks reward only general driver-fire rules,
+which carry into the future. Early stopping, the grid search, scaling and
+downsampling already run on the folds, so they become spatial with them.
+
+**Not assumed:**
+
+- Temporal blocks (train on early years, validate on later ones): the data
+  cube is too sparse. Work with what we have.
+- Area of applicability (Meyer & Pebesma 2021,
+  https://doi.org/10.1111/2041-210X.13650): parked, to avoid mission creep.
+  If ever, at the `predict.py` stage, as the multivariate version of future
+  values outside the scaler's 0-1 range.
+
+**The label overlays ~40 years of fire perimeters** (the user; years to
+confirm with the colleagues). Almost all of interior Alaska burned at some
+point, so almost every pixel there is near a burned pixel, even when the
+fires were decades apart.
+
+- A variogram of `burned01` would measure the fire regime (regional, and
+  largely explained by climate and vegetation), not the leak. A buffer sized
+  from it would be far too large: over-compensation, which makes spatial
+  cross-validation pessimistic (Wadoux et al. 2021,
+  https://doi.org/10.1016/j.ecolmodel.2021.109692). Dropped from the plan.
+- The leak to guard against is narrower: labels shared by neighbours beyond
+  what the predictors explain (where one fire happened to spread). Without
+  fire years or IDs it can't be told apart from the regime on the map, but
+  it can be measured: does being close to training pixels raise the
+  validation score?
+
+**Buffer on the validation side, sized by measurement.** A classic buffer
+(blockCV's `cv_buffer`; Ploton et al. 2020) drops training pixels within d
+of validation pixels. For 50 km blocks with 1 fold in 5 held out, geometry
+alone loses about 9% of training pixels at d = 5 km, 19% at 10 km and ~40% at
+20 km, burned ones included, and burned pixels are the scarce class.
+Instead, keep every training pixel and score only validation (and test)
+pixels at least d from the nearest training pixel. Same guarantee (no scored
+pixel has a training pixel within d), but over-compensating costs evaluation
+pixels (~100,000 per fold, plenty), not training data. And d can be chosen
+after the fact from the saved predictions, without retraining.
+
+1. Square blocks from x // B and y // B (B = 50 km to start; the demo
+   compares 25, 50 and 100 km). Whole blocks to the test set (10%) and to 5
+   folds with `sklearn.model_selection.StratifiedGroupKFold` (groups =
+   blocks, so no block is split; it spreads the burned and the unburned
+   pixels each evenly over the folds, so burned share and fold size both
+   balance). One fold map in `splits.csv`, shared by every model.
+2. For each validation and test pixel, the distance to the nearest training
+   pixel (`scipy.spatial.KDTree` on x/y; in R `FNN::get.knnx()`), saved with
+   its prediction.
+3. One blocked grid with d = 0. From the saved predictions: validation ROC
+   AUC by distance bin, and the settings' ranking and best epochs at a few
+   values of d. A flat curve and unchanged decisions mean d = 0: blocks
+   alone are enough. If the score is inflated near training, d is where the
+   curve flattens; early stopping, the grid search and the test score then
+   use only pixels >= d (one rerun).
+4. CNN phase: the same map and d, checked with the CNN's own curve.
+
+Block size can over-compensate too: very large blocks turn validation into
+regional extrapolation (a whole fire regime held out), which is pessimistic
+for a same-pixels task. The distance curve also shows blocks that are too
+small: AUC still falling at the largest distances inside a block.
+
+**Correction to 2026-11-24 (CNN buffer).** "A buffer of at least the patch
+radius" overstates it for the patch CNN. A training patch whose window
+reaches into a validation block borrows only predictors, which are known
+everywhere in the future too. What leaks is a label: a nearby training pixel
+with a near-identical window and, by autocorrelation, probably the same
+label. Beyond the distance where labels stop being correlated, a matching
+window just copies an unrelated label. So d is set by label correlation for
+both models; the CNN's near-identical windows may exploit it more, hence its
+own curve in step 4. The patch rule does hold for the U-Net: its tiles carry
+a label for every pixel, so tiles stay inside blocks and other folds' labels
+are left out of the loss.
+
+**One language.** Nothing here needs R: block ids are integer division, the
+fold assignment and the distances are verified scikit-learn and SciPy
+functions. blockCV's remaining extra, `cv_spatial_autocor()` (a variogram),
+is the step dropped above.
+
+**Random-fold baseline to compare against:** `mlp_two_layer`, best setting
+hidden 256, dropout 0.1, learning rate 1e-3: cross-validation ROC AUC 0.918,
+test 0.928, average precision 0.689. Expect lower scores on blocks; the size
+of the drop is itself informative.
+
+**`verify_blocks.py` on the development data (2026-12-02),** 30 seconds:
+
+- 50 km blocks: 293 blocks hold data; half are full (2,500 pixels), the
+  rest are cut by the coast and the study-area edge (smallest: 3 pixels).
+- `StratifiedGroupKFold`: folds of 100,789 to 101,839 pixels, burned share
+  0.131 to 0.140; test set 9.9% of pixels, burned share 0.129 (overall
+  0.137). No block in two folds or in both pool and test.
+- Distance from a validation pixel to the nearest training pixel: with
+  random folds, 99.3% have a training pixel right next to them (1 km). With
+  50 km blocks: median 11 km over all five folds (10 km in fold 1), about a
+  fifth within 5 km, up to 50 km (blocks next to same-fold or test blocks).
+- Validation pixels kept at d = 2, 5 and 10 km: 94%, 78% and 55% (test:
+  93%, 73%, 45%). Better than the geometry estimate above, because some
+  neighbouring blocks share a fold and the study-area edge has no training
+  pixels behind it.
+- Every planned distance bin holds at least 3,500 burned pixels, so an AUC
+  per bin is stable. The burned share falls slightly from block edges
+  (0.146) to block centres (0.130).
+- Block sizes compared (median distance; validation kept at d = 5 km):
+  25 km: 6 km, 59%; 50 km: 11 km, 78%; 100 km: 20 km, 89%, but only 87
+  blocks, a test set of about 8 blocks and fold burned shares from 0.127 to
+  0.151. 50 km is the middle ground to start with.
+
+**Repeated spatial cross-validation (the user's question, 2026-12-02).**
+Training already uses every pool pixel: each trains in 4 of the 5 rounds,
+the final model trains on all of them, and the validation-side buffer drops
+none. What a buffer d > 0 leaves out is scoring: each pixel validates once,
+and edge pixels then go unscored. Repeating the whole cross-validation with
+the block grid shifted (e.g. by half a block) and new fold draws turns edge
+pixels into scored pixels, and shows how much the setting ranking depends
+on one arbitrary block placement (repeated spatial cross-validation;
+Schratz et al. 2019, https://doi.org/10.1016/j.ecolmodel.2019.06.002, used
+100 repetitions). Cost: a full grid per repetition, so decide after the
+distance curve: with d = 0 every pixel is scored anyway. Not a bootstrap
+(that samples with replacement); a bootstrap fits elsewhere, cheaply: a
+confidence interval on the test AUC by resampling test blocks from the
+saved predictions, no retraining. The other "unused pixels" are the
+unburned ones dropped by downsampling: that is the EasyEnsemble item.
+
+**`data/blocks.py` (2026-12-02).** Four functions, mirroring `splits.py`:
+`assign_blocks` (block id from x/y; `offset_km` shifts the block grid, for
+repeated spatial cross-validation later), `hold_out_test_blocks` and
+`assign_block_folds` (whole blocks, `StratifiedGroupKFold`; both read a
+`block_id` column, so block ids travel with their pixels and can't be
+matched by row order), and `distance_to_training_km` (`KDTree`).
+
+- 8 tests on a made-up 100 x 100 km grid whose burn chance varies by 10 km
+  square (0 to 41% burned per block), so stratification has work to do.
+  The distance is checked by hand (including a diagonal: straight-line,
+  not grid steps) and against brute force over every pair.
+- Eight deliberate breaks, all caught: offset ignored, rows ignored (strips
+  instead of squares), folds that split blocks, folds not stratified
+  (`GroupKFold`), seed ignored, pool and test swapped, metres instead of
+  km, grid-step instead of straight-line distance.
+- On the real data the functions reproduce `verify_blocks.py` exactly
+  (blocks, test set, fold sizes and burned shares, distances), in 4 seconds.
+- Not yet used by `run.py`: that is the next step.
+
+**Parked until the master-grid data arrive (2026-12-02).** The design is
+settled and `blocks.py` is built and tested. What is left needs the real
+data: the block size (rerun `verify_blocks.py`), the buffer d (from a
+blocked grid's distance curve) and repeated spatial cross-validation (the
+user wants it; overnight runs are fine). Tuning these on the development
+data would tune them to the wrong data. The `run.py` wiring is plumbing that
+fits in naturally when `run.py` is generalised for the CNN. Meanwhile: the
+patch CNN. Its scores on random folds are for "does it learn" checks only,
+never for comparison with the MLP: overlapping windows make random folds
+leakier for a CNN than for the MLP.
+
+## Patch CNN: plan (2026-12-02)
+
+The user's CNN background is the geocomp course (Class 5, 2025 and 2026):
+image classification of ready-cut chips (SAT-6 28 x 28, LeNet-style with
+5 x 5 kernels; EuroSAT 64 x 64, three blocks of 3 x 3 convolution, batch
+norm, ReLU and 2 x 2 max pooling, then flatten and a dense head), one label
+per chip, random splits. Stride, padding and receptive field are not
+defined there, so they get explained as they come up.
+
+**How our task differs:** we cut the chips ourselves, one window around
+every labelled pixel, and the label belongs to the centre pixel. Each pixel
+is still one sample, as for the MLP; the patch adds its surroundings.
+Neighbouring windows overlap almost entirely (side-by-side 15 x 15 patches
+share 93%), so random folds flatter a CNN even more than an MLP.
+
+**Decisions so far:**
+
+- Patches are cut on the fly from one scaled predictor grid, built from the
+  pixel table by `cell_id` (same scaling as the MLP). All patches stored
+  at once would take ~13 GB.
+- The grid is padded by half a patch with 0, so edge pixels get full
+  windows.
+- Missing cells (sea, outside the study area, padding) are 0, plus a valid
+  channel (1 = data). After 0-1 scaling, 0 alone would also mean "lowest
+  value"; the alternative, filling with each variable's training mean, would
+  hide the coastline from the network.
+- `reprex_patches.py` shows it on a 5 x 6 made-up grid where every value
+  is 10 x its cell_id: the centre of every patch is the pixel's own value.
+
+Steps are in TODO.md (phase 4). Development data and random folds while
+building: CNN scores are "does it learn" checks, not comparisons with the
+MLP.
+
+**`PatchDataset` (2026-12-02).** Two pieces in `data/batching.py`:
+
+- `table_to_grid` puts the scaled predictors back on the grid by `cell_id`,
+  with the valid channel last. It takes the whole pixel table, not one
+  split: a training pixel's window also shows neighbours that are
+  validation or test pixels. Only their predictors, never their labels; the
+  future predictors exist everywhere anyway. Size on the real grid: 26
+  channels x 1081 x 1329 in float32, about 150 MB.
+- `PatchDataset` pads the grid and cuts windows with `unfold` (every window,
+  as a view) plus indexing by row and column. Timed on a random grid of the
+  real size, 300,000 samples, patch 15: 3.1 s per epoch with batches of 256,
+  against 8.5 s for a loop of slices (the reprex's way); patch 25: 5.4 s
+  against 12.9 s. Same patches either way. Each dataset pads its own copy of
+  the grid (~150 MB each), affordable per fold.
+- Tests on the reprex grid: hand-cut windows at a corner, the coast and the
+  interior; every patch against numpy slicing for sizes 1, 3, 5, 7; a 1 x 1
+  patch equals the MLP's features plus valid = 1. Ten deliberately broken
+  versions (rows and columns swapped, off by one, placed by row order,
+  padding with 1, scaler refitted, ...) all fail at least one test.
+
+**`verify_batching.py` on the development data (2026-12-02).** Fold 1, patch 15:
+
+- Grid 26 x 1081 x 1329, 149 MB; 39.2% of its cells hold a pixel. The
+  empty cells are outside the study area (no sea inside it). Every pixel
+  read back out of the grid by `cell_id` equals the scaler applied to the
+  table. Scaled values run from -0.002 to 1.057: validation and test pixels
+  slightly outside the training range, as for the MLP.
+- 10.7% of pixels have at least one empty cell in their 15 x 15 window
+  (lowest share of valid cells: 0.13). That is the study area's edge and
+  the grid's border; the valid channel marks them.
+- Every validation pixel's patch centre equals its MLP features exactly,
+  with valid = 1, the same label and the same `cell_id`, in order.
+- One epoch of the 110,866 downsampled training pixels, batches of 256,
+  no model: MLP 0.2 s; patches 9, 15 and 25: 1.0, 1.4 and 3.7 s. Cutting
+  patches is cheap; the CNN's own computing will dominate.
+
+## Patch CNN: design (2026-12-03, agreed)
+
+`reprex_cnn_layers.py` shows the building blocks on made-up numbers:
+
+- A convolution output is the filter's weights times the 3 x 3 window,
+  summed over all input channels, plus a bias (checked by hand).
+- Pooling works on the feature maps the convolutions make, not on the
+  predictors: it keeps the number of maps and shrinks each.
+- **2 x 2 pooling suits even sizes; our patches are odd.** On 15 x 15 it
+  gives 7 x 7, drops row 14 and column 14 (29 of 225 cells), and puts the
+  centre pixel in the corner of its pooled block (7 rows kept above it, 6
+  below). Not fatal (the network adapts to any fixed layout) but lopsided.
+  **3 x 3 pooling with stride 3** gives 5 x 5, uses every cell, and its
+  middle block is the 3 x 3 around the centre pixel. Needs patch sizes that
+  are odd multiples of 3: 9, 15, 21, 27.
+- Four ways to end the convolutions (64 maps of 15 x 15, dense layer of
+  128): flatten with no pooling 1.84 M dense weights; 2 x 2 pooling 402 k;
+  3 x 3 pooling 205 k; global average pooling 8 k but position lost, which
+  doesn't suit a label that belongs to the centre pixel.
+
+**Proposed first network**, in the course's block style:
+
+1. Conv 3 x 3 (26 -> 32 channels, padding 1) + BatchNorm + ReLU: 15 x 15
+2. Conv 3 x 3 (32 -> 64, padding 1) + BatchNorm + ReLU, then max pooling
+   3 x 3, stride 3: 5 x 5
+3. Flatten (64 x 5 x 5 = 1,600) -> dense (hidden_size) + ReLU + dropout ->
+   one logit, as the MLP's head.
+
+Constructor `(input_channels, patch_size, hidden_size, dropout)`; the
+grid searches patch_size, hidden_size, dropout and learning rate. Kept for
+later, if the CNN doesn't beat the MLP: feeding the centre pixel's own
+values straight into the dense head; average instead of max pooling; an
+MLP with hand-made focal means as a baseline.
+
+The user chose the recommended settings. **`models/cnn.py`** builds it with
+`nn.Sequential` blocks; 231,265 weights for a 15 x 15 patch (two-layer MLP
+with 256 neurons: 72,705). Tests: one logit per patch for sizes 9, 15, 21;
+shapes block by block; the weight count by hand; sizes 12, 13, 14 refused;
+every cell of the patch reaches the logit (input gradients non-zero); every
+weight gets a gradient; the layer order; and a run through `table_to_grid`,
+`PatchDataset`, `batch_loader` and the unchanged `train_one_epoch` /
+`predict_probabilities` on the reprex grid (the loss falls from 2 to 0.001).
+Ten broken versions all fail a test. A missing ReLU was the one only the
+layer-order test notices: the network still learns, because max pooling is
+non-linear too.
+
+Channels 32 -> 64 follow the usual doubling (VGG, Simonyan & Zisserman
+2014, arXiv:1409.1556), whose reason is to keep the work per layer steady
+as pooling quarters the number of cells. Here the doubling comes before the
+one pooling step, so that reason holds only loosely; 32 -> 32 would halve
+the dense layer. A candidate for the grid later, not now.
+
+**How kernels learn: `reprex_cnn_learning.py` (2026-12-04).** Written to
+clear up a mental-model gap: in image tutorials the image is the input,
+and it is easy to read our burn map as the image. It isn't: the patch is
+the predictors, and the label is the centre pixel's. The script's
+docstring holds the big picture (image vs fire mapping, one pixel start to
+finish, the future, the kernel as learned coefficients). The demo: a 60 x
+60 made-up landscape where the burn log-odds are 30 x (3 x 3 mean dryness
+- 0.5). A pixel's own dryness gives ROC AUC 0.63, its window's mean 0.92.
+A one-kernel CNN on 3 x 3 patches starts from random weights (+-0.24),
+takes one gradient step checked by hand (gradient = mean of (p - y) x
+input value), and after 1,000 full-batch Adam steps has dryness weights of
+about 3.3 in all nine cells (the rule's 3.33), elevation near 0 and
+intercept -15.2 (rule: -15). sklearn's unpenalised logistic regression on
+the same 18 values agrees to 0.002; a second seed ends within 0.02. The
+valid channel is left out there: inside a full square it would only blur
+the intercept.

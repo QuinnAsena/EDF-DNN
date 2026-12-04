@@ -11,7 +11,7 @@ and the nearest R or statistics idea. Add a row whenever a new term comes up.
 | Sample | One example the model learns from: a pixel (MLP) or a patch (CNN) | `data/batching.py` | one row of a data frame |
 | Feature / predictor | One input variable, e.g. `tcc` | `variables:` in `configs/data.yaml` | covariate, explanatory variable |
 | Label / target | The answer the model should predict | `burned01` | response variable `y` |
-| Dataset | Object that answers "how many samples?" and "give me sample i" | `data/batching.py` | |
+| Dataset | Object that answers "how many samples?" and "give me sample i". A ready-made one (`TensorDataset`) or our own class with the two methods `__len__` and `__getitem__` (`PatchDataset`) | `data/batching.py` | |
 | `TensorDataset` | Ready-made Dataset that bundles matching tensors: sample i is row i of each | `table_to_tensors` | `cbind()`-ed columns of one table |
 | DataLoader | Deals a Dataset out in mini-batches, one per step of a for loop | `batch_loader` | `for (rows in chunks) table[rows, ]` |
 | Sampler (`RandomSampler`, `BatchSampler`) | Decides the order rows are visited in (random or as they are) and cuts it into batches | `batch_loader` | `sample()`, then `split()` |
@@ -55,6 +55,8 @@ and the nearest R or statistics idea. Add a row whenever a new term comes up.
 | `optimizer.zero_grad()` | Clears the previous gradients; PyTorch adds them up otherwise | `train/loop.py` | |
 | Optimizer, Adam | Uses the gradients to update the weights (`optimizer.step()`). Adam adapts the step size for each weight | `train/loop.py` | `optim()`, but in many small steps on mini-batches |
 | Learning rate | Size of each update step. Too big: training jumps around; too small: slow | `learning_rate` | step size |
+| Gradient descent (SGD) | The basic update: weight - learning rate x gradient, for every weight, after every batch. Adam is a refinement of it | `manual_zone/scratch/reprex_cnn_learning.py` (one step by hand) | iteratively reweighted fitting, done in small steps |
+| Weight initialisation (random start) | Weights start as small random numbers (PyTorch: uniform within +-1/sqrt(inputs)). Random, not all 0, so that kernels or neurons that start different can learn different things; identical starts would stay identical. The seed makes the draw repeatable | `reprex_cnn_learning.py` | starting values of an optimiser |
 | Overfitting | The model memorises the training data and does worse on new data. Seen when validation loss rises while training loss keeps falling | | |
 | Early stopping, patience | Stop when the validation score (here ROC AUC) hasn't improved for `patience` epochs, and go back to the best epoch's weights | `fit`, `patience` | |
 | Hyperparameter | A setting we choose rather than the model learning it: hidden size, dropout, learning rate, batch size | `configs/experiments/` | tuning parameter |
@@ -85,7 +87,10 @@ then scores once on test (`train_final_model` in `run.py`).
 | Training / validation / test set | Fit on training; pick hyperparameters and stop early on validation; report once on test (the held-out 10%). The validation scores helped make those choices, so they run slightly optimistic; the test score is the unbiased one (Hastie, Tibshirani & Friedman 2009, *The Elements of Statistical Learning*, section 7.2, https://doi.org/10.1007/978-0-387-84858-7). Careful: many ecology papers say "validation data" for what ML calls the test set | `hold_out_test`, `assign_folds` in `data/splits.py` | |
 | Cross-validation, fold, k | Split the pool (every pixel not in the test set) into k folds. Each fold takes a turn as validation while the other k-1 train a fresh model, so every pool pixel validates exactly once. The final model then retrains on the whole pool | `n_folds` | `rsample::vfold_cv()`, `caret` |
 | Stratified | Every fold (and the test set) keeps the same burned/unburned ratio | `data/splits.py` | `strata =` in `rsample` |
-| Spatial block CV | Folds made of whole geographic blocks, so neighbouring pixels can't leak information across (Roberts et al. 2017) | `data/blocks.py`, `block_size_km` | `blockCV` package |
+| Spatial block CV | Folds made of whole geographic blocks, so neighbouring pixels can't leak information across (Roberts et al. 2017). Here 50 km squares, dealt into folds so that each fold gets a similar burned share ("stratified group k-fold": the blocks are the groups) | `assign_blocks`, `hold_out_test_blocks`, `assign_block_folds` in `data/blocks.py`; `block_size_km` | `blockCV::cv_spatial()` |
+| Buffer | Keeping validation or test pixels that sit right next to training pixels out of the score, since their near-copies in training flatter it. Usually done by dropping training pixels within d km of validation; here on the validation side (score only pixels at least d km from training), so no training data are lost | `distance_to_training_km` in `data/blocks.py` | `blockCV::cv_buffer()` |
+| Nearest neighbour, KD-tree | The closest point in another set; a KD-tree is an index of point locations that makes this lookup fast | `distance_to_training_km` | `FNN::get.knnx()` |
+| Repeated (spatial) cross-validation | Run the whole cross-validation again with a different split (here: the block grid shifted, new fold draws) and compare or average; shows how much the results depend on one arbitrary split (Schratz et al. 2019, https://doi.org/10.1016/j.ecolmodel.2019.06.002) | `offset_km` in `assign_blocks` (planned) | `rsample::vfold_cv(repeats = )` |
 | Threshold | Probability cut-off for calling a pixel burned. 0.5 for models trained on 50/50 data, where it matches the real burned share. Not a training setting: it only changes recall, precision, specificity and TSS (Liu et al. 2005, https://doi.org/10.1111/j.0906-7590.2005.03957.x) | `threshold` in `compute_metrics` | |
 | Confusion matrix | Counts of true/false positives and negatives at a threshold | `train/metrics.py` | `table(observed, predicted)` |
 | Precision | Of the pixels predicted burned, the fraction that actually burned: TP / (TP + FP) | `train/metrics.py` | positive predictive value |
@@ -105,12 +110,22 @@ then scores once on test (`train_final_model` in `run.py`).
 
 | Term | Plain meaning | In our code | R / stats analogy |
 |---|---|---|---|
-| Patch | A square window of pixels (variables x height x width) around a location; the input of the CNN | `data/batching.py` | `terra::crop()` around one cell |
+| Patch | A square window of pixels (variables x height x width) around a location; the input of the CNN. Ours are cut around every labelled pixel, and the label belongs to the centre pixel. The size is odd so the pixel sits in the middle | `PatchDataset`; `manual_zone/scratch/reprex_patches.py` | `terra::focalValues(r, w = 15)`: every cell's window as a row |
+| `unfold` (sliding windows), view | `unfold` gives every window of a tensor along one dimension; done on rows then columns, every patch of the grid. It returns a view: a new way of reading the same memory, so nothing is copied until a batch is cut from it | `PatchDataset` | `terra::focalValues()`, but computed only for the cells asked for |
+| Padding (of the grid) | Extra rows and columns of 0 around the whole grid, half a patch wide, so pixels on the edge get a full window too. Not the same as a convolution layer's own `padding` setting | `PatchDataset` | `terra::extend(r, 7, fill = 0)` |
+| Valid channel (mask) | An extra input channel: 1 where a cell has data, 0 where it doesn't (sea, outside the study area, padding). Missing cells are filled with 0, which after 0-1 scaling also means "lowest value"; the valid channel tells the two apart | `table_to_grid` | `!is.na(r)` as an extra layer |
 | Channel | One layer of the input stack; our variables are the input channels | | one raster layer |
 | Convolution, kernel / filter | Slide a small window of learned weights across the map; each output pixel is a weighted sum of its neighbourhood | `models/cnn.py` | `terra::focal(r, w = matrix)`, with `w` learned |
+| Weight sharing | A kernel uses the same weights at every position of the map, so a pattern means the same wherever it appears. 235 weights per kernel (26 channels x 3 x 3 + bias) instead of separate weights for every input number | `models/cnn.py` | one set of focal weights for the whole raster |
 | Feature map | The output of a convolution: a derived raster the network learned to compute | | a derived layer |
 | Pooling | Shrink a map by summarising each small window (e.g. its maximum): coarser detail, wider context | `models/cnn.py` | `terra::aggregate(r, fact = 2, fun = "max")` |
 | Receptive field | How far around a pixel the network can "see" | | focal window size |
+| Stride | How many cells a convolution or pooling window moves between positions: 1 = every cell, 2 = every other cell (halves the map) | `manual_zone/scratch/reprex_cnn_layers.py` | `terra::aggregate()` moves by `fact` cells |
+| Padding (of a layer) | A ring of 0 a convolution layer adds around its own input, so the window can sit on edge cells; padding 1 with a 3 x 3 kernel keeps the map's size. Output size = (input + 2 x padding - kernel) // stride + 1 | `reprex_cnn_layers.py` | `terra::focal(..., fillvalue = 0)` |
+| `nn.Sequential` | Chains layers: the output of each is the input of the next. Used for the CNN's blocks | `models/cnn.py` | a pipe, `\|>` |
+| Flatten | Line up every value of every feature map into one long vector per sample, so a dense layer can take it. Keeps position: each cell gets its own weights | `models/cnn.py` | `as.vector()` |
+| Global average pooling | Replace each feature map by its mean: one number per map. Few weights, but position is lost (the centre counts no more than a corner) | `reprex_cnn_layers.py` | `global(r, "mean")` per layer |
+| Batch normalisation (`BatchNorm2d`) | After a convolution, rescale each feature map to mean 0 and sd 1 over the batch, then let the network learn its own scale and shift. Steadies training. In evaluation mode (`model.eval()`) it uses averages kept from training instead of the batch's own | `models/cnn.py` | `scale()` per layer, with learned rescaling |
 | CNN (convolutional neural network) | Stacks of convolution and pooling layers, then a small fully connected head | `models/cnn.py` | |
 | U-Net | Encoder (convolutions + pooling: shrinks the map, gains context) then decoder (upsampling back to full resolution); predicts every pixel of a tile at once | `models/unet.py` | |
 | Upsampling | The reverse of pooling: back to a finer resolution | `models/unet.py` | `terra::disagg()` |

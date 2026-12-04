@@ -39,11 +39,12 @@ says what will go there.
 |---|---|
 | `data/grid.py` | Opens the rasters, selects bands by name, crops historical to the future grid, gives every pixel a `cell_id` and x/y |
 | `data/splits.py` | Which pixels are used for what: held-out test set, cross-validation folds (random, stratified), downsampling |
-| `data/blocks.py` | Later: spatial blocks as folds, replacing the random folds |
+| `data/blocks.py` | Spatial blocks: test blocks, block folds and distance to training (not yet used by `run.py`) |
 | `data/normalise.py` | Save and load the `MinMaxScaler` fitted on training pixels (`scaler.pkl` in each run) |
-| `data/batching.py` | Pixels to tensors (`table_to_tensors`) and mini-batches (`batch_loader`); later one patch per sample for the CNN and U-Net |
+| `data/batching.py` | Pixels to tensors (`table_to_tensors`); scaled predictors back on the grid (`table_to_grid`) and one patch per pixel for the CNN (`PatchDataset`); mini-batches (`batch_loader`); later tiles for the U-Net |
 | `models/mlp.py` | The MLPs from geocomp-2025 (single, two-layer, tapered) |
-| `models/cnn.py`, `models/unet.py` | Patch CNN and U-Net |
+| `models/cnn.py` | `PatchCNN`: two convolution blocks, 3 x 3 max pooling, the MLPs' dense head; one logit per patch |
+| `models/unet.py` | U-Net (planned) |
 | `train/loop.py` | `choose_device`, `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |
 | `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml` |

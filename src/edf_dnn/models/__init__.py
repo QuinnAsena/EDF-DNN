@@ -4,12 +4,13 @@ The experiment configs name an architecture by its class name
 (`architecture: FeedforwardTwo`); get_architecture turns that name into the class.
 """
 
+from edf_dnn.models.cnn import PatchCNN
 from edf_dnn.models.mlp import FeedforwardSingle, FeedforwardTapered, FeedforwardTwo
 
 # Name -> class, like a named list in R: list(FeedforwardTwo = FeedforwardTwo, ...).
-# New architectures (the CNN, the U-Net) get added to this list.
+# New architectures (the U-Net) get added to this list.
 ARCHITECTURES = {model.__name__: model
-                 for model in [FeedforwardSingle, FeedforwardTwo, FeedforwardTapered]}
+                 for model in [FeedforwardSingle, FeedforwardTwo, FeedforwardTapered, PatchCNN]}
 
 
 def get_architecture(name):
