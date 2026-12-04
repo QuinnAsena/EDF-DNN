@@ -33,6 +33,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 - [x] Rename the loaded historical pixel table `table` -> `historical_data` (run.py `main`, test_run, scratch scripts; verify_normalise.py by hand). Function arguments named `table` stay: they take any pixel table
 - [x] `train/run.py` (b): one fold (scaler on the full training fold, then downsample), then the grid search; save per-pixel predictions (`cell_id`, label, probability) so curves and new metrics need no retraining
 - [x] `train/run.py` (c): final retrain on the whole pool for the median best epoch (log the mean too, to compare), scored once on the test set; `--final-only` for a folder whose cross-validation finished earlier
+- [ ] `train/run.py`: build the training and evaluation tensors on the training device (`table_to_tensors(..., device=device)`), so batches are cut on the GPU (NOTES, 2026-11-21)
 - [x] MLP variant configs: `mlp_single`, `mlp_two_layer`, `mlp_tapered` (full grids), plus `dev_quick` for building code only
 - [ ] Run the three MLP grids (learning rate 1e-4 dropped on the development data: 8 settings each); compare single and two-layer with the old AUCs
   - [ ] `mlp_two_layer`: started 2026-11-25, before step (c) existed; when it finishes, run `--final-only`, then `verify_run.py` on it
