@@ -789,3 +789,195 @@ intercept -15.2 (rule: -15). sklearn's unpenalised logistic regression on
 the same 18 values agrees to 0.002; a second seed ends within 0.02. The
 valid channel is left out there: inside a full square it would only blur
 the intercept.
+
+## Patch CNN: first runs on the real data (2026-12-04)
+
+Fold 1 of the random folds, patch 15, dense head 128, dropout 0.1,
+learning rate 1e-3: the same split, scaling and downsampling as the MLP,
+trained with the MLP's unchanged `fit()`.
+
+**Speed on the laptop's CPU.** A probe on random patches: batch size
+hardly changes the time per epoch (about 57, 58 and 71 s at 256, 1024 and
+4096). For the MLP, small batches were slow because handing out a batch
+cost more than the network's arithmetic; the CNN does about 100 times more
+arithmetic per pixel, so that overhead disappears. 16 threads were no
+faster than PyTorch's default 8.
+
+**`walkthrough_cnn.py`** (5 epochs at batch 256): 48 s per epoch (434
+weight updates; about a third of it is predicting the 101,426 validation
+patches). Validation ROC AUC 0.812, 0.882, 0.891, 0.904, 0.902. A grid of
+8 settings x 6 trainings (5 folds + the final retrain) would take 13, 32
+or 65 hours at 20, 50 or 100 epochs per training.
+
+**`compare_cnn_batch_size.py`** (30 epochs each, same starting weights):
+
+| | batch 256 | batch 4096 |
+|---|---|---|
+| weight updates per epoch | 434 | 28 |
+| seconds per epoch | 53 | 66 |
+| validation ROC AUC, epoch 5 / 10 / 20 / 30 | 0.902 / 0.958 / 0.973 / 0.978 | 0.816 / 0.857 / 0.902 / 0.925 |
+| best ROC AUC (epoch) | 0.979 (29) | 0.939 (28) |
+| best average precision | 0.877 | 0.730 |
+
+Per weight update the big batch learns more (each update averages more
+pixels), but per epoch, and so per minute, 256 wins by far: it passes
+4096's 30-epoch score by epoch 7. Batch 256 recommended for the CNN. The
+validation log loss jumps around (0.14 to 0.65 at batch 256) while ROC AUC
+climbs steadily, as for the MLP: another reason early stopping watches ROC
+AUC.
+
+**0.979 is too good to believe.** The two-layer MLP averages 0.918, and the
+CNN's curve was still rising at epoch 30 while the training loss kept
+falling. A check of the labels around each validation pixel (fold 1,
+downsampled training pixels):
+
+- 99.8% of burned validation pixels touch a burned training pixel. On
+  average 5.1 of their 8 neighbours are training pixels, and 97% of those
+  are burned.
+- In the 15 x 15 window, 87% (burned pixels) and 82% (unburned) of the
+  training pixels have the validation pixel's label.
+- Neighbouring windows share 210 of their 225 cells.
+
+So a validation patch is nearly a copy of a training patch with, almost
+always, the same label: the leak predicted on 2026-11-24 ("A patch CNN
+makes it worse"). On random folds the CNN is rewarded for recognising
+places, and more epochs keep paying off. The epoch limit, patience and
+grid search (which would favour bigger patches and more capacity) would
+all be tuned to that. Consequence: no CNN grid search on random folds.
+
+## One blocked fold: logistic regression, MLP and CNN (2026-12-04)
+
+`compare_mlp_cnn_blocked.py`: fold 1 made of whole 50 km blocks
+(`blocks.py`, placeholder size), so validation pixels sit a median 10 km
+from the nearest training pixel (1 km on random folds). Same scaling and
+downsampling. MLP: its best random-fold setting (256, 0.1, 1e-3), batch
+4096, patience 30. CNN: patch 15, head 128, dropout 0.1, 1e-3, batch 256,
+patience 10 (10 CNN epochs = 4,340 weight updates, more than the MLP's 30
+x 28 = 840). Logistic regression (unpenalised, as in `verify_training.py`)
+run separately on the same split.
+
+| validation ROC AUC | random fold 1 | blocked fold 1 |
+|---|---|---|
+| logistic regression | 0.712 | 0.712 |
+| MLP | 0.913 | 0.765 (best epoch 135, 6 min) |
+| CNN | 0.979 (30 epochs) | 0.767 (best epoch 1, 10 min) |
+
+By distance to the nearest training pixel (blocked fold 1):
+
+| km | pixels | burned | logistic | MLP | CNN |
+|---|---|---|---|---|---|
+| up to 1.5 | 5,944 | 0.137 | 0.713 | 0.864 | 0.818 |
+| 1.5-3 | 11,246 | 0.135 | 0.695 | 0.814 | 0.790 |
+| 3-5 | 10,543 | 0.135 | 0.691 | 0.774 | 0.769 |
+| 5-10 | 23,293 | 0.146 | 0.685 | 0.776 | 0.763 |
+| 10-25 | 44,678 | 0.149 | 0.743 | 0.744 | 0.767 |
+| over 25 | 6,075 | 0.066 | 0.740 | 0.603 | 0.571 |
+
+- **Random folds hid most of what both networks seemed to learn.** The
+  linear model, which can't memorise places, loses nothing; the MLP loses
+  0.15 and the CNN 0.21. On held-out blocks the two networks tie.
+- **The distance curve is memorisation, not easier pixels:** the logistic
+  regression is flat with distance, the networks are not. (The 10-25 and
+  over-25 readings below are revised by the five-fold entry that follows.) 10-25 km from
+  training (44% of the validation pixels), the MLP equals the logistic
+  regression (0.744 vs 0.743); the CNN is a little above (0.767). Over 25
+  km both networks fall below it (a small bin with few burned pixels, but
+  a warning about extrapolating to unfamiliar places). Even inside blocks,
+  pixels within ~5 km of training still borrow from neighbours: the
+  validation-side buffer d of the spatial-folds design is needed.
+- **The CNN overfits from epoch 2.** Training loss 0.54 -> 0.19 over 11
+  epochs while validation ROC AUC wobbles between 0.72 and 0.75, below its
+  epoch-1 score of 0.767. The MLP climbs slowly, 0.733 (epoch 1) to 0.765.
+- One fold, development data, provisional variables: differences of 0.01
+  are noise. What is not noise: random-fold scores are not evidence for
+  either network, and the MLP grid's CV 0.918 / test 0.928 are random-fold
+  numbers (a pipeline check, not a result).
+- Cost turns out lower than feared: with early stopping on blocked folds
+  the CNN stopped after 11 epochs (10 minutes).
+
+## Five blocked folds: logistic regression, MLP and four CNNs (2026-12-04)
+
+`compare_models_blocked_cv.py`, overnight (30 trainings, 3.5 hours): the
+blocked split of the entry above, all five folds (median distance to
+training 10-12 km in every fold). MLP and logistic regression as above. CNN:
+head 128, dropout 0.1, batch 256, at most 50 epochs, patience 10, with
+patch 15 or 9 crossed with learning rate 1e-3 or 1e-4 (the lower rate to see
+whether the epoch-1 peak was a step-size problem). Saved in
+`runs/scratch_blocked_cv/`; section 3 of the script re-reads them without
+retraining.
+
+| validation ROC AUC | mean (sd), 5 folds | minus MLP, mean (sd) | folds above MLP | best epoch (median) | minutes per training |
+|---|---|---|---|---|---|
+| logistic regression | 0.704 (0.014) | -0.056 (0.018) | 0 | - | < 0.1 |
+| MLP | 0.760 (0.018) | | | 135 | 4.4 |
+| CNN patch 15, 1e-3 | 0.763 (0.024) | +0.003 (0.013) | 4 | 5 | 12.7 |
+| CNN patch 9, 1e-3 | 0.768 (0.020) | +0.008 (0.011) | 4 | 3 | 4.3 |
+| CNN patch 15, 1e-4 | 0.756 (0.022) | -0.004 (0.011) | 2 | 8 | 13.7 |
+| CNN patch 9, 1e-4 | 0.761 (0.022) | +0.001 (0.011) | 3 | 3 | 4.4 |
+
+By distance to the nearest training pixel, five folds pooled:
+
+| km | pixels | burned | logistic | MLP | P15 1e-3 | P9 1e-3 | P15 1e-4 | P9 1e-4 |
+|---|---|---|---|---|---|---|---|---|
+| up to 1.5 | 28,855 | 0.146 | 0.695 | 0.828 | 0.876 | 0.856 | 0.868 | 0.826 |
+| 1.5-3 | 54,886 | 0.145 | 0.695 | 0.797 | 0.826 | 0.806 | 0.828 | 0.794 |
+| 3-5 | 51,827 | 0.142 | 0.704 | 0.778 | 0.784 | 0.775 | 0.790 | 0.769 |
+| 5-10 | 115,614 | 0.136 | 0.703 | 0.768 | 0.754 | 0.759 | 0.760 | 0.750 |
+| 10-25 | 229,589 | 0.135 | 0.715 | 0.742 | 0.722 | 0.737 | 0.709 | 0.744 |
+| over 25 | 26,991 | 0.130 | 0.627 | 0.651 | 0.645 | 0.693 | 0.621 | 0.671 |
+
+Scoring only validation pixels at least d km from training (the
+validation-side buffer of NOTES 2026-12-02), mean over folds:
+
+| d (km) | pixels kept | logistic | MLP | P15 1e-3 | P9 1e-3 | P15 1e-4 | P9 1e-4 |
+|---|---|---|---|---|---|---|---|
+| 0 | 100% | 0.704 | 0.760 | 0.763 | 0.768 | 0.756 | 0.761 |
+| 2 | 94% | 0.705 | 0.756 | 0.756 | 0.763 | 0.749 | 0.756 |
+| 3 | 89% | 0.706 | 0.753 | 0.750 | 0.758 | 0.743 | 0.753 |
+| 5 | 78% | 0.706 | 0.748 | 0.742 | 0.753 | 0.733 | 0.749 |
+| 10 | 55% | 0.706 | 0.736 | 0.728 | 0.744 | 0.715 | 0.742 |
+
+- **The networks beat the linear model on every fold (by 0.056 on
+  average); the CNN does not beat the MLP.** All four CNN variants are
+  within 0.01 of the MLP, and their fold-by-fold differences from it (sd
+  0.011-0.013) are as large as the means. The best, patch 9 at 1e-3, is
+  +0.008 and above the MLP on 4 of 5 folds: a hint, not evidence.
+- **Patch 9 is as good as patch 15, three times faster** (4 vs 13 minutes
+  per training, the same as the MLP), **and better far from training**
+  (10-25 km: 0.737 and 0.744 vs 0.722 and 0.709).
+- **A lower learning rate does not cure the early peak.** At 1e-4 the best
+  epochs are still early (median 3 and 8) and the scores are no higher. The
+  CNN fits place-specific detail within a few epochs whatever the step
+  size. Untried: more dropout, weight decay.
+- **Early stopping picks the top of a noisy curve.** From one epoch to the
+  next the CNN's validation ROC AUC moves with an sd of 0.011-0.020 (MLP
+  0.004), and the best epoch sits about 0.02 above the mean of the epochs
+  run. That optimism is as large as the differences between the networks,
+  so validation scores cannot rank networks closer than ~0.02; the
+  held-out test blocks give the honest number.
+- **The distance curve holds over five folds.** The logistic regression is
+  flat from 0 to 25 km (0.695-0.715); every network falls, from 0.83-0.88
+  within 1.5 km to 0.71-0.74 at 10-25 km. The MLP, which sees no
+  neighbours, falls too (0.828 to 0.742): neighbouring pixels have
+  near-identical predictors and the same fire history, so fitting one is
+  as good as fitting the other. The CNN window adds to it: patch 15 falls
+  most (0.876 to 0.722), gaining most near training and doing worst far
+  from it.
+- **Two fold-1 readings of the entry above are revised.** At 10-25 km the
+  networks still beat the linear model, by 0.02-0.03 (fold 1 showed a tie
+  for the MLP), except patch 15 at 1e-4 (0.709 vs 0.715). Over 25 km every
+  model drops, the logistic regression included (0.627, with the usual
+  burned share of 0.13): these pixels are harder for every model, not a
+  failure of the networks.
+- **d changes the ranking, and the curve does not level off by 10 km.**
+  Raising d lowers every network and leaves the logistic regression
+  unchanged. Patch 15 at 1e-3 is second at d = 0 and fourth from d = 3;
+  patch 9 at 1e-3 leads at every d. The steepest fall is over the first
+  3 km. Reference points for the real data: the pixels kept (89% at 3 km,
+  78% at 5, 55% at 10), and that two CNN patches stop sharing cells only
+  about one patch width apart (9 or 15 km).
+- **For `cnn_patch.yaml` (step 6):** patch 9 rather than 15, batch 256,
+  patience 10, at most 50 epochs (no training ran past 26). On blocked
+  folds a CNN setting costs about 20 minutes (5 x 4), so a grid of 8
+  settings is under 3 hours.
+- Development data, placeholder 50 km blocks, provisional variables.

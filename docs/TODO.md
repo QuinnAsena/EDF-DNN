@@ -48,7 +48,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 
 ## Phases 2-3, part 2: spatial folds and prediction
 
-- [ ] Spatial folds, for every model (design and reasoning: NOTES 2026-12-02). **Parked 2026-12-02 until the master-grid data arrive**: what is left either needs the real data (block size, d, repeats) or is plumbing best done with them
+- [ ] Spatial folds, for every model (design and reasoning: NOTES 2026-12-02). Parked 2026-12-02 until the master-grid data arrive; **`run.py` (a) un-parked 2026-12-04**: random folds mislead model selection for both networks (NOTES 2026-12-04, blocked fold). Block size, d and repeats still wait for the real data
   - [x] `verify_blocks.py` (scratch): blocks of 25, 50 and 100 km, test blocks and folds, with maps; burned share and pixel count per fold; share of validation pixels kept at d = 2, 5 and 10 km (50 km to start; results in NOTES)
   - [x] `data/blocks.py` + tests: block id from x/y (with `offset_km` for shifted grids); test blocks and folds (`StratifiedGroupKFold`); distance to the nearest training pixel (`KDTree`)
   - [ ] On the real data: rerun `verify_blocks.py`; confirm the block size (50 km on the development data)
@@ -74,7 +74,11 @@ Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and 
   - [x] Design decisions: the recommended settings (NOTES 2026-12-03)
   - [x] `reprex_cnn_learning.py` (scratch): how kernels learn, on a made-up landscape (asked for 2026-12-04)
   - [x] `models/cnn.py` + tests; `run.py`'s `new_model` still builds MLPs only (it needs `patch_size` and the valid channel: last step)
-- [ ] One-fold walkthrough, a few epochs, timed: is a CNN grid feasible on the laptop's CPU?
+- [x] One-fold walkthrough, a few epochs, timed: is a CNN grid feasible on the laptop's CPU? (results in NOTES 2026-12-04)
+  - [x] `walkthrough_cnn.py` (scratch): fold 1, 5 epochs at batch 256: 48 s per epoch, validation ROC AUC 0.904
+  - [x] `compare_cnn_batch_size.py` (scratch): 256 vs 4096, 30 epochs each: 256 is faster and learns far more per epoch (recommended). Its ROC AUC of 0.979 shows the random-fold leak (neighbouring windows, same labels), so epochs, patience and the grid can't be set on random folds
+- [x] `compare_mlp_cnn_blocked.py` (scratch, agreed 2026-12-04): one blocked fold (`blocks.py`, 50 km placeholder), MLP and CNN side by side. Blocked ROC AUC: logistic 0.712, MLP 0.765, CNN 0.767 (best at epoch 1, then overfits); random folds had 0.712 / 0.913 / 0.979 (NOTES 2026-12-04)
+- [x] `compare_models_blocked_cv.py` (scratch, overnight 2026-12-04): all five blocked folds, logistic, MLP and four CNN variants (patch 15 or 9, learning rate 1e-3 or 1e-4); distance curve over all folds and scores at d = 0-10 km: spatial plan step 3 on the development data. Mean ROC AUC: logistic 0.704, MLP 0.760, CNNs 0.756-0.768 (no CNN clearly above the MLP); patch 9 as good as 15 at a third of the time; 1e-4 doesn't help; the curve doesn't level off by 10 km (NOTES 2026-12-04, five blocked folds)
 - [ ] `run.py` + `configs/experiments/cnn_patch.yaml`: the patch path in `prepare_loaders`, `patch_size` passed to the model and searched in the grid
 
 ## Phase 5: cluster (PBS scripts in `cluster_jobs/`, Casper GPU test, grid search as job array)
