@@ -18,9 +18,26 @@ pixel, so the distance curve and the scores at a buffer d (NOTES
 2026-12-02, "Buffer on the validation side") come from the saved files
 without retraining: step 3 of the spatial-folds plan, on the development data.
 
-An overnight run (4 to 6 hours). Results are saved after every model and
-fold in runs/scratch_blocked_cv/ (gitignored), and a rerun skips what is
-already there, so a crash or a sleeping laptop loses one training at most.
+Weekend additions (2026-12-05), after the overnight results (NOTES
+2026-12-04, five blocked folds) showed no CNN clearly above the MLP. They
+are appended to the same list of models, so the overnight trainings are kept
+and only the new ones run:
+
+- the MLP and the patch-9 CNN again from two more training seeds (new
+  starting weights, batch order and dropout; same folds and pixels): how
+  much a score moves by chance alone, so we know which differences count
+- patch 3, only the eight direct neighbours: if it scores like patch 9,
+  the wider window adds nothing
+- patch 9 with a smaller head (hidden 64) and more dropout (0.3, 0.5): can
+  the CNN be slowed down from fitting place-specific detail?
+- the rest of the mlp_two_layer grid (configs/experiments/): its best
+  setting was picked on random folds; is it still the best on blocked
+  folds? Then both networks are compared after tuning.
+
+The overnight run took 3.5 hours, the weekend additions about 7 more.
+Results are saved after every model and fold in runs/scratch_blocked_cv/
+(gitignored), and a rerun skips what is already there, so a crash or a
+sleeping laptop loses one training at most.
 Run with:
     pixi run python manual_zone/scratch/compare_models_blocked_cv.py
 Section 3 only reads the saved files: run it on its own to look again.
@@ -66,6 +83,29 @@ models = {
     "cnn_p9_lr1e-3":  {"kind": "cnn", "patch_size": 9,  "learning_rate": 1e-3},
     "cnn_p15_lr1e-4": {"kind": "cnn", "patch_size": 15, "learning_rate": 1e-4},
     "cnn_p9_lr1e-4":  {"kind": "cnn", "patch_size": 9,  "learning_rate": 1e-4},
+    # Weekend additions (2026-12-05). A setting not given takes the default
+    # below (hidden size, dropout, the training seed 1984).
+    # Training noise: the same two settings from other seeds
+    "mlp_seed1985":           {"kind": "mlp", "learning_rate": 1e-3, "training_seed": seed + 1},
+    "mlp_seed1986":           {"kind": "mlp", "learning_rate": 1e-3, "training_seed": seed + 2},
+    "cnn_p9_lr1e-3_seed1985": {"kind": "cnn", "patch_size": 9, "learning_rate": 1e-3, "training_seed": seed + 1},
+    "cnn_p9_lr1e-3_seed1986": {"kind": "cnn", "patch_size": 9, "learning_rate": 1e-3, "training_seed": seed + 2},
+    # Does any window beyond the direct neighbours help?
+    "cnn_p3_lr1e-3":          {"kind": "cnn", "patch_size": 3, "learning_rate": 1e-3},
+    # Patch 9 with a smaller head and more dropout, all at learning rate 1e-3
+    "cnn_p9_h128_d0.3":       {"kind": "cnn", "patch_size": 9, "learning_rate": 1e-3, "dropout": 0.3},
+    "cnn_p9_h128_d0.5":       {"kind": "cnn", "patch_size": 9, "learning_rate": 1e-3, "dropout": 0.5},
+    "cnn_p9_h64_d0.1":        {"kind": "cnn", "patch_size": 9, "learning_rate": 1e-3, "hidden_size": 64},
+    "cnn_p9_h64_d0.3":        {"kind": "cnn", "patch_size": 9, "learning_rate": 1e-3, "hidden_size": 64, "dropout": 0.3},
+    "cnn_p9_h64_d0.5":        {"kind": "cnn", "patch_size": 9, "learning_rate": 1e-3, "hidden_size": 64, "dropout": 0.5},
+    # The rest of the mlp_two_layer grid ("mlp" above is hidden 256, dropout 0.1, 1e-3)
+    "mlp_h128_d0.1_lr1e-3":   {"kind": "mlp", "learning_rate": 1e-3, "hidden_size": 128},
+    "mlp_h128_d0.2_lr1e-3":   {"kind": "mlp", "learning_rate": 1e-3, "hidden_size": 128, "dropout": 0.2},
+    "mlp_h256_d0.2_lr1e-3":   {"kind": "mlp", "learning_rate": 1e-3, "dropout": 0.2},
+    "mlp_h128_d0.1_lr5e-4":   {"kind": "mlp", "learning_rate": 5e-4, "hidden_size": 128},
+    "mlp_h128_d0.2_lr5e-4":   {"kind": "mlp", "learning_rate": 5e-4, "hidden_size": 128, "dropout": 0.2},
+    "mlp_h256_d0.1_lr5e-4":   {"kind": "mlp", "learning_rate": 5e-4},
+    "mlp_h256_d0.2_lr5e-4":   {"kind": "mlp", "learning_rate": 5e-4, "dropout": 0.2},
 }
 # MLP: its best random-fold setting, with run.py's limits (as in compare_mlp_cnn_blocked.py)
 mlp_hidden_size, mlp_dropout, mlp_batch_size = 256, 0.1, 4096
@@ -123,7 +163,10 @@ for name, settings in models.items():
         if (name, fold) in done:
             continue
         validation, scaler, balanced = shared["validation"], shared["scaler"], shared["balanced"]
-        torch.manual_seed(seed)                               # same start for every model and fold
+        # The training seed sets the starting weights, the batch order and
+        # dropout. Same for every model and fold unless a model says
+        # otherwise; the folds and downsampled pixels always keep the seed 1984
+        torch.manual_seed(settings.get("training_seed", seed))
 
         if settings["kind"] == "logistic":
             # Unpenalised, like glm() in R: the linear baseline, which can't memorise places
@@ -140,7 +183,8 @@ for name, settings in models.items():
                                            mlp_batch_size, shuffle=True)
             validation_loader = batch_loader(table_to_tensors(validation, variables, scaler, target),
                                              mlp_batch_size, shuffle=False)
-            model = FeedforwardTwo(len(variables), mlp_hidden_size, mlp_dropout).to(device)
+            model = FeedforwardTwo(len(variables), settings.get("hidden_size", mlp_hidden_size),
+                                   settings.get("dropout", mlp_dropout)).to(device)
             history, best_epoch, minutes = train_network(model, training_loader, validation_loader,
                                                          settings["learning_rate"], mlp_max_epochs, mlp_patience)
             fold_predictions = predict_probabilities(model, validation_loader, device)
@@ -153,7 +197,8 @@ for name, settings in models.items():
                                            cnn_batch_size, shuffle=True)
             validation_loader = batch_loader(PatchDataset(shared["grid"], validation, patch_size, target),
                                              4096, shuffle=False)
-            model = PatchCNN(len(variables) + 1, patch_size, cnn_hidden_size, cnn_dropout).to(device)
+            model = PatchCNN(len(variables) + 1, patch_size, settings.get("hidden_size", cnn_hidden_size),
+                             settings.get("dropout", cnn_dropout)).to(device)
             history, best_epoch, minutes = train_network(model, training_loader, validation_loader,
                                                          settings["learning_rate"], cnn_max_epochs, cnn_patience)
             fold_predictions = predict_probabilities(model, validation_loader, device)
@@ -194,9 +239,13 @@ summary = results.groupby("model").agg(
     best_epoch_median=("best_epoch", "median"), minutes_total=("minutes", "sum")).reindex(model_order)
 print(summary.round(3).to_string())
 
+# The tables below have one row per model (with the weekend additions there
+# are too many models for columns); models still to run are left out
+finished = [name for name in model_order if name in set(results["model"])]
+
 # 3b. Fold by fold: does the ranking hold in every fold, or only on average?
-print(results.pivot(index="fold", columns="model", values="roc_auc")
-      .reindex(columns=model_order).round(3).to_string())
+print(results.pivot(index="model", columns="fold", values="roc_auc")
+      .reindex(finished).round(3).to_string())
 
 # 3c. ROC AUC by distance to the nearest training pixel, all folds' pixels
 # together (the bins of verify_blocks.py). A curve that falls with distance
@@ -207,9 +256,8 @@ curve_rows = []
 for (name, distance_bin), pixels in predictions.groupby(["model", "distance_bin"], observed=True):
     curve_rows.append({"model": name, "distance_km": str(distance_bin), "pixels": len(pixels),
                        "roc_auc": roc_auc_score(pixels["label"], pixels["probability"])})
-curve = pd.DataFrame(curve_rows).pivot(index="distance_km", columns="model", values="roc_auc")
-curve = curve.reindex(index=[str(b) for b in predictions["distance_bin"].cat.categories],
-                      columns=[name for name in model_order if name in curve.columns])
+curve = pd.DataFrame(curve_rows).pivot(index="model", columns="distance_km", values="roc_auc")
+curve = curve.reindex(index=finished, columns=[str(b) for b in predictions["distance_bin"].cat.categories])
 print(curve.round(3).to_string())
 
 # 3d. The scores if only pixels at least d km from training were scored (the
@@ -220,16 +268,46 @@ for d in [0, 2, 3, 5, 10]:
     for (name, fold), pixels in kept.groupby(["model", "fold"]):
         buffer_rows.append({"d_km": d, "model": name, "fold": fold,
                             "roc_auc": roc_auc_score(pixels["label"], pixels["probability"])})
-by_buffer = (pd.DataFrame(buffer_rows).groupby(["d_km", "model"])["roc_auc"].mean()
-             .unstack("model").reindex(columns=[name for name in model_order if name in curve.columns]))
-by_buffer["share_kept"] = [np.mean(predictions.drop_duplicates(["fold", "cell_id"])["distance_km"] >= d)
-                           for d in by_buffer.index]
+by_buffer = (pd.DataFrame(buffer_rows).groupby(["model", "d_km"])["roc_auc"].mean()
+             .unstack("d_km").reindex(finished))
 print(by_buffer.round(3).to_string())
+share_kept = {d: np.mean(predictions.drop_duplicates(["fold", "cell_id"])["distance_km"] >= d)
+              for d in by_buffer.columns}
+print("share of validation pixels kept:", {d: round(float(share), 3) for d, share in share_kept.items()})
 
-# 3e. The distance curves on one plot
+# 3e. Training noise: one setting trained from three seeds, on the same
+# folds and pixels. The spread over seeds is how much a score moves by
+# chance alone: two settings whose five-fold means differ by less than a
+# few times this could swap places with another seed. (Three seeds give a
+# rough spread only.)
+seed_groups = {"mlp": ["mlp", "mlp_seed1985", "mlp_seed1986"],
+               "cnn_p9_lr1e-3": ["cnn_p9_lr1e-3", "cnn_p9_lr1e-3_seed1985", "cnn_p9_lr1e-3_seed1986"]}
+for base, names in seed_groups.items():
+    by_seed = (results[results["model"].isin(names)]
+               .pivot(index="fold", columns="model", values="roc_auc").reindex(columns=names))
+    print(by_seed.round(3).to_string())
+    print(base, "| sd over seeds, mean over folds:", round(by_seed.std(axis=1).mean(), 3),
+          "| sd of the five-fold mean over seeds:", round(by_seed.mean().std(), 3))
+
+# 3f. How far each training's best epoch sticks out above the epochs just
+# before and after it, median over folds. Early stopping keeps the best
+# epoch, so a spike that stands out is partly luck on this validation fold:
+# a noisy curve flatters its model more than a smooth one does.
+history = pd.read_csv(history_file).sort_values(["model", "fold", "epoch"])
+spike_rows = []
+for (name, fold), one_training in history.groupby(["model", "fold"]):
+    roc_auc = one_training["validation_roc_auc"].to_numpy()
+    best = roc_auc.argmax()                                   # the epoch fit() kept
+    around = roc_auc[[i for i in (best - 1, best + 1) if 0 <= i < len(roc_auc)]]
+    spike_rows.append({"model": name, "fold": fold, "spike": roc_auc[best] - around.mean()})
+print(pd.DataFrame(spike_rows).groupby("model")["spike"].median().reindex(finished).dropna().round(3).to_string())
+
+# 3g. The distance curves on one plot: window sizes against the MLP and the
+# linear model (edit the list to compare others)
+plot_models = ["logistic", "mlp", "cnn_p3_lr1e-3", "cnn_p9_lr1e-3", "cnn_p15_lr1e-3"]
 plt.figure(figsize=(8, 5))
-for name in curve.columns:
-    plt.plot(curve.index, curve[name], marker="o", label=name)
+for name in [name for name in plot_models if name in curve.index]:
+    plt.plot(curve.columns, curve.loc[name], marker="o", label=name)
 plt.xlabel("km to the nearest training pixel")
 plt.ylabel("validation ROC AUC (all five folds)")
 plt.legend()

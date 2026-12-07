@@ -11,7 +11,7 @@ size, buffer and repeats wait for the real data, NOTES 2026-12-02). run.py
 is not changed.
 
 Run it line by line with Shift+Enter (console starts in the repo root), or all
-at once (about an hour) with:
+at once (about 20 minutes) with:
     pixi run python manual_zone/scratch/compare_mlp_cnn_blocked.py
 (as a whole script the plots are skipped unless you add plt.show()).
 """

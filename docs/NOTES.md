@@ -829,7 +829,7 @@ AUC.
 **0.979 is too good to believe.** The two-layer MLP averages 0.918, and the
 CNN's curve was still rising at epoch 30 while the training loss kept
 falling. A check of the labels around each validation pixel (fold 1,
-downsampled training pixels):
+downsampled training pixels; `check_neighbour_labels.py`):
 
 - 99.8% of burned validation pixels touch a burned training pixel. On
   average 5.1 of their 8 neighbours are training pixels, and 97% of those
@@ -980,4 +980,89 @@ validation-side buffer of NOTES 2026-12-02), mean over folds:
   patience 10, at most 50 epochs (no training ran past 26). On blocked
   folds a CNN setting costs about 20 minutes (5 x 4), so a grid of 8
   settings is under 3 hours.
+- Development data, placeholder 50 km blocks, provisional variables.
+
+## Weekend additions: seeds, patch 3, CNN head and dropout, MLP grid on blocked folds (2026-12-05)
+
+`compare_models_blocked_cv.py`, the 17 settings added on 2026-12-05 (85
+trainings, 5.5 hours), on the same five blocked folds as the entry above.
+Section 3 of the script prints everything below; the gaps by d are its d
+table (3d) subtracted by hand, and 3f gives the best-epoch spike.
+
+Training noise: one setting from three training seeds (starting weights,
+batch order, dropout; same folds and pixels):
+
+| five-fold mean ROC AUC | seed 1984 | seed 1985 | seed 1986 | sd of the five-fold mean | sd within a fold |
+|---|---|---|---|---|---|
+| MLP (256, 0.1, 1e-3) | 0.760 | 0.759 | 0.759 | 0.001 | 0.003 |
+| CNN patch 9 (128, 0.1, 1e-3) | 0.768 | 0.771 | 0.767 | 0.002 | 0.006 |
+
+CNN at learning rate 1e-3 (d = scored only at least d km from training):
+
+| patch, hidden, dropout | ROC AUC | at d = 5 | at d = 10 | best epoch (median) | minutes per training |
+|---|---|---|---|---|---|
+| 3, 128, 0.1 | 0.759 | 0.744 | 0.731 | 7 | 1.1 |
+| 9, 128, 0.1 | 0.768 | 0.753 | 0.744 | 3 | 4.3 |
+| 9, 128, 0.3 | 0.769 | 0.747 | 0.731 | 9 | 5.5 |
+| 9, 128, 0.5 | 0.761 | 0.744 | 0.731 | 6 | 4.9 |
+| 9, 64, 0.1 | 0.763 | 0.743 | 0.729 | 9 | 5.1 |
+| 9, 64, 0.3 | 0.768 | 0.749 | 0.737 | 7 | 4.5 |
+| 9, 64, 0.5 | 0.772 | 0.757 | 0.745 | 4 | 4.4 |
+| 15, 128, 0.1 (entry above) | 0.763 | 0.742 | 0.728 | 5 | 12.7 |
+
+The `mlp_two_layer` grid on blocked folds (batch 4096, patience 30):
+
+| hidden, dropout, learning rate | ROC AUC | at d = 5 | at d = 10 | best epoch (median) | minutes per training |
+|---|---|---|---|---|---|
+| 128, 0.1, 1e-3 | 0.757 | 0.747 | 0.738 | 123 | 2.1 |
+| 128, 0.2, 1e-3 | 0.762 | 0.751 | 0.743 | 147 | 2.9 |
+| 256, 0.1, 1e-3 (random-fold winner) | 0.760 | 0.748 | 0.736 | 135 | 4.4 |
+| 256, 0.2, 1e-3 | 0.760 | 0.747 | 0.734 | 89 | 3.7 |
+| 128, 0.1, 5e-4 | 0.757 | 0.749 | 0.742 | 146 | 3.1 |
+| 128, 0.2, 5e-4 | 0.755 | 0.746 | 0.739 | 176 | 3.0 |
+| 256, 0.1, 5e-4 | 0.752 | 0.742 | 0.732 | 94 | 3.6 |
+| 256, 0.2, 5e-4 | 0.755 | 0.745 | 0.734 | 115 | 4.4 |
+
+The CNN's lead over the MLP, by buffer d (mean over folds):
+
+| d (km) | CNN patch 9 minus MLP, 3 seeds each | best CNN (9, 64, 0.5) minus best MLP (128, 0.2, 1e-3) | patch 3 minus MLP, 3 seeds |
+|---|---|---|---|
+| 0 | +0.009 | +0.010 | -0.001 |
+| 2 | +0.007 | +0.009 | -0.002 |
+| 3 | +0.005 | +0.007 | -0.002 |
+| 5 | +0.003 | +0.005 | -0.003 |
+| 10 | +0.004 | +0.002 | -0.005 |
+
+- **Training noise is small.** Between seeds the five-fold mean moves
+  0.001 (MLP) and 0.002 (CNN); one fold moves 0.003 and 0.006. What makes
+  rankings uncertain is which places are held out (fold to fold) and early
+  stopping, not the seed.
+- **The CNN's lead holds with every seed but lives near training.** Patch 9
+  beats the MLP by 0.008 to 0.012 with each seed, on 4 of 5 folds (fold 1
+  is the exception). The lead shrinks to about 0.003 for pixels at least
+  5 km from training: what the CNN adds is mostly borrowed from nearby
+  places, as the distance curve of the entry above suggested.
+- **Early stopping flatters the CNN more than the MLP.** The CNN's best
+  epoch sticks out 0.013 to 0.023 above the mean of the epochs just before
+  and after it (median per setting; 0.017 over all CNN trainings); the
+  MLP's 0.003 to 0.006 (0.005). The CNN's validation
+  score therefore carries about 0.01 more optimism: as large as its whole
+  lead. On this evidence the CNN is not shown to be better than the MLP.
+- **Patch 3 = the MLP** (0.759 vs 0.760, and a little below it at every d):
+  the eight direct neighbours add nothing. Whatever patch 9 gains needs
+  the wider window.
+- **A smaller head and more dropout change little.** Patch 9 settings span
+  0.761 to 0.772 and the best epochs stay early (median 4 to 9): neither
+  stops the CNN peaking within a few epochs. Hidden 64 with dropout 0.5 is
+  top at every d, but by at most 0.005 over the default.
+- **The MLP grid is flat on blocked folds** (0.752 to 0.762). Learning rate
+  1e-3 is a little ahead of 5e-4 (all four 1e-3 settings >= 0.757, all four
+  5e-4 settings <= 0.757). The random-fold winner (256, 0.1, 1e-3) is
+  0.002 behind the best (128, 0.2, 1e-3), so the random-fold grid's choice
+  survives; hidden 128 trains in half the time.
+- Picking the best of six CNN settings and of eight MLP settings on the same
+  folds flatters both "best" rows a little more (the winner's curse).
+- Open question for the CNN, not run: a score free of early-stopping
+  optimism, e.g. pick the epoch on half of a validation fold's blocks and
+  score on the other half. The held-out test blocks give one at the end.
 - Development data, placeholder 50 km blocks, provisional variables.
