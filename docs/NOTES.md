@@ -1225,3 +1225,159 @@ confident mistakes; `predict.py` will need `map_location` to load
 GPU-trained weights on the laptop; PyYAML reads `1e-3` (no dot) as text,
 so write `1.0e-3` or `0.001` in configs; GPU runs are not bit-for-bit
 repeatable; the median of an even number of best epochs is rounded.
+
+## CNN architecture: an ablation ladder (2026-12-08, agreed)
+
+The user's question (2026-12-07): `PatchCNN` is one choice among many (pool
+before block 2? more layers? another architecture or two?), and there is
+no good reason to pick any particular few. Agreed answer: don't pick a
+set of architectures; climb an **ablation ladder** on the CNNs. Add one
+component at a time and keep it only if it beats the rung below. Each rung
+answers one question about the data, and the final design is justified
+step by step ("we added each part for a measured reason").
+
+**Where to start: what the results so far point to.** The CNN's best
+epoch comes early (3-9) and it overfits quickly; patch 3 is no better than the MLP;
+patch 9 is at least as good as patch 15; its lead over the MLP sits near
+training pixels (NOTES 2026-12-04, 2026-12-05). And most of `PatchCNN`'s
+weights are in the first dense layer, where flatten gives every pooled
+cell of every map its own weight: 73,856 of 100,193 (74%) at patch 9,
+204,928 of 231,265 (89%) at 15. All of this suggests room to memorise
+places, not a lack of capacity, so the ladder fills in below `PatchCNN`
+before it goes past it.
+
+| Rung | Model | Weights (patch 9, hidden 128) | What it adds to the rung below |
+|---|---|---|---|
+| reference | MLP (`FeedforwardTwo`, 256) | 72,705 | the yardstick: the pixel alone |
+| 1 | focal means + MLP: the centre pixel's 26 values plus the patch mean of each channel | 79,617 | deferred to the real data (below) |
+| 2 | centre + context: `PatchCNN`'s two blocks, global average pooling (each map -> its mean), plus the centre pixel's 26 values -> dense -> 1 | 37,985 (at any patch size) | the lowest CNN rung: learned patterns, but blind to where in the patch they sit |
+| 3 | `PatchCNN` (built) | 100,193 | only the head: flatten, so it knows where a pattern sits (and can memorise places) |
+| 4a | wider: the winner of 2 and 3 at patches 15 and 21; pool before block 2 if it is `PatchCNN` (block 2 then does 9x less work) | 37,985 / 231,265+ | how much of the surroundings to show |
+| 4b | deeper: three blocks (32 -> 64 -> 128), global average pooling, centre | 120,289 | only if the models start to underfit (late best epochs, low training AUC) |
+
+- **Rung 1 is deferred, not dropped** (the user: it only matters once the
+  CNNs are settled and on the real data). A CNN beating the MLP shows that
+  the surroundings help, but not how. If focal means (`terra::focal(fun =
+  "mean")` as extra predictors) match the CNN, its gain was neighbourhood
+  averages, and a simpler model does the same job. So rung 1 matters most
+  exactly when the CNN wins (TODO, real data).
+- **Rung 2 can retest patch size fairly.** Its weights don't grow with the
+  patch, while `PatchCNN`'s first dense layer does (100k, 231k, 428k weights
+  at 9, 15, 21). Patch 15 may have lost so far to the extra room to
+  memorise, not to the wider view. If rung 2 gains from 9 to 15 or 21, a
+  wider view helps, and pooling before block 2 (the user's idea) makes
+  large patches cheap. At patch 9 it would leave block 2 a 3 x 3 map,
+  mostly padding.
+- **Rules for comparing rungs.** The same settings for every rung (learning
+  rates 1e-3 and 1e-4; hidden size and dropout fixed), so differences come
+  from the structure; only the winner's settings are tuned after. Honest
+  scores: choose the epoch on half of each validation fold's blocks and
+  score on the other half (the early-stopping bias, about 0.01, is as big as
+  the CNN's lead), and also report pixels at least 5 km from training. Keep a
+  rung only if it beats the one below by more than the seed noise (0.001 to
+  0.002 on the five-fold mean, NOTES 2026-12-05).
+- **Left off on purpose.** Residual networks (they make networks of tens of
+  layers trainable; ours have two or three); attention and transformers
+  (data-hungry); dilated convolutions (another way to widen the view, only
+  relevant if 4a pays off, and pooling first is simpler). The U-Net is
+  planned separately: a different way to deliver the same prediction
+  (every pixel of a tile at once), not a rung.
+
+**Rung 2: shapes and weights** (`manual_zone/scratch/reprex_centre_context.py`).
+(batch, 26, 9, 9) -> block 1 (batch, 32, 9, 9) -> block 2 with its 3 x 3
+max pooling (batch, 64, 3, 3) -> global average pooling (batch, 64) ->
+side by side with the centre pixel's 26 values (batch, 90) -> dense 128 ->
+1 logit. Blocks 26,208 weights (the same as `PatchCNN`'s), head 11,777.
+Two choices for the class, recommended in the reprex, for the user to
+confirm:
+- Keep block 2's max pooling before the average, so the blocks are exactly
+  `PatchCNN`'s and rung 2 -> 3 changes only the head. It also keeps
+  `PatchCNN`'s rule (patch odd and a multiple of 3: at 11, the pooling would
+  silently leave out the last 2 rows and columns).
+- The centre pixel enters with all 26 channels: its 25 predictors are the
+  MLP's input, and its valid value is always 1 (a harmless constant), so
+  the model needn't know which channel is the valid one.
+
+**Built the same day:** `CentreContextCNN` in `models/cnn.py`, with the
+two recommended choices. `PatchCNN`'s blocks moved into
+`convolution_blocks`, which both classes call, so they can't drift apart
+(`PatchCNN` itself is unchanged: same layers, names and weights). Tests
+123 -> 138: the shared CNN tests now run on both, plus the same blocks and
+starting weights as `PatchCNN`, the head's layers, 37,985 weights at
+patches 9, 15 and 21, and the centre pixel reaching the head directly.
+Six deliberate breaks (centre one cell off, max instead of average,
+block 2 without its pooling, no ReLU in the head, no patch-size check,
+the centre left out) each fail a test.
+
+**Open:** whether the ladder runs on the development data first or waits
+for the real data (decide when integrating them; the user, 2026-12-08: the
+real data have arrived).
+
+## Real data: first look (2026-12-08)
+
+`model_ds_2010_2024.csv` (3.6 GB; a temporary copy in `data/`, the source
+is on the network drive, and the plan is to read from the source). Read
+in 7 s with pandas' pyarrow engine: 1,713,120 rows, 130 columns, 1.8 GB in
+memory, **no missing values**. Checked with throwaway scripts; to be
+redone as a scratch script when the data are integrated.
+
+**Columns.** 124 numeric predictors:
+- 105 fire weather: fwi, ffmc, dmc, dc, isi, bui, dsr, each for the year,
+  growing season, spring, summer and autumn, as mean, max and sum;
+- vegetation: decid, evergreen, mixed, forest, wetland, unburnable,
+  tcc_max, tcc_mean, tcc_min, tcc_sd;
+- ysb_max, ysb_mean, ysb_min;
+- terrain: Elevation, Aspect, Slope, tpi, flowacc, tci.
+
+Also `NA_L3NAME` (text: 32 Level III ecoregions), `prop_burned`,
+`burned01`, `PointID`, x, y. The development data's management variables
+(frac_Critical, frac_Full, frac_Modified) are not in it, and several
+names differ (elevation_1km -> Elevation, TPI_1km -> tpi, ...).
+
+**The grid is 1.2 km, not 1 km.** Every step between distinct x or y
+values is exactly 1,200 m: a regular grid of 2,306 rows x 2,281 columns
+(5,259,986 cells), 32.6% filled, one row per cell. The file runs row by
+row from the top, west to east. The CRS isn't stored in the CSV: Canada
+Albers Equal Area, as the ABoVE products (the user).
+
+**PointID is a running count, not a cell number.** Unique and increasing,
+mostly in steps of 1, with gaps where points were removed. It doesn't
+fit any rows x columns layout of this grid. So the `cell_id` the CNN needs
+comes from x/y: row = (y_max - y) / 1200, column = (x - x_min) / 1200,
+cell_id = row x 2,281 + column + 1, with PointID kept beside it.
+
+**Labels.** `burned01` = `prop_burned` > 0.5, strictly (the 86 cells at
+exactly 0.5 are 0). Burned share 13.6% (232,778 pixels); `prop_burned` is
+0 in 81% of pixels and between 0 and 0.5 in 5.4%.
+
+**Other values:**
+- `forest` is in percent (0.25 to 100, median 57). 24% of the rows are
+  under 20%, so the mask was not "forest >= 20%" on this variable.
+- `unburnable` is in percent (0 to 99.75, median 0): a predictor of cells
+  that have data, not a validity channel.
+- `Aspect` is in whole degrees, 0 to 360: 5,833 cells at 0 and 785 at 360.
+- `ysb_min` and `ysb_max` are 100 in 88% of pixels.
+- `flowacc` runs from 1 to 56 million (log before scaling).
+- Whole numbers: tcc_max, tcc_min, ysb_max, ysb_min, Aspect, Slope.
+
+**Patches stay mostly full.** The removed rows are cells without data on
+the grid (valid = 0), as the sea and lakes were in the development data.
+Share of valid cells in each data pixel's window:
+- patch 9 (10.8 km): median 1.00; 63% of windows complete; 10th
+  percentile 0.86; 1.0% under half;
+- patch 15: 45% complete; 1.3% under half.
+
+The same for burned and unburned pixels. The gaps sit mostly along the
+domain and mask edges, and the valid channel covers them.
+
+**Memory.** The full grid in float32, with 124 predictors + valid: 2.6 GB
+(PatchDataset's padding copies it once more). That fits the laptop's 29 GB.
+
+**Questions for the colleague:**
+- Is 1.2 km the products' cell size, or the spacing of sample points over
+  finer rasters?
+- Which rule made the forest mask?
+- What is `tci`?
+- Does Aspect 0 also mean flat?
+- What does ysb = 100 mean? (Already in the TODO.)
+- Were the management variables dropped on purpose?

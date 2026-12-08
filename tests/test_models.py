@@ -1,4 +1,4 @@
-"""Tests for edf_dnn.models: the MLPs and the patch CNN return one logit per sample and are found by name.
+"""Tests for edf_dnn.models: the MLPs and the patch CNNs return one logit per sample and are found by name.
 
 Run with:  pixi run test
 """
@@ -10,7 +10,7 @@ from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid
 from edf_dnn.models import get_architecture
-from edf_dnn.models.cnn import PatchCNN
+from edf_dnn.models.cnn import CentreContextCNN, PatchCNN
 from edf_dnn.models.mlp import FeedforwardSingle, FeedforwardTapered, FeedforwardTwo
 from edf_dnn.train.loop import predict_probabilities, train_one_epoch
 
@@ -39,25 +39,31 @@ def test_architectures_are_found_by_name():
     assert get_architecture("FeedforwardTwo") is FeedforwardTwo
     assert get_architecture("FeedforwardTapered") is FeedforwardTapered
     assert get_architecture("PatchCNN") is PatchCNN
+    assert get_architecture("CentreContextCNN") is CentreContextCNN
     # A typo gives an error that lists the valid names
     with pytest.raises(ValueError, match="FeedforwardTwo"):
         get_architecture("FeedForwardTwo")
 
 
 # ---------------------------------------------------------------------------
-# Patch CNN
+# Patch CNNs: PatchCNN, then (own section below) CentreContextCNN. The tests
+# parametrized over both architectures check what the two share.
 # ---------------------------------------------------------------------------
-def make_cnn(patch_size=15, input_channels=26):
+BOTH_CNNS = [PatchCNN, CentreContextCNN]
+
+
+def make_cnn(patch_size=15, input_channels=26, architecture=PatchCNN):
     # 26 channels: our 25 variables + valid
     torch.manual_seed(1984)
-    return PatchCNN(input_channels=input_channels, patch_size=patch_size, hidden_size=128, dropout=0.1)
+    return architecture(input_channels=input_channels, patch_size=patch_size, hidden_size=128, dropout=0.1)
 
 
+@pytest.mark.parametrize("architecture", BOTH_CNNS)
 @pytest.mark.parametrize("patch_size", [9, 15, 21])
-def test_patch_cnn_gives_one_logit_per_patch(patch_size):
+def test_cnn_gives_one_logit_per_patch(patch_size, architecture):
     patches = torch.rand(7, 26, patch_size, patch_size)   # 7 patches, as PatchDataset gives them
 
-    assert make_cnn(patch_size)(patches).shape == (7, 1)
+    assert make_cnn(patch_size, architecture=architecture)(patches).shape == (7, 1)
 
 
 def test_patch_cnn_shapes_block_by_block():
@@ -100,19 +106,21 @@ def test_patch_cnn_weight_count_by_hand(patch_size, pooled_size):
     # 15 x 15: 231,265 weights (the two-layer MLP with 256 neurons has 72,705)
 
 
+@pytest.mark.parametrize("architecture", BOTH_CNNS)
 @pytest.mark.parametrize("patch_size", [12, 13, 14])
-def test_patch_cnn_refuses_sizes_the_pooling_cannot_centre(patch_size):
+def test_cnn_refuses_sizes_the_pooling_cannot_centre(patch_size, architecture):
     # 12 and 14 are even (no centre pixel); 13 is odd but 13 // 3 = 4 blocks
     # would leave the last cell out and the pixel off the middle block
     with pytest.raises(ValueError, match="odd and a multiple of 3"):
-        make_cnn(patch_size)
+        make_cnn(patch_size, architecture=architecture)
 
 
-def test_every_cell_of_the_patch_reaches_the_logit():
+@pytest.mark.parametrize("architecture", BOTH_CNNS)
+def test_every_cell_of_the_patch_reaches_the_logit(architecture):
     # The gradient of the logits with respect to the input says which cells
     # the output depends on: non-zero for every cell of the 15 x 15 window
     # means nothing is cut off (e.g. by pooling that drops a row)
-    model = make_cnn(15)
+    model = make_cnn(15, architecture=architecture)
     model.eval()                                        # dropout off
     patches = torch.rand(8, 26, 15, 15, requires_grad=True)
 
@@ -123,9 +131,10 @@ def test_every_cell_of_the_patch_reaches_the_logit():
     assert bool((influence > 0).all())
 
 
-def test_every_weight_gets_a_gradient():
+@pytest.mark.parametrize("architecture", BOTH_CNNS)
+def test_every_weight_gets_a_gradient(architecture):
     # One training step's gradients reach every layer: none is disconnected
-    model = make_cnn(15)
+    model = make_cnn(15, architecture=architecture)
     patches, labels = torch.rand(8, 26, 15, 15), torch.tensor([0.0, 1.0] * 4)
 
     loss = torch.nn.BCEWithLogitsLoss()(model(patches).squeeze(1), labels)
@@ -135,16 +144,17 @@ def test_every_weight_gets_a_gradient():
         assert parameter.grad is not None and parameter.grad.abs().sum() > 0, name
 
 
-def test_patch_cnn_runs_in_the_training_loop():
+@pytest.mark.parametrize("architecture", BOTH_CNNS)
+def test_cnn_runs_in_the_training_loop(architecture):
     # The reprex grid (5 x 6, elevation = cell_id, cells divisible by 3
     # burned), through table_to_grid, PatchDataset and batch_loader, into the
-    # same training loop the MLPs use: nothing in it changes for the CNN
+    # same training loop the MLPs use: nothing in it changes for the CNNs
     table = pd.DataFrame({"cell_id": [cell for cell in range(1, 31) if cell not in [6, 12, 15]]})
     table["elevation"] = table["cell_id"] * 1.0
     table["burned01"] = (table["cell_id"] % 3 == 0).astype(float)
     scaler = MinMaxScaler().fit(table[["elevation"]])
     dataset = PatchDataset(table_to_grid(table, ["elevation"], scaler, (5, 6)), table, patch_size=9)
-    model = make_cnn(patch_size=9, input_channels=2)   # elevation + valid
+    model = make_cnn(patch_size=9, input_channels=2, architecture=architecture)   # elevation + valid
     optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
     loss_function = torch.nn.BCEWithLogitsLoss()
     training_loader = batch_loader(dataset, batch_size=8, shuffle=True)
@@ -157,3 +167,70 @@ def test_patch_cnn_runs_in_the_training_loop():
     assert predictions["cell_id"].tolist() == table["cell_id"].tolist()
     assert predictions["label"].tolist() == table["burned01"].tolist()
     assert predictions["probability"].between(0, 1).all()
+
+
+# ---------------------------------------------------------------------------
+# CentreContextCNN (rung 2 of the CNN ladder, NOTES 2026-12-08)
+# ---------------------------------------------------------------------------
+def test_centre_context_has_the_same_blocks_as_patch_cnn():
+    # The ladder's premise: rungs 2 and 3 differ only in the head. Same
+    # layers, same weight shapes, and from the same seed the same starting
+    # weights (the blocks are built first in both)
+    patch_cnn = make_cnn(15, architecture=PatchCNN)
+    centre_context = make_cnn(15, architecture=CentreContextCNN)
+
+    for block in ["block_1", "block_2"]:
+        # Layer by layer (max pooling has no weights, so only this would notice it missing)
+        assert ([type(layer) for layer in getattr(patch_cnn, block)]
+                == [type(layer) for layer in getattr(centre_context, block)])
+        patch_weights = getattr(patch_cnn, block).state_dict()
+        centre_weights = getattr(centre_context, block).state_dict()
+        assert patch_weights.keys() == centre_weights.keys()
+        for name in patch_weights:
+            assert torch.equal(patch_weights[name], centre_weights[name]), (block, name)
+
+
+def test_centre_context_head_in_the_agreed_order():
+    model = make_cnn(15, architecture=CentreContextCNN)
+
+    assert [type(layer) for layer in model.global_average] == [torch.nn.AdaptiveAvgPool2d, torch.nn.Flatten]
+    assert [type(layer) for layer in model.head] == [torch.nn.Linear, torch.nn.ReLU, torch.nn.Dropout,
+                                                      torch.nn.Linear]
+
+
+@pytest.mark.parametrize("patch_size", [9, 15, 21])
+def test_centre_context_weight_count_by_hand_at_any_patch_size(patch_size):
+    by_hand = (
+        26 * 32 * 3 * 3 + 32 + 2 * 32              # block 1: convolution and batch norm, as PatchCNN
+        + 32 * 64 * 3 * 3 + 64 + 2 * 64            # block 2: the same
+        + (64 + 26) * 128 + 128                    # dense layer: 64 map means + the centre's 26 values
+        + 128 + 1                                  # output
+    )
+
+    model = make_cnn(patch_size, architecture=CentreContextCNN)
+
+    # 37,985 whatever the patch size: global average pooling gives 64 numbers
+    # from maps of any size (PatchCNN: 100,193 at 9, 231,265 at 15)
+    assert sum(parameter.numel() for parameter in model.parameters()) == by_hand == 37_985
+
+
+def test_centre_pixel_goes_straight_to_the_head():
+    # Switch the convolutions off (all their weights and biases 0), so the
+    # map means are 0 whatever the patch holds: then only the centre pixel's
+    # own values can move the logit. Evaluation mode, so batch norm uses its
+    # starting averages (mean 0, variance 1) and dropout is off.
+    model = make_cnn(9, architecture=CentreContextCNN)
+    model.eval()
+    with torch.no_grad():
+        for block in [model.block_1, model.block_2]:
+            block[0].weight.zero_()
+            block[0].bias.zero_()
+    empty = torch.zeros(1, 26, 9, 9)
+    one_at_centre, one_next_to_it = empty.clone(), empty.clone()
+    one_at_centre[0, :, 4, 4] = 1                 # row 4, column 4: the middle of 0-8
+    one_next_to_it[0, :, 4, 5] = 1
+
+    # A neighbour changes nothing; the centre pixel does (a centre taken one
+    # cell off, or left out of the head, fails one of the two)
+    assert torch.equal(model(one_next_to_it), model(empty))
+    assert not torch.equal(model(one_at_centre), model(empty))

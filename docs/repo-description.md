@@ -44,7 +44,7 @@ says what will go there.
 | `data/normalise.py` | Save and load the `MinMaxScaler` fitted on training pixels (`scaler.pkl` in each run) |
 | `data/batching.py` | Pixels to tensors (`table_to_tensors`); scaled predictors back on the grid (`table_to_grid`) and one patch per pixel for the CNN (`PatchDataset`); mini-batches (`batch_loader`); later tiles for the U-Net |
 | `models/mlp.py` | The MLPs from geocomp-2025 (single, two-layer, tapered) |
-| `models/cnn.py` | `PatchCNN`: two convolution blocks, 3 x 3 max pooling, the MLPs' dense head; one logit per patch |
+| `models/cnn.py` | `PatchCNN`: two convolution blocks, 3 x 3 max pooling, the MLPs' dense head; `CentreContextCNN`: the same blocks, global average pooling plus the centre pixel's values, dense head. One logit per patch |
 | `models/unet.py` | U-Net (planned) |
 | `train/loop.py` | `choose_device`, `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |

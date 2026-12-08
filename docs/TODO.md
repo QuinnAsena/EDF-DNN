@@ -93,7 +93,13 @@ Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and 
   - [x] `compare_models_blocked_cv.py`: the skip logic (`done`) and the per-model settings (`settings.get`); run section 3 on its own and compare with NOTES "Five blocked folds" and the weekend entry
   - [x] The NOTES entries of 2026-12-04 and 05, TODO phase 4, runbook item 6
 - [x] Audit of everything so far, for bugs and drift (Claude, asked by the user, 2026-12-07; NOTES): distance curve now per fold (over 25 km revised), two NOTES sentences corrected, MLP epoch cap found, `table_to_grid` refuses NaN, crash guard reordered, tests 95 -> 123, docs drift fixed. Open items: "run.py fixes from the audit" below, aspect (real data)
-- [ ] CNN architecture: alternatives to the two-block `PatchCNN` (pool before block 2, more layers; user, 2026-12-07): discuss and decide before the next item
+- [x] CNN architecture: alternatives to the two-block `PatchCNN` (pool before block 2, more layers; user, 2026-12-07). Decided 2026-12-08: an ablation ladder on the CNNs, one component at a time (NOTES 2026-12-08)
+  - [ ] `reprex_centre_context.py` (scratch, drafted 2026-12-08, user review): rung 2 on made-up patches (global average pooling, position lost, the centre pixel, shapes, weight counts by hand: 37,985 at any patch size); confirm its two choices (keep block 2's max pooling; the centre with all 26 channels)
+  - [x] Rung 2 class in `models/cnn.py` + tests: `CentreContextCNN` (2026-12-08), registered like `PatchCNN`; both build their blocks with `convolution_blocks`, so they differ only in the head. Tests 123 -> 138, each new one checked by breaking the code on purpose
+  - [ ] Rungs 2 and 3 at patch 9 on blocked folds, the same settings for both, MLP as the yardstick; honest scores (epoch chosen on half of each validation fold's blocks, scored on the other half; also pixels >= 5 km from training). Development or real data: decide when integrating the real data
+  - [ ] Rung 4a (wider): the winner at patches 15 and 21; pool before block 2 if it is `PatchCNN`
+  - [ ] Rung 4b (deeper, three blocks): only if the models underfit
+  - [ ] Tune the winning rung's settings (learning rate, hidden size, dropout, patch size)
 - [ ] `run.py` + `configs/experiments/cnn_patch.yaml`: the patch path in `prepare_loaders`, `patch_size` passed to the model and searched in the grid
 
 ## run.py fixes from the audit (NOTES 2026-12-07): with `run.py` (a) and the CNN path
@@ -103,7 +109,7 @@ Found by the audit; none has affected a result yet. To do while `run.py` is open
 - [ ] A rerun deletes a finished run: every config says `overwrite: true`, and `prepare_run_folder` removes the whole folder before anything else (`runs/mlp_two_layer/` included; warning in the runbook meanwhile). Decide: `overwrite: false` for finished experiments, or resume (skip folds already in `cv_folds.csv`), which the docstring already promises ("a crash loses only the fold in progress")
 - [ ] `--final-only` doesn't update `git_commit.txt`, so the final model's code version isn't recorded (`mlp_two_layer` names a commit from before step (c) existed): write a second line, or `final_git_commit.txt`
 - [ ] `--final-only`'s "data changed" check only notices missing pixels: also compare the pixel count, and the labels or a checksum of the predictors against `splits.csv` (matters when the master-grid data arrive)
-- [ ] `PatchCNN.forward` accepts patches of the wrong size (a 10 x 10 input runs at `patch_size` 9, its centre off by one): check the input's height and width
+- [ ] `PatchCNN.forward` accepts patches of the wrong size (a 10 x 10 input runs at `patch_size` 9, its centre off by one): check the input's height and width. The same for `CentreContextCNN` (it takes the centre from the input itself, but would still run on a wrong size)
 - [ ] Tests: deleting `model.train()` in `train_one_epoch` passes every test (dropout and batch norm would be off from epoch 2): assert the model is in training mode during a batch
 - [ ] Tests: `run.py`'s test runs never stop early and vary only the hidden size, so a wrong final epoch count (mean or max instead of median), a dropped learning rate or dropout, or skipping the downsampling all pass: a test grid that stops early and varies them
 - [ ] Tests: the MLPs are checked for output shape only (an extra sigmoid would pass): check that they return logits, e.g. outputs outside 0-1 for large inputs, or against a hand-computed forward pass
@@ -123,6 +129,7 @@ Found by the audit; none has affected a result yet. To do while `run.py` is open
 - [ ] Meaning of ysb = 100, and the reference date for years-since-burn
 - [ ] Burned fraction per pixel: threshold it to `burned01` (threshold in `data.yaml`, sensitivity check) or model the fraction directly? And which threshold, and which fire years (about 40 years of perimeters, overlaid), made the current `burned01`? (see NOTES 2026-11-24)
 - [ ] **Aspect before any real-data run:** `aspect_1km` is circular (0 and 360 degrees are both north) but min-max scaled as a line. Replace it with sin and cos (eastness, northness) or drop it (NOTES 2026-12-07; comment in `data.yaml`)
+- [ ] Rung 1 of the CNN ladder, once the CNN is settled: focal means + MLP (the centre pixel's values plus the patch mean of each channel). If it matches the CNN, the CNN's gain was neighbourhood averages and the simpler model does the same job (NOTES 2026-12-08)
 - [ ] Final variable set common to historical and future (and which skewed ones, like `flowacc_1km`, need a log before scaling: see NOTES 2026-11-18)
 
 ## Benched
