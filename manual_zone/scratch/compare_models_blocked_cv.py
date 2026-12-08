@@ -34,13 +34,16 @@ and only the new ones run:
   setting was picked on random folds; is it still the best on blocked
   folds? Then both networks are compared after tuning.
 
-The overnight run took 3.5 hours, the weekend additions about 7 more.
+The overnight run took 3.5 hours, the weekend additions 5.5 more.
 Results are saved after every model and fold in runs/scratch_blocked_cv/
 (gitignored), and a rerun skips what is already there, so a crash or a
-sleeping laptop loses one training at most.
+sleeping laptop loses one training at most. A rerun knows a training by
+its model name and fold only: to change a model's settings, give it a new
+name, or its old results are kept.
 Run with:
     pixi run python manual_zone/scratch/compare_models_blocked_cv.py
-Section 3 only reads the saved files: run it on its own to look again.
+Section 3 only reads the saved files: to look again, run the imports,
+section 0 and section 3 (no loading or training).
 """
 
 import time
@@ -73,6 +76,8 @@ target, variables, seed = config["target"], config["variables"], config["random_
 device = choose_device("auto")
 output = Path("runs/scratch_blocked_cv")
 output.mkdir(parents=True, exist_ok=True)
+results_file, predictions_file, history_file = (output / "results.csv", output / "predictions.parquet",
+                                                output / "history.csv")
 
 # The models, in the order they run: cheapest and most important first, so
 # a run cut short in the morning still has every fold of those
@@ -130,13 +135,21 @@ print(pool.groupby("fold")[target].agg(["size", "mean"]).round(3))   # pixels an
 # ---------------------------------------------------------------------------
 # 2. Train and predict: every model on every fold, saved as it goes
 # ---------------------------------------------------------------------------
-# Anything already saved by an earlier, interrupted run is kept and skipped
-results_file, predictions_file, history_file = (output / "results.csv", output / "predictions.parquet",
-                                                output / "history.csv")
+# Anything already saved by an earlier, interrupted run is kept and skipped.
+# results.csv is written last after every training (below), so it is the
+# record of what finished: predictions or history of a training that crashed
+# before results.csv was written are dropped here, and that training reruns.
 results = pd.read_csv(results_file).to_dict("records") if results_file.exists() else []
-predictions = [pd.read_parquet(predictions_file)] if predictions_file.exists() else []
-histories = [pd.read_csv(history_file)] if history_file.exists() else []
 done = {(row["model"], row["fold"]) for row in results}
+
+
+def finished_only(table):
+    """The rows of trainings listed in results.csv."""
+    return table[[pair in done for pair in zip(table["model"], table["fold"])]]
+
+
+predictions = [finished_only(pd.read_parquet(predictions_file))] if predictions_file.exists() else []
+histories = [finished_only(pd.read_csv(history_file))] if history_file.exists() else []
 
 # Per fold: what every model shares (split, scaler, downsampled pixels,
 # distances), worked out once. The predictor grid is made on first use.
@@ -217,11 +230,12 @@ for name, settings in models.items():
         if history is not None:
             histories.append(history.assign(model=name, fold=fold))
 
-        # Rewrite the files after every training: the crash guard
-        pd.DataFrame(results).to_csv(results_file, index=False)
+        # Rewrite the files after every training: the crash guard. results.csv
+        # last, so a training only counts as done once its predictions are saved
         pd.concat(predictions, ignore_index=True).to_parquet(predictions_file)
         if histories:
             pd.concat(histories, ignore_index=True).to_csv(history_file, index=False)
+        pd.DataFrame(results).to_csv(results_file, index=False)
         print(name, fold, "best epoch", best_epoch, "ROC AUC", round(results[-1]["roc_auc"], 3),
               round(minutes, 1), "min", flush=True)
 
@@ -247,18 +261,32 @@ finished = [name for name in model_order if name in set(results["model"])]
 print(results.pivot(index="model", columns="fold", values="roc_auc")
       .reindex(finished).round(3).to_string())
 
-# 3c. ROC AUC by distance to the nearest training pixel, all folds' pixels
-# together (the bins of verify_blocks.py). A curve that falls with distance
-# = the model scores better where training pixels are close: borrowing from
-# neighbours. Flat = no borrowing.
+# 3c. ROC AUC by distance to the nearest training pixel (the bins of
+# verify_blocks.py): scored within each fold, then the mean over folds, as
+# in 3a and 3d. A curve that falls with distance = the model scores better
+# where training pixels are close: borrowing from neighbours. Flat = no
+# borrowing.
+# Why not all folds' pixels pooled into one score (as this table did until
+# the 2026-12-07 audit): each fold is a different model, and their
+# probabilities sit a little higher or lower overall. Pooled, a burned pixel
+# from one fold is ranked against an unburned pixel from another, which
+# costs a model whose folds differ in that way, and bins whose pixels come
+# unevenly from the folds (over 25 km) most of all.
 predictions["distance_bin"] = pd.cut(predictions["distance_km"], [0, 1.5, 3, 5, 10, 25, np.inf])
 curve_rows = []
-for (name, distance_bin), pixels in predictions.groupby(["model", "distance_bin"], observed=True):
-    curve_rows.append({"model": name, "distance_km": str(distance_bin), "pixels": len(pixels),
+for (name, fold, distance_bin), pixels in predictions.groupby(["model", "fold", "distance_bin"],
+                                                               observed=True):
+    curve_rows.append({"model": name, "fold": fold, "distance_km": str(distance_bin),
+                       "pixels": len(pixels),
                        "roc_auc": roc_auc_score(pixels["label"], pixels["probability"])})
-curve = pd.DataFrame(curve_rows).pivot(index="model", columns="distance_km", values="roc_auc")
-curve = curve.reindex(index=finished, columns=[str(b) for b in predictions["distance_bin"].cat.categories])
+curve_rows = pd.DataFrame(curve_rows)
+bin_order = [str(b) for b in predictions["distance_bin"].cat.categories]
+curve = (curve_rows.groupby(["model", "distance_km"])["roc_auc"].mean().unstack("distance_km")
+         .reindex(index=finished, columns=bin_order))
 print(curve.round(3).to_string())
+# Pixels per bin in each fold (the same for every model): how evenly the folds fill each bin
+print(curve_rows[curve_rows["model"] == "logistic"]
+      .pivot(index="fold", columns="distance_km", values="pixels").reindex(columns=bin_order).to_string())
 
 # 3d. The scores if only pixels at least d km from training were scored (the
 # validation-side buffer): mean over folds, and the share of pixels kept
@@ -309,7 +337,7 @@ plt.figure(figsize=(8, 5))
 for name in [name for name in plot_models if name in curve.index]:
     plt.plot(curve.columns, curve.loc[name], marker="o", label=name)
 plt.xlabel("km to the nearest training pixel")
-plt.ylabel("validation ROC AUC (all five folds)")
+plt.ylabel("validation ROC AUC (mean over five folds)")
 plt.legend()
 plt.tight_layout()
 

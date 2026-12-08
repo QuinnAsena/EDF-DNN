@@ -161,6 +161,26 @@ def test_grid_is_scaled_with_the_given_scaler():
         assert flat_elevation[cell_id - 1].item() == pytest.approx((cell_id - 1) / 19)
 
 
+def test_grid_refuses_missing_values():
+    # One NaN would spread to every patch that shows its cell
+    with_gap = PATCH_TABLE.copy()
+    with_gap.loc[with_gap["cell_id"] == 22, "elevation"] = np.nan
+
+    with pytest.raises(ValueError, match="Missing predictor values"):
+        make_grid(with_gap)
+
+
+@pytest.mark.parametrize("cell_id", [0, 31])
+def test_grid_refuses_cell_ids_off_the_grid(cell_id):
+    # 0 would otherwise land silently in the last cell (numpy's position -1);
+    # 31 is past the end of the 5 x 6 grid
+    off_grid = pd.concat([PATCH_TABLE, pd.DataFrame({"cell_id": [cell_id], "elevation": [1.0],
+                                                     "burned01": [0.0]})])
+
+    with pytest.raises(ValueError, match="grid_shape"):
+        make_grid(off_grid)
+
+
 def test_patches_are_the_windows_cut_by_hand():
     # A dataset of three pixels only (a corner, the coast, the interior):
     # their windows still show the neighbours from the whole grid

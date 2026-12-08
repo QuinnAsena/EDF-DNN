@@ -37,7 +37,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 - [ ] Run the three MLP grids (learning rate 1e-4 dropped on the development data: 8 settings each); compare single and two-layer with the old AUCs
   - [x] `mlp_two_layer` (finished 2026-12-01, step (c) via `--final-only`): cross-validation ROC AUC 0.918, test 0.928; `verify_run.py` all True
   - [ ] `mlp_single`, `mlp_tapered`
-  - [ ] Check `epochs_run` and `best_epoch` in each `cv_folds.csv`: did any fold reach the 1000-epoch cap?
+  - [x] Check `epochs_run` and `best_epoch` in each `cv_folds.csv`: did any fold reach the 1000-epoch cap? `mlp_two_layer`: yes, 33 of 40 folds (all at 5e-4, 13 of 20 at 1e-3), so the random-fold grid compared settings at a fixed budget; on blocked folds no MLP came near it (NOTES 2026-12-07). Check again for `mlp_single` and `mlp_tapered` when they run
 - [ ] `verify_run.py`: a section for the step (c) files (test pixels = splits.csv's test set, test metrics recomputed, `model.pt` + `scaler.pkl` reproduce the test predictions)
 
 ## After the MLPs run: imbalance as an ensemble
@@ -51,9 +51,10 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 - [ ] Spatial folds, for every model (design and reasoning: NOTES 2026-12-02). Parked 2026-12-02 until the master-grid data arrive; **`run.py` (a) un-parked 2026-12-04**: random folds mislead model selection for both networks (NOTES 2026-12-04, blocked fold). Block size, d and repeats still wait for the real data
   - [x] `verify_blocks.py` (scratch): blocks of 25, 50 and 100 km, test blocks and folds, with maps; burned share and pixel count per fold; share of validation pixels kept at d = 2, 5 and 10 km (50 km to start; results in NOTES)
   - [x] `data/blocks.py` + tests: block id from x/y (with `offset_km` for shifted grids); test blocks and folds (`StratifiedGroupKFold`); distance to the nearest training pixel (`KDTree`)
-  - [ ] On the real data: rerun `verify_blocks.py`; confirm the block size (50 km on the development data)
+  - [ ] On the real data: rerun `verify_blocks.py`; confirm the block size (50 km on the development data). It holds the prototype's own copies of the functions: switch it to import from `edf_dnn.data.blocks` first, so the package is what gets checked
   - [ ] `run.py` (a): blocks or random folds chosen in `data.yaml` (random runs stay reproducible); `block_id` in `splits.csv`; distance to training saved with the validation and test predictions
   - [ ] `run.py` (b): repeated spatial cross-validation: `n_repeats` in `data.yaml`; repeat r shifts the block grid by r x block size / n_repeats and draws folds with seed + r; the test set stays fixed (unshifted grid); a `repeat` column in the cv files; setting chosen on the mean over repeats x folds, final epochs = their median
+  - [ ] Weighted scoring, as an alternative or companion to the cutoff d: each validation and test pixel weighted in the score by its distance to training (`sample_weight` in `roc_auc_score`, from the saved predictions, no retraining). Consider together with repeated spatial cross-validation when spatial folds return (user, 2026-12-07; NOTES 2026-12-07)
   - [ ] One blocked `mlp_two_layer` grid: validation AUC by distance bin, settings' ranking and best epochs at a few d, from the saved predictions -> choose d (possibly 0)
   - [ ] If d > 0: early stopping, grid search and test score use only pixels >= d; rerun the MLP grids
   - [ ] CNN: the same map and d, checked with the CNN's own distance curve; U-Net tiles inside blocks
@@ -61,6 +62,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 - [ ] Rebuild a float32 future stack from the future CSV via `ID`
 - [ ] `predict.py`: trained run -> future burn-probability GeoTIFF
 - [ ] Future pixels have no labels: `table_to_tensors` and the prediction function need a no-label path
+- [ ] Missing values in the future CSV (254 rows): drop those pixels (they become cells without data) or fill them. `table_to_grid` refuses NaN since 2026-12-07 (one would spread to every patch that shows the cell)
 
 ## Phase 4: patch CNN, then U-Net
 
@@ -80,17 +82,32 @@ Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and 
 - [x] `compare_mlp_cnn_blocked.py` (scratch, agreed 2026-12-04): one blocked fold (`blocks.py`, 50 km placeholder), MLP and CNN side by side. Blocked ROC AUC: logistic 0.712, MLP 0.765, CNN 0.767 (best at epoch 1, then overfits); random folds had 0.712 / 0.913 / 0.979 (NOTES 2026-12-04)
 - [x] `compare_models_blocked_cv.py` (scratch, overnight 2026-12-04): all five blocked folds, logistic, MLP and four CNN variants (patch 15 or 9, learning rate 1e-3 or 1e-4); distance curve over all folds and scores at d = 0-10 km: spatial plan step 3 on the development data. Mean ROC AUC: logistic 0.704, MLP 0.760, CNNs 0.756-0.768 (no CNN clearly above the MLP); patch 9 as good as 15 at a third of the time; 1e-4 doesn't help; the curve doesn't level off by 10 km (NOTES 2026-12-04, five blocked folds)
 - [x] Weekend additions to `compare_models_blocked_cv.py` (2026-12-05, 5.5 hours, log in `runs/scratch_blocked_cv/run_weekend.log`): the MLP and patch-9 CNN from two more training seeds (how much a score moves by chance), patch 3, patch 9 with hidden 64 or 128 and dropout 0.1, 0.3 or 0.5, and the rest of the `mlp_two_layer` grid on blocked folds. Seed noise small (0.001-0.002 on the five-fold mean); CNN patch 9 leads the MLP by ~0.01 with every seed, but only ~0.003 at d >= 5 km, and early stopping flatters the CNN by about as much; patch 3 = MLP; head and dropout change little; the MLP grid is flat, 1e-3 ahead of 5e-4 (NOTES 2026-12-05)
-- [ ] Review before step 6 (user; scripts and results of 2026-12-03 to 05), in this order:
-  - [ ] `reprex_cnn_layers.py`: the building blocks (a convolution checked by hand, padding and stride, pooling)
-  - [ ] `models/cnn.py`: `PatchCNN` against NOTES "Patch CNN: design (2026-12-03)". Check by hand: 231,265 weights at patch 15, hidden 128 (conv 26 -> 32 and 32 -> 64 with 3 x 3 kernels, two batch norms, 64 x 5 x 5 -> 128 -> 1)
-  - [ ] `tests/test_models.py`, the "Patch CNN" section from line 48; `pixi run test` passes
-  - [ ] `walkthrough_cnn.py`: side by side with `walkthrough_mlp.py`, only sections 4 (patches) and 5 (the model) differ. Check: a batch is (256, 26, 15, 15) = pixels, 25 predictors + the valid channel, rows, columns; about 48 s per epoch; ROC AUC 0.904 after 5 epochs
-  - [ ] `compare_cnn_batch_size.py`: weight updates per epoch = training pixels / batch size, rounded up (434 vs 28); the table in NOTES 2026-12-04 "first runs"
-  - [ ] `check_neighbour_labels.py` (new 2026-12-05): reproduces the leak numbers in the same NOTES entry (99.8%, 5.1 of 8 neighbours, 97%; 87% and 82% in 15 x 15; 210 of 225)
-  - [ ] `compare_mlp_cnn_blocked.py`: one blocked fold; the drops 0.913 -> 0.765 (MLP) and 0.979 -> 0.767 (CNN) and the distance table (NOTES "One blocked fold")
-  - [ ] `compare_models_blocked_cv.py`: the skip logic (`done`) and the per-model settings (`settings.get`); run section 3 on its own and compare with NOTES "Five blocked folds" and the weekend entry
-  - [ ] The NOTES entries of 2026-12-04 and 05, TODO phase 4, runbook item 6
+- [x] Review of phase 4 before the CNN goes into `run.py` (user; scripts and results of 2026-12-03 to 05; done 2026-12-07), in this order:
+  - [x] `reprex_cnn_layers.py`: the building blocks (a convolution checked by hand, padding and stride, pooling)
+  - [x] `models/cnn.py`: `PatchCNN` against NOTES "Patch CNN: design (2026-12-03)". Check by hand: 231,265 weights at patch 15, hidden 128 (conv 26 -> 32 and 32 -> 64 with 3 x 3 kernels, two batch norms, 64 x 5 x 5 -> 128 -> 1)
+  - [x] `tests/test_models.py`, the "Patch CNN" section from line 48; `pixi run test` passes
+  - [x] `walkthrough_cnn.py`: side by side with `walkthrough_mlp.py`, only sections 4 (patches) and 5 (the model) differ. Check: a batch is (256, 26, 15, 15) = pixels, 25 predictors + the valid channel, rows, columns; about 48 s per epoch; ROC AUC 0.904 after 5 epochs
+  - [x] `compare_cnn_batch_size.py`: weight updates per epoch = training pixels / batch size, rounded up (434 vs 28); the table in NOTES 2026-12-04 "first runs"
+  - [x] `check_neighbour_labels.py` (new 2026-12-05): reproduces the leak numbers in the same NOTES entry (99.8%, 5.1 of 8 neighbours, 97%; 87% and 82% in 15 x 15; 210 of 225)
+  - [x] `compare_mlp_cnn_blocked.py`: one blocked fold; the drops 0.913 -> 0.765 (MLP) and 0.979 -> 0.767 (CNN) and the distance table (NOTES "One blocked fold")
+  - [x] `compare_models_blocked_cv.py`: the skip logic (`done`) and the per-model settings (`settings.get`); run section 3 on its own and compare with NOTES "Five blocked folds" and the weekend entry
+  - [x] The NOTES entries of 2026-12-04 and 05, TODO phase 4, runbook item 6
+- [x] Audit of everything so far, for bugs and drift (Claude, asked by the user, 2026-12-07; NOTES): distance curve now per fold (over 25 km revised), two NOTES sentences corrected, MLP epoch cap found, `table_to_grid` refuses NaN, crash guard reordered, tests 95 -> 123, docs drift fixed. Open items: "run.py fixes from the audit" below, aspect (real data)
+- [ ] CNN architecture: alternatives to the two-block `PatchCNN` (pool before block 2, more layers; user, 2026-12-07): discuss and decide before the next item
 - [ ] `run.py` + `configs/experiments/cnn_patch.yaml`: the patch path in `prepare_loaders`, `patch_size` passed to the model and searched in the grid
+
+## run.py fixes from the audit (NOTES 2026-12-07): with `run.py` (a) and the CNN path
+
+Found by the audit; none has affected a result yet. To do while `run.py` is open anyway.
+
+- [ ] A rerun deletes a finished run: every config says `overwrite: true`, and `prepare_run_folder` removes the whole folder before anything else (`runs/mlp_two_layer/` included; warning in the runbook meanwhile). Decide: `overwrite: false` for finished experiments, or resume (skip folds already in `cv_folds.csv`), which the docstring already promises ("a crash loses only the fold in progress")
+- [ ] `--final-only` doesn't update `git_commit.txt`, so the final model's code version isn't recorded (`mlp_two_layer` names a commit from before step (c) existed): write a second line, or `final_git_commit.txt`
+- [ ] `--final-only`'s "data changed" check only notices missing pixels: also compare the pixel count, and the labels or a checksum of the predictors against `splits.csv` (matters when the master-grid data arrive)
+- [ ] `PatchCNN.forward` accepts patches of the wrong size (a 10 x 10 input runs at `patch_size` 9, its centre off by one): check the input's height and width
+- [ ] Tests: deleting `model.train()` in `train_one_epoch` passes every test (dropout and batch norm would be off from epoch 2): assert the model is in training mode during a batch
+- [ ] Tests: `run.py`'s test runs never stop early and vary only the hidden size, so a wrong final epoch count (mean or max instead of median), a dropped learning rate or dropout, or skipping the downsampling all pass: a test grid that stops early and varies them
+- [ ] Tests: the MLPs are checked for output shape only (an extra sigmoid would pass): check that they return logits, e.g. outputs outside 0-1 for large inputs, or against a hand-computed forward pass
+- [ ] `hold_out_test_blocks` makes `round(1 / test_fraction)` splits: 0.4 gives 2 (a 50% test set). Refuse a test_fraction whose 1 / fraction isn't close to a whole number
 
 ## Phase 5: cluster (PBS scripts in `cluster_jobs/`, Casper GPU test, grid search as job array)
 
@@ -105,6 +122,7 @@ Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and 
 - [ ] Decadal summaries: which periods, and a burn label per period?
 - [ ] Meaning of ysb = 100, and the reference date for years-since-burn
 - [ ] Burned fraction per pixel: threshold it to `burned01` (threshold in `data.yaml`, sensitivity check) or model the fraction directly? And which threshold, and which fire years (about 40 years of perimeters, overlaid), made the current `burned01`? (see NOTES 2026-11-24)
+- [ ] **Aspect before any real-data run:** `aspect_1km` is circular (0 and 360 degrees are both north) but min-max scaled as a line. Replace it with sin and cos (eastness, northness) or drop it (NOTES 2026-12-07; comment in `data.yaml`)
 - [ ] Final variable set common to historical and future (and which skewed ones, like `flowacc_1km`, need a log before scaling: see NOTES 2026-11-18)
 
 ## Benched

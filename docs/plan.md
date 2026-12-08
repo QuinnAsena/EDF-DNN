@@ -1,7 +1,7 @@
 > Snapshot of the plan agreed on 2026-10-27, copied from Claude's plan file.
 > Live progress is tracked in [TODO.md](TODO.md); this file is not updated.
-> Later changes (e.g. `jobs/` renamed `cluster_jobs/`, docs moved to `docs/`)
-> are logged in [NOTES.md](NOTES.md).
+> Later changes (e.g. `jobs/` renamed `cluster_jobs/`, docs moved to `docs/`,
+> run folders and config files: NOTES 2026-12-07) are logged in [NOTES.md](NOTES.md).
 
 # Plan: a fresh repo for the EDF burn-risk deep learning project
 

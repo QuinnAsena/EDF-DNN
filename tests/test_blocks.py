@@ -68,6 +68,15 @@ def test_test_set_is_whole_blocks_and_separate():
     assert pool["cell_id"].is_monotonic_increasing and test["cell_id"].is_monotonic_increasing
 
 
+def test_test_blocks_follow_the_seed():
+    _, first = hold_out_test_blocks(GRID, "burned01", test_fraction=0.1, seed=1984)
+
+    _, again = hold_out_test_blocks(GRID, "burned01", test_fraction=0.1, seed=1984)
+    _, other = hold_out_test_blocks(GRID, "burned01", test_fraction=0.1, seed=1985)
+    assert first["cell_id"].tolist() == again["cell_id"].tolist()
+    assert set(first["block_id"]) != set(other["block_id"])
+
+
 def test_every_pixel_gets_one_fold_and_blocks_stay_whole():
     folds = assign_block_folds(GRID, "burned01", n_folds=5, seed=1984)
 

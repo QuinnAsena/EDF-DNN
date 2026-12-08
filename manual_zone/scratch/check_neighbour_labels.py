@@ -1,7 +1,7 @@
 """How much does a validation pixel's neighbourhood give away on random folds?
 
 compare_cnn_batch_size.py scored ROC AUC 0.979 for the CNN on random fold 1,
-far above the MLP's 0.918. This is the check behind the explanation in
+far above the MLP's 0.913 on the same fold. This is the check behind the explanation in
 NOTES (2026-12-04, "Patch CNN: first runs on the real data"): on random
 folds almost every validation pixel sits next to training pixels with the
 same label, and the CNN's window shows it their predictors.

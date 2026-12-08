@@ -877,8 +877,9 @@ By distance to the nearest training pixel (blocked fold 1):
   linear model, which can't memorise places, loses nothing; the MLP loses
   0.15 and the CNN 0.21. On held-out blocks the two networks tie.
 - **The distance curve is memorisation, not easier pixels:** the logistic
-  regression is flat with distance, the networks are not. (The 10-25 and
-  over-25 readings below are revised by the five-fold entry that follows.) 10-25 km from
+  regression is flat with distance, the networks are not. (The 10-25 km
+  reading below is revised by the five-fold entry that follows; the over-25
+  km warning holds for the MLP: audit, 2026-12-07.) 10-25 km from
   training (44% of the validation pixels), the MLP equals the logistic
   regression (0.744 vs 0.743); the CNN is a little above (0.767). Over 25
   km both networks fall below it (a small bin with few burned pixels, but
@@ -915,16 +916,20 @@ retraining.
 | CNN patch 15, 1e-4 | 0.756 (0.022) | -0.004 (0.011) | 2 | 8 | 13.7 |
 | CNN patch 9, 1e-4 | 0.761 (0.022) | +0.001 (0.011) | 3 | 3 | 4.4 |
 
-By distance to the nearest training pixel, five folds pooled:
+By distance to the nearest training pixel: ROC AUC within each fold, mean
+over folds (pixels and burned share: all folds together). Corrected
+2026-12-07: this table first scored all folds' pixels pooled, which
+distorts the over-25 km bin most (see the audit entry); the numbers in the
+bullets below are the per-fold ones.
 
 | km | pixels | burned | logistic | MLP | P15 1e-3 | P9 1e-3 | P15 1e-4 | P9 1e-4 |
 |---|---|---|---|---|---|---|---|---|
-| up to 1.5 | 28,855 | 0.146 | 0.695 | 0.828 | 0.876 | 0.856 | 0.868 | 0.826 |
-| 1.5-3 | 54,886 | 0.145 | 0.695 | 0.797 | 0.826 | 0.806 | 0.828 | 0.794 |
-| 3-5 | 51,827 | 0.142 | 0.704 | 0.778 | 0.784 | 0.775 | 0.790 | 0.769 |
-| 5-10 | 115,614 | 0.136 | 0.703 | 0.768 | 0.754 | 0.759 | 0.760 | 0.750 |
-| 10-25 | 229,589 | 0.135 | 0.715 | 0.742 | 0.722 | 0.737 | 0.709 | 0.744 |
-| over 25 | 26,991 | 0.130 | 0.627 | 0.651 | 0.645 | 0.693 | 0.621 | 0.671 |
+| up to 1.5 | 28,855 | 0.146 | 0.697 | 0.826 | 0.871 | 0.855 | 0.869 | 0.825 |
+| 1.5-3 | 54,886 | 0.145 | 0.696 | 0.798 | 0.831 | 0.815 | 0.832 | 0.797 |
+| 3-5 | 51,827 | 0.142 | 0.705 | 0.780 | 0.794 | 0.787 | 0.797 | 0.775 |
+| 5-10 | 115,614 | 0.136 | 0.704 | 0.771 | 0.765 | 0.769 | 0.765 | 0.761 |
+| 10-25 | 229,589 | 0.135 | 0.715 | 0.744 | 0.734 | 0.747 | 0.721 | 0.749 |
+| over 25 | 26,991 | 0.130 | 0.675 | 0.660 | 0.663 | 0.739 | 0.677 | 0.710 |
 
 Scoring only validation pixels at least d km from training (the
 validation-side buffer of NOTES 2026-12-02), mean over folds:
@@ -944,7 +949,7 @@ validation-side buffer of NOTES 2026-12-02), mean over folds:
   +0.008 and above the MLP on 4 of 5 folds: a hint, not evidence.
 - **Patch 9 is as good as patch 15, three times faster** (4 vs 13 minutes
   per training, the same as the MLP), **and better far from training**
-  (10-25 km: 0.737 and 0.744 vs 0.722 and 0.709).
+  (10-25 km: 0.747 and 0.749 vs 0.734 and 0.721).
 - **A lower learning rate does not cure the early peak.** At 1e-4 the best
   epochs are still early (median 3 and 8) and the scores are no higher. The
   CNN fits place-specific detail within a few epochs whatever the step
@@ -956,19 +961,24 @@ validation-side buffer of NOTES 2026-12-02), mean over folds:
   so validation scores cannot rank networks closer than ~0.02; the
   held-out test blocks give the honest number.
 - **The distance curve holds over five folds.** The logistic regression is
-  flat from 0 to 25 km (0.695-0.715); every network falls, from 0.83-0.88
-  within 1.5 km to 0.71-0.74 at 10-25 km. The MLP, which sees no
-  neighbours, falls too (0.828 to 0.742): neighbouring pixels have
+  flat from 0 to 25 km (0.696-0.715); every network falls, from 0.83-0.87
+  within 1.5 km to 0.72-0.75 at 10-25 km. The MLP, which sees no
+  neighbours, falls too (0.826 to 0.744): neighbouring pixels have
   near-identical predictors and the same fire history, so fitting one is
   as good as fitting the other. The CNN window adds to it: patch 15 falls
-  most (0.876 to 0.722), gaining most near training and doing worst far
-  from it.
-- **Two fold-1 readings of the entry above are revised.** At 10-25 km the
+  most (0.871 to 0.734 at 1e-3, 0.869 to 0.721 at 1e-4), gaining most near
+  training and doing worst far from it.
+- **Two fold-1 readings of the entry above, revised.** At 10-25 km the
   networks still beat the linear model, by 0.02-0.03 (fold 1 showed a tie
-  for the MLP), except patch 15 at 1e-4 (0.709 vs 0.715). Over 25 km every
-  model drops, the logistic regression included (0.627, with the usual
-  burned share of 0.13): these pixels are harder for every model, not a
-  failure of the networks.
+  for the MLP), except patch 15 at 1e-4 (0.721 vs 0.715). Over 25 km every
+  model scores lower than at 10-25 km, the linear model too (0.715 to
+  0.675), so these pixels are partly just harder. But the MLP falls
+  further, below the linear model (0.660 vs 0.675), as fold 1 warned; so
+  does patch 15 at 1e-3 (0.663). Patch 9 at 1e-3 stays above it (0.739).
+  A small bin, filled unevenly by the folds (2,460 to 9,072 pixels, burned
+  share 0.066 to 0.266): noisy. (Corrected 2026-12-07: from pooled scores
+  this bullet first read "harder for every model, not a failure of the
+  networks". The audit entry has this bin for more seeds and settings.)
 - **d changes the ranking, and the curve does not level off by 10 km.**
   Raising d lowers every network and leaves the logistic regression
   unchanged. Patch 15 at 1e-3 is second at d = 0 and fourth from d = 3;
@@ -976,7 +986,7 @@ validation-side buffer of NOTES 2026-12-02), mean over folds:
   3 km. Reference points for the real data: the pixels kept (89% at 3 km,
   78% at 5, 55% at 10), and that two CNN patches stop sharing cells only
   about one patch width apart (9 or 15 km).
-- **For `cnn_patch.yaml` (step 6):** patch 9 rather than 15, batch 256,
+- **For `cnn_patch.yaml` (the CNN path in `run.py`, TODO phase 4):** patch 9 rather than 15, batch 256,
   patience 10, at most 50 epochs (no training ran past 26). On blocked
   folds a CNN setting costs about 20 minutes (5 x 4), so a grid of 8
   settings is under 3 hours.
@@ -1038,10 +1048,13 @@ The CNN's lead over the MLP, by buffer d (mean over folds):
   rankings uncertain is which places are held out (fold to fold) and early
   stopping, not the seed.
 - **The CNN's lead holds with every seed but lives near training.** Patch 9
-  beats the MLP by 0.008 to 0.012 with each seed, on 4 of 5 folds (fold 1
-  is the exception). The lead shrinks to about 0.003 for pixels at least
-  5 km from training: what the CNN adds is mostly borrowed from nearby
-  places, as the distance curve of the entry above suggested.
+  beats the MLP by 0.008 to 0.012 with each seed (five-fold means). Fold by
+  fold it is ahead on 4, 3 and 4 of the 5 folds (seeds 1984, 1985, 1986),
+  and on 4 of 5 with the seeds averaged, fold 1 the exception. (Corrected
+  2026-12-07: first written as 4 of 5 with each seed.) The lead shrinks to
+  about 0.003 for pixels at least 5 km from training: what the CNN adds is
+  mostly borrowed from nearby places, as the distance curve of the entry
+  above suggested.
 - **Early stopping flatters the CNN more than the MLP.** The CNN's best
   epoch sticks out 0.013 to 0.023 above the mean of the epochs just before
   and after it (median per setting; 0.017 over all CNN trainings); the
@@ -1052,7 +1065,7 @@ The CNN's lead over the MLP, by buffer d (mean over folds):
   the eight direct neighbours add nothing. Whatever patch 9 gains needs
   the wider window.
 - **A smaller head and more dropout change little.** Patch 9 settings span
-  0.761 to 0.772 and the best epochs stay early (median 4 to 9): neither
+  0.761 to 0.772 and the best epochs stay early (median 3 to 9): neither
   stops the CNN peaking within a few epochs. Hidden 64 with dropout 0.5 is
   top at every d, but by at most 0.005 over the default.
 - **The MLP grid is flat on blocked folds** (0.752 to 0.762). Learning rate
@@ -1066,3 +1079,149 @@ The CNN's lead over the MLP, by buffer d (mean over folds):
   optimism, e.g. pick the epoch on half of a validation fold's blocks and
   score on the other half. The held-out test blocks give one at the end.
 - Development data, placeholder 50 km blocks, provisional variables.
+
+## Spatial folds: weighting instead of a cutoff (the user's question, 2026-12-07)
+
+The question: instead of a cutoff at d km, down-weight pixels by their
+distance.
+
+**What the validation-side buffer does** (worth writing down, it is easy to
+misread). Every validation pixel is predicted and its prediction saved. d
+only decides which of them are *scored*: enter the ROC AUC that early
+stopping, the grid search and the test result go by. Under d km from
+training: predicted, not scored. At least d km: predicted and scored. No
+pixel leaves training, and a validation pixel never trains the model in its
+own round anyway. In code, `roc_auc_score(label[distance >= d],
+probability[distance >= d])`.
+
+**Two ways to weight:**
+
+- Training side: down-weight training pixels near validation pixels in the
+  loss (a soft version of blockCV's `cv_buffer`, which drops them). Not
+  recommended. A down-weighted neighbour still leaks, only less; burned
+  pixels, the scarce class, count for less near every block edge; the
+  weight curve is another unknown, like d; and each round trains a
+  differently weighted model, while the final model (whole pool, no
+  validation blocks) has nothing to weight by.
+- Validation side: weight each validation pixel in the score by its
+  distance, from 0 next to training up to 1 further out. This is the soft
+  version of our cutoff (which gives weight 0 below d and 1 above).
+  Built in: `roc_auc_score(..., sample_weight=...)`, on the saved
+  predictions, no retraining. Every pixel stays in the score, but the
+  weights need a scale (where they reach 1), which is d in disguise; the
+  guarantee weakens from "no scored pixel within d of training" to "less
+  leak"; and it is less standard to report.
+
+**Decided (user):** when spatial folds return (real data), consider both
+repeated spatial cross-validation and weighted scoring, alone or together
+(weighted scores averaged over repeats). Both need only what `run.py` (a)
+saves: each prediction with its distance to training (TODO, spatial folds).
+
+## Audit of the code and notes so far (2026-12-07)
+
+Asked by the user while reviewing phase 4: look for bugs and drift across
+everything. Four reviews (data package; models, training and `run.py`;
+scratch scripts and the numbers in NOTES; docs), every finding checked
+against the code or the saved files before it was kept. Fixed the same day,
+except the `run.py` items, which go with the `run.py` work (TODO, "run.py
+fixes from the audit").
+
+**Clean.** `cell_id` lines up with x/y and with the future CSV's `ID`;
+patches are centred on their own pixel and the right way round (2,000 real
+pixels against their x/y neighbours: 0 mismatches in 49,541 cells); bands
+are selected by name everywhere; no leakage (scalers fitted on training
+pixels only, labels never on the grid, test pixels unseen until step (c));
+seeds; early stopping restores the best weights; the metrics; the scratch
+scripts match the package; every NOTES number reproduces from the saved
+files, except those corrected below.
+
+**The distance curve, per fold.** The five-fold distance table
+(2026-12-04) scored all folds' pixels together, one ROC AUC per bin. Each
+fold is a different model whose probabilities sit a little higher or lower
+overall, so pooling ranks the burned pixels of one fold's model against the
+unburned pixels of another's. That costs most where the folds fill a bin
+unevenly: over 25 km, 2,460 to 9,072 pixels per fold, burned share 0.066 to
+0.266. `compare_models_blocked_cv.py` (3c) now scores each fold, then
+averages, as the d tables already did (so they stand). The table of
+2026-12-04 is replaced by the per-fold one. The middle bins move up to
+0.012 (the CNNs, upwards), and the pattern stands: the linear model flat,
+the networks falling with distance. The over-25 km bin changes most:
+
+| over 25 km, mean over folds | seed 1984 | seed 1985 | seed 1986 | other settings |
+|---|---|---|---|---|
+| logistic regression | 0.675 | | | |
+| MLP (256, 0.1, 1e-3) | 0.660 | 0.662 | 0.653 | 0.657-0.686 (rest of the grid) |
+| CNN patch 9 (128, 0.1, 1e-3) | 0.739 | 0.687 | 0.709 | 0.670-0.683 (head, dropout) |
+
+- Every model is lower here than at 10-25 km, the linear model too (0.715
+  to 0.675): partly these pixels are just harder.
+- The MLP's lead over the linear model (+0.03 at 10-25 km) is gone with
+  every seed and grid setting (-0.02 to +0.01): far from training it adds
+  little or nothing.
+- The default patch 9 keeps a lead with all three seeds, the other patch-9
+  settings don't. Small and noisy: one to watch on the real data, not a
+  result.
+- With per-fold numbers the 10-25 km sentence of 2026-12-04 holds (patch
+  15 at 1e-3 is +0.019 over the linear model; pooled, it looked like
+  +0.007).
+
+**Two sentences corrected in place** (marked "Corrected 2026-12-07"):
+2026-12-04, the over-25 km bullet ("harder for every model, not a failure
+of the networks"); 2026-12-05, patch 9 ahead "on 4 of 5 folds with each
+seed" (it is 4, 3 and 4 of 5). Also "median 4 to 9" -> 3 to 9.
+
+**The random-fold MLP grid ran into the epoch cap.** In
+`runs/mlp_two_layer/cv_folds.csv`, 33 of the 40 folds ran the full 1000
+epochs: all 20 at learning rate 5e-4 (best epochs 990-1000) and 13 of the
+20 at 1e-3 (best epochs 708-1000). The MLPs were still improving when
+stopped, so the grid compared settings at a fixed budget, which favours
+the faster learning rate, and the final model's 990 epochs are the
+winner's median best epoch, close to the cap. On random folds an MLP can
+keep gaining by fitting its neighbours' near-copies; on blocked folds no
+MLP came near the cap (best epochs at most 381). `mlp_single` and
+`mlp_tapered` are not run yet.
+
+**Aspect is circular.** `aspect_1km` runs from 1.4 to 357.5 degrees: 0 and
+360 are both north, but min-max scaling treats aspect as a line, so
+north-facing pixels land at both ends (0 and 1) and the network must learn
+that they are alike. The usual fix: replace it with the sine and cosine of
+the angle (eastness, northness), or drop it. For the real variable list
+(TODO, real data; a comment beside it in `data.yaml`).
+
+**Two departures from plan.md (2026-10-27), never logged.** Run folders:
+the plan had `runs/<experiment>/<timestamp>/`, never overwritten; built as
+one folder per experiment, `runs/<name>/`, replaced on a rerun when the
+config says `overwrite: true` (every config so far) and refused otherwise.
+Configs: the plan had dataclasses; built as plain dictionaries read from
+YAML (`load_configs`), checked where it matters (a config's `name` must
+match its file name). The overwrite risk is one of the `run.py` fixes.
+
+**Fixed:**
+- `table_to_grid` refuses missing predictor values (one would make every
+  patch that shows the cell predict NaN; 254 rows of the future CSV have
+  missing values) and `cell_id`s outside the grid (`cell_id` 0 would land
+  in the last cell without an error).
+- `compare_models_blocked_cv.py`: `results.csv` is written last, and on a
+  rerun the predictions and history of trainings missing from it are
+  dropped, so a crash between the writes can't mark a training done
+  without its predictions. File names moved to section 0, so the imports,
+  section 0 and section 3 run on their own (checked).
+- Tests, 95 -> 123, each checked by breaking the code on purpose: the
+  splits tests' made-up table now bunches its burned pixels, so an
+  unstratified test set or folds (random or by position) fail (before,
+  all passed), plus the test set and downsampling follow the seed and
+  downsampling draws each pixel once; the test blocks follow the seed;
+  `crop_to_grid` refuses another CRS or cell size, and keeps everything
+  when the template is the same grid (the master-grid case).
+- Docs: wrong numbers in scratch docstrings and the runbook; the glossary
+  marks the buffer d and the U-Net as planned and points to where the loss
+  and Adam are created (`new_model`); scipy declared in `pixi.toml` (used
+  directly by `blocks.py`); a runbook warning about `overwrite`;
+  `verify_blocks.py` described as the prototype it is (its own copies of
+  the functions, not `blocks.py`).
+
+**Nits, noted only:** log loss computed in float32 saturates for very
+confident mistakes; `predict.py` will need `map_location` to load
+GPU-trained weights on the laptop; PyYAML reads `1e-3` (no dot) as text,
+so write `1.0e-3` or `0.001` in configs; GPU runs are not bit-for-bit
+repeatable; the median of an even number of best epochs is rounded.

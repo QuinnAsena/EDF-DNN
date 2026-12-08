@@ -121,7 +121,7 @@ print(predictions.head())                              # cell_id, label, probabi
 metrics = compute_metrics(predictions["label"], predictions["probability"])
 print(pd.Series(metrics).round(3))
 # For scale (same fold, same pixels): walkthrough_mlp.py reaches ROC AUC
-# 0.781 after 20 epochs of 4096-pixel batches (540 weight updates); the
+# 0.781 after 20 epochs of 4096-pixel batches (560 weight updates); the
 # fully trained two-layer MLP averaged 0.918 over the five folds.
 
 # Predictions carry cell_id, so x/y join back by cell_id, as for the MLP

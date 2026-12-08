@@ -84,6 +84,8 @@ def table_to_grid(table, variables, scaler, grid_shape):
     the order given, then the valid channel last (1 = the cell is in the
     table, 0 = it isn't: sea, lakes, or pixels to_pixel_table dropped).
     Cells not in the table are 0 in every variable channel.
+    Refuses (ValueError) a table with missing predictor values or with
+    cell_ids that don't fit grid_shape.
 
     Why the whole table: a patch around a training pixel also shows its
     neighbours' predictors, and some neighbours are validation or test
@@ -93,6 +95,25 @@ def table_to_grid(table, variables, scaler, grid_shape):
     n_rows, n_columns = grid_shape
     n_channels = len(variables) + 1
 
+    # Fail loudly on two mistakes that would otherwise pass silently.
+    # A missing value: the scaler passes NaN through, and it would spread to
+    # every patch that shows the cell (81 pixels' predictions at patch 9).
+    # to_pixel_table drops such pixels; a table rebuilt from the future CSV
+    # must drop them too (they become cells without data) or fill them.
+    missing_per_variable = table[variables].isna().sum()
+    if missing_per_variable.any():
+        raise ValueError(f"Missing predictor values (pixels per variable): "
+                         f"{missing_per_variable[missing_per_variable > 0].to_dict()}. "
+                         f"Drop those pixels or fill them before table_to_grid")
+    # A cell_id outside 1 to rows x columns: a table from another grid, or the
+    # wrong grid_shape. cell_id 0 would not even raise an error: numpy reads
+    # position -1 as the last cell.
+    cell_ids = table["cell_id"].to_numpy()
+    if cell_ids.min() < 1 or cell_ids.max() > n_rows * n_columns:
+        raise ValueError(f"cell_id runs from {cell_ids.min()} to {cell_ids.max()}, but a "
+                         f"{n_rows} x {n_columns} grid has cells 1 to {n_rows * n_columns}: "
+                         f"is grid_shape the grid this table's cell_ids count on?")
+
     # Scale with the training scaler, as table_to_tensors does: (pixels, variables)
     scaled = scaler.transform(table[variables])
 
@@ -100,7 +121,7 @@ def table_to_grid(table, variables, scaler, grid_shape):
     # is each pixel's position in it. Starting from 0 and writing the pixels in
     # gives the same as the reprex's NaN -> 0 in one step.
     grid = np.zeros((n_channels, n_rows * n_columns), dtype=np.float32)
-    positions = table["cell_id"].to_numpy() - 1
+    positions = cell_ids - 1
     grid[:-1, positions] = scaled.T        # like r[cells] <- values in terra, one layer per variable
     grid[-1, positions] = 1.0              # the valid channel: 1 wherever a pixel was written
 

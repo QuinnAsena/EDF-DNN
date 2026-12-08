@@ -81,14 +81,13 @@ def test_variable_listed_twice_raises(tmp_path):
 # crop_to_grid
 # ---------------------------------------------------------------------------
 
-def make_grid(left, top, height, width):
-    """An in-memory one-band raster with 1 km cells and its top-left corner at (left, top).
+def make_grid(left, top, height, width, cell_size=1000):
+    """An in-memory one-band raster with its top-left corner at (left, top); 1 km cells by default.
 
     Each value is the cell's number, counted row by row from 0 at the top left
     (terra's cell numbers minus 1), so a test can see exactly which cells a
     crop kept.
     """
-    cell_size = 1000
     values = np.arange(height * width, dtype="float32").reshape(1, height, width)
     # Coordinates are cell centres: half a cell in from the corner
     x = left + cell_size * (np.arange(width) + 0.5)
@@ -111,6 +110,38 @@ def test_crop_keeps_the_template_cells():
     # cell of the crop is stack cell 1 * 6 + 2 = 8.
     assert cropped.values[0, 0, 0] == 8
     assert np.array_equal(cropped.values, stack.values[:, 1:3, 2:5])
+
+
+def test_template_on_the_same_grid_keeps_everything():
+    # The master-grid case: historical and future on one grid, so the crop
+    # cuts nothing and only confirms that the grids match
+    stack = make_grid(left=0, top=5000, height=5, width=6)
+    template = make_grid(left=0, top=5000, height=5, width=6)
+
+    cropped = crop_to_grid(stack, template)
+
+    assert cropped.rio.transform() == stack.rio.transform()
+    assert np.array_equal(cropped.values, stack.values)
+
+
+def test_different_crs_raises():
+    stack = make_grid(left=0, top=5000, height=5, width=6)
+    # Same numbers, another projection (UTM zone 33N): the same x/y would be
+    # somewhere else on the ground
+    other_projection = make_grid(left=2000, top=4000, height=2, width=3).rio.write_crs("EPSG:32633")
+
+    with pytest.raises(ValueError, match="CRS"):
+        crop_to_grid(stack, other_projection)
+
+
+def test_different_cell_size_raises():
+    stack = make_grid(left=0, top=5000, height=5, width=6)
+    # 2 km cells whose corner sits on a 1 km cell corner: without the check,
+    # this would crop 1 km cells silently
+    coarser = make_grid(left=0, top=4000, height=2, width=3, cell_size=2000)
+
+    with pytest.raises(ValueError, match="cell sizes"):
+        crop_to_grid(stack, coarser)
 
 
 def test_half_cell_shift_raises():

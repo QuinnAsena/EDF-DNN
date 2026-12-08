@@ -92,6 +92,12 @@ tail -f runs/mlp_two_layer.log            # one line per finished fold; Ctrl+C s
 ps aux | grep "[e]df_dnn.train.run"       # is it still running?
 ```
 
+**Careful:** every config so far says `overwrite: true`, so a rerun first
+deletes the experiment's whole run folder, finished folds and final model
+included, and there is no resume yet (TODO, run.py fixes from the audit).
+`runs/mlp_two_layer/` is finished: don't rerun it by pasting the line above.
+`--final-only` (below) doesn't delete anything.
+
 `nohup` and `setsid` detach the run from the terminal, so closing the
 terminal (or VS Code) doesn't stop it. The cv_ files in the run folder are
 rewritten after every fold, so they can be opened while the grid runs.
@@ -114,10 +120,10 @@ Shift+Enter on the real data:
 3. `verify_normalise.py`: scaling (each variable on its own 0-1 scale)
 4. Batching: `reprex_batches.py` (mini-batches, on ten made-up pixels); `reprex_patches.py` (cutting CNN patches by hand, on a made-up 5 x 6 grid); `verify_batching.py` (patches on the real data: grid round trip, patches on the map, every validation patch centre against the MLP's features, epoch timing; about 30 seconds)
 5. `reprex_cnn_layers.py`: the CNN's building blocks on made-up numbers (a convolution checked by hand, padding and stride, pooling, where the centre pixel goes; a second); `reprex_cnn_learning.py`: the big picture (the patch is the predictors, the label is the centre pixel's), then a one-kernel CNN learning a hidden neighbourhood rule: random start, one learning step by hand, the learned kernel equals a logistic regression (about 15 seconds)
-6. One fold, top to bottom: `walkthrough_mlp.py` (the whole MLP; about a minute); `walkthrough_cnn.py` (the same for the patch CNN, 5 epochs, timed, with what a grid search would cost on the laptop; about 5 minutes); `compare_cnn_batch_size.py` (CNN learning curves at batch size 256 and 4096, 30 epochs each; about an hour); `check_neighbour_labels.py` (why random folds flatter the CNN: training labels around each validation pixel; about a minute); `compare_mlp_cnn_blocked.py` (MLP and CNN on one fold of whole 50 km blocks, with ROC AUC by distance to the nearest training pixel; about 15 minutes); `compare_models_blocked_cv.py` (all five blocked folds: logistic regression, the MLP and four CNN variants, plus the weekend additions: training seeds, patch 3, CNN head and dropout, the MLP grid; distance curve and scores at a buffer d from the saved predictions in `runs/scratch_blocked_cv/`; about 10 hours in all, resumes where it stopped, section 3 alone re-reads the results)
+6. One fold, top to bottom: `walkthrough_mlp.py` (the whole MLP; about a minute); `walkthrough_cnn.py` (the same for the patch CNN, 5 epochs, timed, with what a grid search would cost on the laptop; about 5 minutes); `compare_cnn_batch_size.py` (CNN learning curves at batch size 256 and 4096, 30 epochs each; about an hour); `check_neighbour_labels.py` (why random folds flatter the CNN: training labels around each validation pixel; about a minute); `compare_mlp_cnn_blocked.py` (MLP and CNN on one fold of whole 50 km blocks, with ROC AUC by distance to the nearest training pixel; about 20 minutes); `compare_models_blocked_cv.py` (all five blocked folds: logistic regression, the MLP and four CNN variants, plus the weekend additions: training seeds, patch 3, CNN head and dropout, the MLP grid; distance curve and scores at a buffer d from the saved predictions in `runs/scratch_blocked_cv/`; about 9 hours in all, resumes where it stopped; the imports, section 0 and section 3 alone re-read the results)
 7. `verify_training.py`: training numbers against known answers (loss at start, memorising 64 pixels, logistic-regression baseline, early stopping; about 3 minutes)
 8. `verify_run.py`: a finished run folder's files against each other and the data (`runs/dev_quick/` by default; about 15 seconds)
-9. `verify_blocks.py`: spatial block folds before they enter the package: blocks, test blocks and folds with maps, distance to the nearest training pixel, three block sizes compared (about 30 seconds)
+9. `verify_blocks.py`: the prototype of `data/blocks.py`, written before the package had it: blocks, test blocks and folds with maps, distance to the nearest training pixel, three block sizes compared (about 30 seconds). It has its own copies of the functions (no `offset_km`), so to check the package on the real data, switch it to import from `edf_dnn.data.blocks` first
 
 The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 

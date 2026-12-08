@@ -13,7 +13,7 @@ applied to CMIP6 future-climate drivers to project burn probability.
 Scope: 2D spatial data only. Models: MLP (per pixel), patch CNN, U-Net.
 Time-series models (GRU, CNN-GRU) are benched: no annual data exist.
 
-Successor to the geocomp-2025 repo (archived), which holds the original MLP
+Successor to the geocomp-2025 repo, which holds the original MLP
 experiments and reference code.
 
 ## Environment
@@ -38,7 +38,7 @@ experiments and reference code.
 | `src/edf_dnn/predict.py` | trained run -> future burn-probability GeoTIFF |
 | `configs/` | `data.yaml` (shared) and one YAML per experiment |
 | `tests/` | pytest on tiny synthetic data |
-| `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints |
+| `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints (its log beside it); `scratch_*` folders hold scratch-script results |
 | `cluster_jobs/` | PBS scripts for Casper/Derecho |
 | `reports/` | Quarto output; reads only from `runs/` |
 | `data/` | gitignored; input data (development copies until the master-grid data arrive) |

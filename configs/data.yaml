@@ -36,6 +36,10 @@ variables:
   - elevation_1km
   - slope_1km
   - TPI_1km
+  # aspect_1km is circular (degrees, 0 and 360 are both north), but min-max
+  # scaling treats it as a line: north lands at both 0 and 1. Before any
+  # real-data run, replace it with sin and cos (eastness, northness) or drop
+  # it (audit 2026-12-07; TODO, real data)
   - aspect_1km
   - flowacc_1km
   - twi_1km

@@ -77,7 +77,8 @@ print(len(training), len(validation), len(test))
 print(round(training[target].mean(), 3), round(validation[target].mean(), 3))   # similar burned shares
 
 # How far each validation pixel is from the nearest training pixel: 1 km at
-# a block's edge (a direct neighbour), up to about 25 km in its middle.
+# a block's edge (a direct neighbour), 25 km in the middle of a lone block,
+# up to 50 km where validation blocks sit side by side (the maximum here).
 # On random folds almost every validation pixel had a training neighbour 1 km away.
 distance_km = distance_to_training_km(training, validation)
 print(distance_km.describe().round(1))

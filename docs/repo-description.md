@@ -20,7 +20,8 @@ EDF-DNN/
 │   ├── train/              training loop, validation, metrics, run.py
 │   └── predict.py          trained model -> future burn-probability GeoTIFF
 ├── tests/                  automated checks (`pixi run test`)
-├── runs/        (gitignored)  outputs: one folder per training run
+├── runs/        (gitignored)  outputs: one folder per experiment, its .log beside it;
+│                              scratch_* folders from scratch scripts
 ├── cluster_jobs/           job scripts for the NCAR cluster
 ├── reports/                Quarto .qmd reports
 ├── data/        (gitignored)  input rasters and CSVs
@@ -47,7 +48,7 @@ says what will go there.
 | `models/unet.py` | U-Net (planned) |
 | `train/loop.py` | `choose_device`, `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |
-| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml` |
+| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs only for now: the CNN path is next (TODO phase 4) |
 | `predict.py` | Applies a trained run to the future grid and writes a GeoTIFF |
 
 Folds and scaling sit in `data/` because they decide what the model is
@@ -59,8 +60,11 @@ allowed to see.
   in the scripts. Replaces the constants at the top of the old `train.py` and
   the one-folder-per-variant `run.py` files.
 - **`runs/`**: replaces the old `model_out/` and `checkpoints/` folders. Each
-  training run writes one folder with a copy of its config, the metrics, the
-  trained weights and the scaler, so every result records what produced it.
+  experiment writes one folder, `runs/<name>/`, with a copy of its config, the
+  metrics, the trained weights and the scaler, so every result records what
+  produced it; its log (`runs/<name>.log`) sits beside it, since a rerun
+  replaces the folder. Scratch scripts that save results use `runs/scratch_*/`
+  (e.g. `scratch_blocked_cv/`, from `compare_models_blocked_cv.py`).
 - **`cluster_jobs/`**: PBS scripts, the small shell files submitted to the
   queue on NCAR Casper or Derecho (`qsub job.pbs`). Each one says, for
   example, "give me a GPU for 2 hours and run `run.py` with this config".
