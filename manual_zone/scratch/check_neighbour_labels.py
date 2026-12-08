@@ -27,7 +27,7 @@ from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 # ---------------------------------------------------------------------------
 # 0. Settings
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 
 # ---------------------------------------------------------------------------

@@ -35,7 +35,7 @@ from edf_dnn.train.loop import choose_device, fit
 # ---------------------------------------------------------------------------
 # 0. Fold 1, its grid and patches, as in walkthrough_cnn.py
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 patch_size, hidden_size, dropout, learning_rate = 15, 128, 0.1, 1e-3
 epochs = 30          # no early stopping: patience = epochs, so every curve runs to the end

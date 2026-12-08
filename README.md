@@ -1,7 +1,8 @@
 # EDF-DNN
 
-Deep neural networks (MLP, CNN, U-Net) for mapping burn risk on a 1 km grid,
-trained on historical drivers and projected onto CMIP6 future climate.
+Deep neural networks (MLP, CNN, U-Net) for mapping burn risk on a 1.2 km grid
+over the NASA ABoVE domain, trained on historical drivers and projected onto
+CMIP6 future climate.
 
 ## Setup (WSL / Linux)
 

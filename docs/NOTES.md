@@ -1381,3 +1381,81 @@ domain and mask edges, and the valid channel covers them.
 - Does Aspect 0 also mean flat?
 - What does ysb = 100 mean? (Already in the TODO.)
 - Were the management variables dropped on purpose?
+
+## Real data: integration (2026-12-08)
+
+The real data replace the development data as the definitive data (the
+user). `configs/data.yaml` now describes them; the old settings live on
+as `configs/data_dev.yaml`, read only by the scratch scripts that produced
+the numbers in these notes up to today. Those results get regenerated on
+the real data and then deleted, with `data_dev.yaml` and the raster readers
+(TODO, "Real data"). If speed ever needs a development set, it is a cut-out
+of the real grid, set in the script that uses it, never in `data.yaml`.
+
+**The colleague's answers.** Cell size 1.2 km, an even multiple of the
+ABoVE cells; CRS ESRI:102001 (Canada Albers Equal Area); flat cells get
+Aspect 90 (terra's `terrain()`); management variables dropped as poor
+predictors; every pixel is forest (not water or rock), though `forest`
+itself can be under 20%; ysb = years since the last burn; tpi = topographic
+position index; tci = topographic convergence index, from flow
+accumulation (like TWI). All predictors are used, as the team plans.
+
+**The grid is fixed in `data.yaml`**, not worked out from each file:
+cell size, the x of the first column's centres, the y of the top row's,
+and 2,306 rows x 2,281 columns. Then `cell_id` = row x 2,281 + column + 1,
+where column = (x - x_first_column) / 1,200 and row = (y_top_row - y) /
+1,200, counted row by row from the top left like terra. A future file on
+the same grid gets the same cell_ids, which `predict.py` and the CNN's
+grid rely on. PointID (a running count) rides along to link back to the
+colleague's files.
+
+**`read_pixel_table` (data/grid.py) refuses rather than repairs.** Points
+off a cell centre, outside the grid, or two on one cell; missing values;
+columns not in the file; a name listed twice (e.g. the target as a
+predictor). Each would otherwise pass silently: a point one column past
+the edge lands on the next row's first cell, and a missing value spreads
+to every CNN patch that shows the cell. The real file trips none of them:
+its points sit exactly on the centres (largest offset 0.0 cells). Rows
+come out sorted by cell_id, so the test set and folds don't depend on the
+order of the file's rows. Predictors and target are float32, as the
+rasters were, which halves the memory; x/y stay float64.
+
+**Aspect becomes two components:** `aspect_east` = sin(Aspect) and
+`aspect_north` = cos(Aspect), so 359 and 1 degrees end up close together.
+Where Aspect is 90 and Slope is 0, both are 0 ("no direction"): 24,491
+cells. There are 28,278 cells at exactly 90 degrees against about 5,300 at
+each neighbouring degree, and 87% of them have slope 0. Slope 0 alone would
+be the wrong rule: Slope is in whole degrees, and 589,988 cells have slope
+0 but a real aspect (gentle slopes that still face somewhere).
+
+**`run.py` reads the CSV**, via `load_pixel_table`. Runs on the development
+data keep their results, but `--final-only` on them no longer loads (the
+raster path is gone from `run.py`); `verify_run.py` has its own raster
+loading for them.
+
+**Checked on the real file** (`verify_read_pixel_table.py`): 1,713,120
+pixels in 13 s, one per row of the file, cell_ids unique and in order;
+the cell centres worked back from cell_id equal the file's x/y exactly;
+values matched by PointID are unchanged; the flat cells sit at (0, 0) and
+every other cell on the unit circle. The table takes 1.0 GB, but reading
+peaks at 8.4 GB. Tests: 151 pass, and 12 deliberate breaks of the new
+code (wrong cell_id rule, rows counted upwards, sine and cosine swapped,
+each check removed, ...) were each caught.
+
+**Three rectangular holes.** On the map of cells with data (section 6 of
+the script) the domain is the right way up, Alaska at the top left, and
+the lakes and other non-forest show as irregular gaps. But three holes
+have straight edges:
+- a square of exactly 150 x 150 cells (180 km), rows 494-643 and columns
+  925-1074, lined up with the grid. 180 km is 6,000 cells of 30 m, so
+  possibly one tile of a 30 m product;
+- two tilted rectangles further south-east, completely empty, shaped like
+  satellite scenes.
+
+Most likely a tile or scene was missing in one source layer, and the rows
+with missing values were then dropped. A question for the colleague
+(TODO). Until filled, those areas have no training pixels and no
+predictions, and the CNN sees their straight edges as no-data borders,
+like a lake shore. If the colleague regenerates the file, the pixels under
+any finished real-data run change: the audit item on `--final-only`'s
+"data changed" check now matters.

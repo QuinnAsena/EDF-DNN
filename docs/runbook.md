@@ -10,7 +10,7 @@ My personal guide to setting up and working in EDF-DNN.
 | Python + all packages | `~/projects/EDF-DNN/.pixi/envs/default/` |
 | Package list and versions | `pixi.toml` (what I ask for), `pixi.lock` (what got installed) |
 | My own code | `src/edf_dnn/`, importable from anywhere as `edf_dnn` |
-| Input data | `data/` (not in git) |
+| Input data | `data/` (not in git): `model_ds_2010_2024.csv`, a local copy; the source is on the network drive (path in `configs/data.yaml`) |
 
 What every folder is for: [repo-description.md](repo-description.md).
 ML terms: [glossary.md](glossary.md).
@@ -113,9 +113,12 @@ pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --fi
 ## Checking the pipeline step by step
 
 Scripts in `manual_zone/scratch/`, in pipeline order, to step through with
-Shift+Enter on the real data:
+Shift+Enter. The first reads the real data. The rest still read the old
+development data (`configs/data_dev.yaml`), which produced the NOTES numbers
+up to 2026-12-08, until they are regenerated on the real data (TODO).
 
-1. `verify_grid.py`: load the rasters, crop to the future grid, pixel table
+0. The real data's table: `reprex_cell_ids.py` (from a point's x/y to its `cell_id`, on a made-up 3 x 4 grid with a figure, then one real pixel); `verify_read_pixel_table.py` (the table read as `run.py` reads it: one pixel per row, `cell_id` and the x/y round trip, values matched by PointID, aspect's components, and a map of the cells with data; about 30 seconds, up to 9 GB of memory); `check_data_holes.py` (the three straight-edged holes up close on elevation, next to a lake; about 15 seconds)
+1. `verify_grid.py`: load the development rasters, crop to the future grid, pixel table
 2. `verify_splits.py`: test set, folds and downsampling, with maps
 3. `verify_normalise.py`: scaling (each variable on its own 0-1 scale)
 4. Batching: `reprex_batches.py` (mini-batches, on ten made-up pixels); `reprex_patches.py` (cutting CNN patches by hand, on a made-up 5 x 6 grid); `verify_batching.py` (patches on the real data: grid round trip, patches on the map, every validation patch centre against the MLP's features, epoch timing; about 30 seconds)
@@ -137,6 +140,8 @@ The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 | `r[["tcc"]]` | `stack.sel(band="tcc")` |
 | `plot(r[["tcc"]])` | `stack.sel(band="tcc").plot()` |
 | `head(df)` | `df.head()` |
+| `readr::read_csv(f, col_select = c(a, b))` | `pd.read_csv(f, usecols=["a", "b"], engine="pyarrow")` |
+| `terra::cellFromXY(r, xy)` | `cell_ids_from_xy(x, y, grid)` (`edf_dnn.data.grid`) |
 | `summary(df)` | `df.describe()` |
 | `class(x)` | `type(x)` |
 | `?fun` | `fun?` (IPython) |

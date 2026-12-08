@@ -52,7 +52,7 @@ with rasterio.open(raster_path) as source:
 # ---------------------------------------------------------------------------
 # 4. Same thing with the variable list from the config file
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 config_variables = [config["target"]] + config["variables"]
 full_stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", config_variables)
 print(full_stack.shape)                # (26, 1547, 1929)

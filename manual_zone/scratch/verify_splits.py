@@ -20,7 +20,7 @@ from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 # ---------------------------------------------------------------------------
 # 1. The pixel table, as in verify_grid.py, and the split settings
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml")) # loads up configs
+config = yaml.safe_load(open("configs/data_dev.yaml")) # loads up configs (the development data)
 target, seed = config["target"], config["random_seed"] # target = burned01 column (burned/unburned)
 print(config["test_fraction"], config["n_folds"], seed)       # 0.1 5 1984
 

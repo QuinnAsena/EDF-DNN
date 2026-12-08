@@ -7,8 +7,10 @@ Keep this file free of status updates: it describes what is stable.
 ## Project
 
 Burn-risk mapping with deep neural networks for an EDF project. Binary target
-`burned01` on a 1 km grid. Models are trained on historical drivers and
-applied to CMIP6 future-climate drivers to project burn probability.
+`burned01` (burned share of the cell > 0.5) on a 1.2 km grid over the NASA
+ABoVE domain (Alaska and western Canada; CRS ESRI:102001). Models are trained
+on historical drivers (2010-2024) and applied to CMIP6 future-climate drivers
+to project burn probability.
 
 Scope: 2D spatial data only. Models: MLP (per pixel), patch CNN, U-Net.
 Time-series models (GRU, CNN-GRU) are benched: no annual data exist.
@@ -32,23 +34,26 @@ experiments and reference code.
 
 | Path | Purpose |
 |---|---|
-| `src/edf_dnn/data/` | raster reading by band name, test set and folds, scaling, batching (Datasets and loaders) |
+| `src/edf_dnn/data/` | reading the point table onto the grid, test set and folds, scaling, batching (Datasets and loaders) |
 | `src/edf_dnn/models/` | architectures; all return raw logits |
 | `src/edf_dnn/train/` | training loop, metrics, `run.py` entry point |
 | `src/edf_dnn/predict.py` | trained run -> future burn-probability GeoTIFF |
-| `configs/` | `data.yaml` (shared) and one YAML per experiment |
+| `configs/` | `data.yaml` (the data, shared by every run) and one YAML per experiment; `data_dev.yaml` only for scratch scripts on the old development data, until it is retired |
 | `tests/` | pytest on tiny synthetic data |
 | `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints (its log beside it); `scratch_*` folders hold scratch-script results |
 | `cluster_jobs/` | PBS scripts for Casper/Derecho |
 | `reports/` | Quarto output; reads only from `runs/` |
-| `data/` | gitignored; input data (development copies until the master-grid data arrive) |
+| `data/` | gitignored; input data: a local copy of the historical table `model_ds_2010_2024.csv` (source on the team's network drive, path in `data.yaml`), and the old development files until retired |
 | `docs/` | NOTES, TODO, plan snapshot, runbook, repo description, ML glossary |
 | `manual_zone/` | the user's area: `reference/` (old geocomp-2025 code, read-only, for porting) and `scratch/` (learning and verification scripts) |
 
 ## Conventions
 
-- Select raster bands by name, never by position.
+- Select variables (table columns, raster bands) by name, never by position.
 - Every pixel carries `cell_id` and x/y; never link tables by row order.
+  `cell_id` comes from x/y on the grid fixed in `data.yaml`
+  (row x n_columns + column + 1, counted row by row from the top left), so
+  historical and future files number their cells the same way.
 - Scaling statistics and class balancing come from training folds only.
 - Use mini-batches via DataLoader and move tensors to `device`, so code runs
   unchanged on CPU or GPU.

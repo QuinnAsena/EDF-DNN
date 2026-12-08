@@ -22,7 +22,7 @@ from edf_dnn.data.splits import assign_folds, hold_out_test
 # ---------------------------------------------------------------------------
 # 1. The pixel table, as in verify_grid.py
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 target, seed = config["target"], config["random_seed"]
 n_test_splits = round(1 / config["test_fraction"])   # 10: one tenth of the blocks is the test set
 

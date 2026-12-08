@@ -38,7 +38,7 @@ def table_to_tensors(table, variables, scaler, target="burned01"):
 
     Parameters
     ----------
-    table     : pixel table (rows of to_pixel_table), already split: e.g. the
+    table     : pixel table (rows of read_pixel_table), already split: e.g. the
                 training pixels of one fold, or its validation pixels
     variables : names of the predictor columns, as the scaler was fitted on
     scaler    : MinMaxScaler fitted on the TRAINING pixels (see normalise.py)
@@ -82,7 +82,7 @@ def table_to_grid(table, variables, scaler, grid_shape):
     -------
     A float32 tensor (channels, rows, columns): one channel per variable, in
     the order given, then the valid channel last (1 = the cell is in the
-    table, 0 = it isn't: sea, lakes, or pixels to_pixel_table dropped).
+    table, 0 = it isn't: sea, lakes, rows the colleague removed).
     Cells not in the table are 0 in every variable channel.
     Refuses (ValueError) a table with missing predictor values or with
     cell_ids that don't fit grid_shape.
@@ -98,8 +98,8 @@ def table_to_grid(table, variables, scaler, grid_shape):
     # Fail loudly on two mistakes that would otherwise pass silently.
     # A missing value: the scaler passes NaN through, and it would spread to
     # every patch that shows the cell (81 pixels' predictions at patch 9).
-    # to_pixel_table drops such pixels; a table rebuilt from the future CSV
-    # must drop them too (they become cells without data) or fill them.
+    # read_pixel_table refuses them; a future table with missing values must
+    # drop those pixels first (they become cells without data) or fill them.
     missing_per_variable = table[variables].isna().sum()
     if missing_per_variable.any():
         raise ValueError(f"Missing predictor values (pixels per variable): "

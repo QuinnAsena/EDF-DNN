@@ -48,7 +48,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
 
 ## Phases 2-3, part 2: spatial folds and prediction
 
-- [ ] Spatial folds, for every model (design and reasoning: NOTES 2026-12-02). Parked 2026-12-02 until the master-grid data arrive; **`run.py` (a) un-parked 2026-12-04**: random folds mislead model selection for both networks (NOTES 2026-12-04, blocked fold). Block size, d and repeats still wait for the real data
+- [ ] Spatial folds, for every model (design and reasoning: NOTES 2026-12-02). Parked 2026-12-02 until the master-grid data arrive; **`run.py` (a) un-parked 2026-12-04**: random folds mislead model selection for both networks (NOTES 2026-12-04, blocked fold). Block size, d and repeats: now on the real data (arrived 2026-12-08)
   - [x] `verify_blocks.py` (scratch): blocks of 25, 50 and 100 km, test blocks and folds, with maps; burned share and pixel count per fold; share of validation pixels kept at d = 2, 5 and 10 km (50 km to start; results in NOTES)
   - [x] `data/blocks.py` + tests: block id from x/y (with `offset_km` for shifted grids); test blocks and folds (`StratifiedGroupKFold`); distance to the nearest training pixel (`KDTree`)
   - [ ] On the real data: rerun `verify_blocks.py`; confirm the block size (50 km on the development data). It holds the prototype's own copies of the functions: switch it to import from `edf_dnn.data.blocks` first, so the package is what gets checked
@@ -59,10 +59,42 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
   - [ ] If d > 0: early stopping, grid search and test score use only pixels >= d; rerun the MLP grids
   - [ ] CNN: the same map and d, checked with the CNN's own distance curve; U-Net tiles inside blocks
   - [ ] Optional: block-bootstrap confidence interval on the test AUC from the saved predictions
-- [ ] Rebuild a float32 future stack from the future CSV via `ID`
-- [ ] `predict.py`: trained run -> future burn-probability GeoTIFF
+- [ ] Future data in the real data's format: read with `read_pixel_table` on the same fixed grid, so the cell_ids match. Ask the colleague when and in what form
+- [ ] `predict.py`: trained run -> future burn-probability GeoTIFF on the grid in `data.yaml` (the colleague's GIS raster of the grid as a cross-check)
 - [ ] Future pixels have no labels: `table_to_tensors` and the prediction function need a no-label path
-- [ ] Missing values in the future CSV (254 rows): drop those pixels (they become cells without data) or fill them. `table_to_grid` refuses NaN since 2026-12-07 (one would spread to every patch that shows the cell)
+- [ ] Missing values in future files (the development data's future CSV had 254 rows with some): `read_pixel_table` refuses them, so drop those pixels (they become cells without data) or fill them first. `table_to_grid` refuses NaN too (one would spread to every patch that shows the cell)
+
+## Real data (arrived 2026-12-08)
+
+The integration (NOTES 2026-12-08, "Real data: integration"):
+
+- [x] `configs/data.yaml` for the real data: the CSV, the grid fixed (1.2 km, ESRI:102001, 2,306 x 2,281), 125 variables, `carry_along` (PointID, NA_L3NAME, prop_burned). The old settings kept as `data_dev.yaml`, read by the scratch scripts only
+- [x] `data/grid.py`: `read_pixel_table`, `cell_ids_from_xy`, `aspect_components` + tests; `run.py` reads the CSV; `verify_read_pixel_table.py` on the real file
+- [x] Aspect as `aspect_east` and `aspect_north`, both 0 for terra's flat code (Aspect 90 with Slope 0: 24,491 cells)
+- [ ] Ask the colleague: three rectangular holes in the data, inside the domain and empty of points: a 180 km square (rows 494-643, columns 925-1074) and two tilted rectangles further south-east, like satellite scenes. A missing tile or scene in one source layer, its rows then dropped? Until filled they are cells without data: no training pixels, no map. Map: `verify_read_pixel_table.py`, section 6
+- [ ] Ask the colleague: ysb is years since the last burn; what do 100 (88% of pixels: no burn on record?) and the reference year mean?
+- [ ] Ask the colleague: which fire years made `prop_burned`, and is `burned01` = `prop_burned` > 0.5 the label to keep (or a threshold sensitivity check, or the fraction itself)? (NOTES 2026-11-24)
+- [ ] Skewness check across all 124 predictors: which need a log before min-max scaling (`flowacc`: 1 to 56 million; NOTES 2026-11-18)
+- [ ] Read from the source on the network drive instead of the copy in `data/`: the data may be updated (the user)
+- [ ] Move to the network computer for full-scale runs: WSL + pixi; mount the network drive by its UNC path (`net use` on Windows shows it; `sudo mount -t drvfs '\\server\share' /mnt/z`); `data_dir` to the source; copy Claude's memory folder (`~/.claude/projects/-home-asenaq-projects-EDF-DNN/`)
+- [ ] Reading the CSV peaks at 8.4 GB of memory for a 1.0 GB table (pyarrow's float64 copy before the float32 cast). Fine here (29 GB); if the network computer has less, read with pyarrow's own column types, or keep a parquet copy
+- [ ] Rung 1 of the CNN ladder, once the CNN is settled: focal means + MLP (the centre pixel's values plus the patch mean of each channel). If it matches the CNN, the CNN's gain was neighbourhood averages and the simpler model does the same job (NOTES 2026-12-08)
+
+Retire the development data, once the integration is done (the user: the real data are definitive):
+
+- [ ] Regenerate the development-data results on the real data, then delete them, with `configs/data_dev.yaml`, the development files in `data/`, the raster readers in `data/grid.py` (`open_stack`, `crop_to_grid`, `to_pixel_table`) and their tests, and the scratch scripts' raster loading (they switch to `load_pixel_table`)
+- [ ] If speed needs it, a development set cut out of the real grid (a block of rows and columns), not other data. Set in the scratch script or experiment that uses it, never in `data.yaml`, so it can't carry forward into a real run
+
+Answered by the colleague (2026-12-08):
+
+- [x] One `cell_id` + x/y in every product: x/y are in the table; `cell_id` comes from them on the fixed grid (PointID is a running count, not a cell number)
+- [x] float32 rasters with band names: moot, the data come as one CSV with named columns
+- [x] Decadal summaries: no; one historical period, 2010-2024, no date column
+- [x] Management variables (frac_Critical, frac_Full, frac_Modified): dropped by the colleague as poor predictors
+- [x] Forest mask: every pixel is forest (not water, rock, ...); `forest` itself can be under 20%
+- [x] Cell size 1.2 km (an even multiple of the ABoVE cells); CRS ESRI:102001; flat cells get Aspect 90 (terra)
+- [x] tpi = topographic position index; tci = topographic convergence index, from flow accumulation (like TWI)
+- [x] Final variable set: all predictors (the team's plan); the future files must carry the same ones
 
 ## Phase 4: patch CNN, then U-Net
 
@@ -108,7 +140,7 @@ Found by the audit; none has affected a result yet. To do while `run.py` is open
 
 - [ ] A rerun deletes a finished run: every config says `overwrite: true`, and `prepare_run_folder` removes the whole folder before anything else (`runs/mlp_two_layer/` included; warning in the runbook meanwhile). Decide: `overwrite: false` for finished experiments, or resume (skip folds already in `cv_folds.csv`), which the docstring already promises ("a crash loses only the fold in progress")
 - [ ] `--final-only` doesn't update `git_commit.txt`, so the final model's code version isn't recorded (`mlp_two_layer` names a commit from before step (c) existed): write a second line, or `final_git_commit.txt`
-- [ ] `--final-only`'s "data changed" check only notices missing pixels: also compare the pixel count, and the labels or a checksum of the predictors against `splits.csv` (matters when the master-grid data arrive)
+- [ ] `--final-only`'s "data changed" check only notices missing pixels: also compare the pixel count, and the labels or a checksum of the predictors against `splits.csv` (matters now: a regenerated file, e.g. with the holes filled, changes the pixels under a finished run)
 - [ ] `PatchCNN.forward` accepts patches of the wrong size (a 10 x 10 input runs at `patch_size` 9, its centre off by one): check the input's height and width. The same for `CentreContextCNN` (it takes the centre from the input itself, but would still run on a wrong size)
 - [ ] Tests: deleting `model.train()` in `train_one_epoch` passes every test (dropout and batch norm would be off from epoch 2): assert the model is in training mode during a batch
 - [ ] Tests: `run.py`'s test runs never stop early and vary only the hidden size, so a wrong final epoch count (mean or max instead of median), a dropped learning rate or dropout, or skipping the downsampling all pass: a test grid that stops early and varies them
@@ -120,17 +152,6 @@ Found by the audit; none has affected a result yet. To do while `run.py` is open
 ## Phase 6: Quarto reports from `runs/`
 
 - [ ] If a burned/unburned map is ever needed: TSS-vs-threshold curve from saved validation predictions (see NOTES 2026-11-19)
-
-## Waiting on colleagues (new master-grid data)
-
-- [ ] One `cell_id` + x/y carried in every product
-- [ ] float32 rasters with band names and defined nodata
-- [ ] Decadal summaries: which periods, and a burn label per period?
-- [ ] Meaning of ysb = 100, and the reference date for years-since-burn
-- [ ] Burned fraction per pixel: threshold it to `burned01` (threshold in `data.yaml`, sensitivity check) or model the fraction directly? And which threshold, and which fire years (about 40 years of perimeters, overlaid), made the current `burned01`? (see NOTES 2026-11-24)
-- [ ] **Aspect before any real-data run:** `aspect_1km` is circular (0 and 360 degrees are both north) but min-max scaled as a line. Replace it with sin and cos (eastness, northness) or drop it (NOTES 2026-12-07; comment in `data.yaml`)
-- [ ] Rung 1 of the CNN ladder, once the CNN is settled: focal means + MLP (the centre pixel's values plus the patch mean of each channel). If it matches the CNN, the CNN's gain was neighbourhood averages and the simpler model does the same job (NOTES 2026-12-08)
-- [ ] Final variable set common to historical and future (and which skewed ones, like `flowacc_1km`, need a log before scaling: see NOTES 2026-11-18)
 
 ## Benched
 

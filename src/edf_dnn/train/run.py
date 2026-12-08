@@ -35,14 +35,13 @@ import time
 from pathlib import Path
 
 import pandas as pd
-import rioxarray
 import torch
 import yaml
 from sklearn.model_selection import ParameterGrid
 from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import batch_loader, table_to_tensors
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.grid import read_pixel_table
 from edf_dnn.data.normalise import save_scaler
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 from edf_dnn.models import get_architecture
@@ -101,13 +100,12 @@ def prepare_run_folder(experiment, data, runs_dir=REPO_ROOT / "runs"):
 
 
 def load_pixel_table(data):
-    """Historical stack -> cropped to the future grid -> one row per complete pixel."""
-    # An absolute data_dir (e.g. /glade/... on the cluster) is used as it is;
+    """The historical table -> one row per pixel, with its cell_id on the grid in data.yaml."""
+    # An absolute data_dir (e.g. a mounted network drive) is used as it is;
     # a relative one is taken from the repo root
     data_dir = REPO_ROOT / data["data_dir"]
-    stack = open_stack(data_dir / data["historical_raster"], [data["target"]] + data["variables"])
-    template = rioxarray.open_rasterio(data_dir / data["future_raster"])
-    return to_pixel_table(crop_to_grid(stack, template))
+    return read_pixel_table(data_dir / data["historical_table"], data["grid"], data["target"],
+                            data["variables"], data["carry_along"])
 
 
 def save_splits(pool, test, run_dir):

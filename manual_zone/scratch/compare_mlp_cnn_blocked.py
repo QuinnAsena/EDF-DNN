@@ -40,7 +40,7 @@ from edf_dnn.train.metrics import compute_metrics
 # ---------------------------------------------------------------------------
 # 0. Settings
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 device = choose_device("auto")
 

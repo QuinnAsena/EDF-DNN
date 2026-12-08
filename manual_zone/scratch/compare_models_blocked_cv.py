@@ -71,7 +71,7 @@ from edf_dnn.train.loop import choose_device, fit, predict_probabilities
 # ---------------------------------------------------------------------------
 # 0. Settings
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 device = choose_device("auto")
 output = Path("runs/scratch_blocked_cv")

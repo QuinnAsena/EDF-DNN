@@ -27,7 +27,7 @@ from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 # ---------------------------------------------------------------------------
 # 1. Load and split, as in walkthrough_mlp.py: fold 1 validates
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", [target] + variables)
 template = rioxarray.open_rasterio(f"{config['data_dir']}/{config['future_raster']}")

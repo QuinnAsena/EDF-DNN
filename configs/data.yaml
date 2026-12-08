@@ -1,55 +1,193 @@
 # configs/data.yaml — shared data settings used by every experiment.
 # Read by train/run.py, and copied into every run folder.
+# The development data's settings (geocomp-2025 rasters, 25 variables) are
+# in data_dev.yaml, for the scratch scripts that used them.
 
 # Folder holding the input files. A relative path is taken from the repo
-# root; on a cluster, an absolute path (/glade/...) works as it is.
+# root; an absolute path (a mounted network drive, a cluster's /glade/...)
+# works as it is. For now a local copy in data/; the source is on the
+# network drive: Z:\personal_storage\lora_storage\EDF burn risk\
+# EDF-boreal-burn-risk-map\Datasets (the colleague's raster and point
+# shapefile of the grid: ...\GIS)
 data_dir: data
 
-# Development data (2009-2024 historical, NorESM2-MM SSP3-7.0 2026-2040).
-# Replace with the master-grid products when they arrive.
-historical_raster: drivers_historical_20092024.tif
-future_raster: drivers_NorESM2-MMssp370_20262040.tif   # uint32, values rounded: grid only
-future_table: data_cmip6_fwivars_NorESM2-MMssp370.csv  # full-precision values, keyed by ID
+# Historical data, 2010-2024: one row per 1.2 km cell, point-sampled at the
+# cell centres by the colleague, over the ABoVE domain, cells with forest
+# only (NOTES 2026-12-08, "Real data: first look")
+historical_table: model_ds_2010_2024.csv
 
-target: burned01
+# The grid the points sit on. Fixed here rather than worked out from each
+# file, so the historical file now and future files later give every cell
+# the same cell_id: row x n_columns + column + 1, counted row by row from the
+# top-left cell (terra's cell order). Points between cells or outside the
+# grid are refused on loading.
+grid:
+  crs: ESRI:102001                # Canada Albers Equal Area Conic, one of ABoVE's projections
+  cell_size_m: 1200               # an even multiple of the ABoVE cells (the colleague)
+  x_first_column: -3069707.8015   # x of the cell centres in the westernmost column
+  y_top_row: 4331912.7257         # y of the cell centres in the top row
+  n_rows: 2306
+  n_columns: 2281
 
-# PROVISIONAL hand-picked variables, only for building the code.
-# Selected by band name, so order here doesn't need to match the rasters.
+target: burned01                  # prop_burned > 0.5
+
+# Kept with every pixel, but not predictors
+carry_along:
+  - PointID        # the colleague's point number: links a pixel back to the source files
+  - NA_L3NAME      # Level III ecoregion (32 of them): region experiments, spatial folds
+  - prop_burned    # burned share of the cell: burned01's source, a possible target later
+
+# Predictors: all of them, as the team plans (125: the file's 124, with Aspect
+# as two). Selected by name, so the order here doesn't need to match the file.
+# Management variables (frac_Critical, frac_Full, frac_Modified) were dropped
+# by the colleague as poor predictors.
 variables:
-  # vegetation
-  - evergreen
+  # Fire weather (105): the seven parts of the Canadian Fire Weather Index
+  # System, each for the year, growing season, spring, autumn and summer,
+  # as mean, max and sum
+  # fwi: Fire Weather Index: overall fire intensity
+  - fwi_annual_mean
+  - fwi_annual_max
+  - fwi_annual_sum
+  - fwi_growing_mean
+  - fwi_growing_max
+  - fwi_growing_sum
+  - fwi_spring_mean
+  - fwi_spring_max
+  - fwi_spring_sum
+  - fwi_autumn_mean
+  - fwi_autumn_max
+  - fwi_autumn_sum
+  - fwi_summer_mean
+  - fwi_summer_max
+  - fwi_summer_sum
+  # ffmc: Fine Fuel Moisture Code: litter and fine fuels
+  - ffmc_annual_mean
+  - ffmc_annual_max
+  - ffmc_annual_sum
+  - ffmc_growing_mean
+  - ffmc_growing_max
+  - ffmc_growing_sum
+  - ffmc_spring_mean
+  - ffmc_spring_max
+  - ffmc_spring_sum
+  - ffmc_autumn_mean
+  - ffmc_autumn_max
+  - ffmc_autumn_sum
+  - ffmc_summer_mean
+  - ffmc_summer_max
+  - ffmc_summer_sum
+  # dmc: Duff Moisture Code: loosely packed organic layers
+  - dmc_annual_mean
+  - dmc_annual_max
+  - dmc_annual_sum
+  - dmc_growing_mean
+  - dmc_growing_max
+  - dmc_growing_sum
+  - dmc_spring_mean
+  - dmc_spring_max
+  - dmc_spring_sum
+  - dmc_autumn_mean
+  - dmc_autumn_max
+  - dmc_autumn_sum
+  - dmc_summer_mean
+  - dmc_summer_max
+  - dmc_summer_sum
+  # dc: Drought Code: deep, compact organic layers
+  - dc_annual_mean
+  - dc_annual_max
+  - dc_annual_sum
+  - dc_growing_mean
+  - dc_growing_max
+  - dc_growing_sum
+  - dc_spring_mean
+  - dc_spring_max
+  - dc_spring_sum
+  - dc_autumn_mean
+  - dc_autumn_max
+  - dc_autumn_sum
+  - dc_summer_mean
+  - dc_summer_max
+  - dc_summer_sum
+  # isi: Initial Spread Index: expected rate of spread
+  - isi_annual_mean
+  - isi_annual_max
+  - isi_annual_sum
+  - isi_growing_mean
+  - isi_growing_max
+  - isi_growing_sum
+  - isi_spring_mean
+  - isi_spring_max
+  - isi_spring_sum
+  - isi_autumn_mean
+  - isi_autumn_max
+  - isi_autumn_sum
+  - isi_summer_mean
+  - isi_summer_max
+  - isi_summer_sum
+  # bui: Buildup Index: fuel available to burn
+  - bui_annual_mean
+  - bui_annual_max
+  - bui_annual_sum
+  - bui_growing_mean
+  - bui_growing_max
+  - bui_growing_sum
+  - bui_spring_mean
+  - bui_spring_max
+  - bui_spring_sum
+  - bui_autumn_mean
+  - bui_autumn_max
+  - bui_autumn_sum
+  - bui_summer_mean
+  - bui_summer_max
+  - bui_summer_sum
+  # dsr: Daily Severity Rating: difficulty of control
+  - dsr_annual_mean
+  - dsr_annual_max
+  - dsr_annual_sum
+  - dsr_growing_mean
+  - dsr_growing_max
+  - dsr_growing_sum
+  - dsr_spring_mean
+  - dsr_spring_max
+  - dsr_spring_sum
+  - dsr_autumn_mean
+  - dsr_autumn_max
+  - dsr_autumn_sum
+  - dsr_summer_mean
+  - dsr_summer_max
+  - dsr_summer_sum
+  # Vegetation (percent of the cell; tcc = tree canopy cover)
   - decid
+  - evergreen
   - mixed
   - forest
   - wetland
   - unburnable
-  - tcc
-  # management / suppression
-  - frac_Critical
-  - frac_Full
-  - frac_Modified
-  # time since fire
+  - tcc_max
+  - tcc_mean
+  - tcc_min
+  - tcc_sd
+  # Time since fire: years since the last burn
+  - ysb_max
   - ysb_mean
   - ysb_min
-  - ysb_max
-  # terrain
-  - elevation_1km
-  - slope_1km
-  - TPI_1km
-  # aspect_1km is circular (degrees, 0 and 360 are both north), but min-max
-  # scaling treats it as a line: north lands at both 0 and 1. Before any
-  # real-data run, replace it with sin and cos (eastness, northness) or drop
-  # it (audit 2026-12-07; TODO, real data)
-  - aspect_1km
-  - flowacc_1km
-  - twi_1km
-  # fire weather
-  - fwi_summer_mean
-  - fwi_summer_max
-  - fwi_summer_sum
-  - fwi_annual_mean
-  - fwi_annual_max
-  - fwi_annual_sum
+  # Terrain. tpi = topographic position index (concave or convex);
+  # tci = topographic convergence index, from flow accumulation (like TWI)
+  - Elevation
+  # Aspect (degrees) is circular: 0 and 360 are both north, but min-max
+  # scaling would put them at opposite ends. So it is read from the file and
+  # replaced on loading by its sine and cosine (aspect_components in
+  # data/grid.py). terra codes flat cells as 90 (east): where Aspect is 90
+  # and Slope 0 (24,491 cells), both components are 0, no direction
+  - aspect_east     # sin(Aspect): 1 east, -1 west
+  - aspect_north    # cos(Aspect): 1 north, -1 south
+  - Slope
+  - tpi
+  # flowacc runs from 1 to 56 million: min-max scaling squashes almost every
+  # pixel near 0. A log (or not) is decided with the skewness check (TODO)
+  - flowacc
+  - tci
 
 # Splitting (data/splits.py). Shared by every experiment, so all of them
 # are tested on the same pixels and cross-validated on the same folds.
@@ -57,5 +195,5 @@ test_fraction: 0.1    # held-out test set, stratified; scored once at the very e
 n_folds: 5            # cross-validation folds: random and stratified for now
 random_seed: 1984
 
-# Spatial cross-validation (phase 2, part 2: data/blocks.py)
-block_size_km: 50     # placeholder; to be tuned
+# Spatial cross-validation (data/blocks.py)
+block_size_km: 50     # placeholder from the development data; to be tuned on the ABoVE domain

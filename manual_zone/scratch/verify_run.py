@@ -20,10 +20,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import rioxarray
 import yaml
 
+from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
 from edf_dnn.train.metrics import compute_metrics
-from edf_dnn.train.run import load_pixel_table
 
 run_dir = Path("runs/dev_quick")
 
@@ -34,7 +35,7 @@ saved_config = yaml.safe_load(open(run_dir / "config.yaml"))
 experiment, data = saved_config["experiment"], saved_config["data"]
 # True while the config files are unchanged since the run
 print(experiment == yaml.safe_load(open(f"configs/experiments/{experiment['name']}.yaml")))
-print(data == yaml.safe_load(open("configs/data.yaml")))
+print(data == yaml.safe_load(open("configs/data_dev.yaml")))   # a development-data run
 print((run_dir / "git_commit.txt").read_text())          # the commit, and whether files had changed
 
 # The files run.py wrote, read back in; the sections below check them against each other
@@ -81,7 +82,11 @@ for setting, one_setting in predictions.groupby("setting"):
 # ---------------------------------------------------------------------------
 # The labels travelled through tensors, shuffled batches and back; cell_id
 # travelled with them. If the two ever got separated, they would disagree here.
-historical_data = load_pixel_table(data)                  # the same function and settings the run used
+# The development data's pixel table, the way run.py built it for this run
+# (run.py now reads the real data's CSV instead, with read_pixel_table)
+stack = open_stack(f"{data['data_dir']}/{data['historical_raster']}", [target] + data["variables"])
+template = rioxarray.open_rasterio(f"{data['data_dir']}/{data['future_raster']}")
+historical_data = to_pixel_table(crop_to_grid(stack, template))   # the same settings the run used
 labelled = predictions.merge(historical_data[["cell_id", target]], on="cell_id", how="left")   # like dplyr::left_join()
 print(len(labelled) == len(predictions))                  # True: one match per pixel
 print((labelled["label"] == labelled[target]).all())      # True

@@ -1,9 +1,10 @@
-"""Tests for edf_dnn.data.grid, using tiny synthetic rasters (no real data needed).
+"""Tests for edf_dnn.data.grid, using tiny synthetic point tables and rasters (no real data needed).
 
 Run with:  pixi run test
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 import rasterio
 import rioxarray  # noqa: F401  (adds the .rio tools to xarray objects)
@@ -11,7 +12,14 @@ import xarray as xr
 from rasterio.transform import from_origin
 from sklearn.preprocessing import MinMaxScaler
 
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.batching import table_to_grid
+from edf_dnn.data.grid import (
+    aspect_components,
+    crop_to_grid,
+    open_stack,
+    read_pixel_table,
+    to_pixel_table,
+)
 
 NODATA = -9999.0
 
@@ -204,3 +212,143 @@ def test_pixel_table_drops_missing_and_keeps_cell_ids():
 
     # A pixel missing in any band is dropped; the others keep their cell_id
     assert list(table["cell_id"]) == [1, 3, 5, 6]
+
+
+# ---------------------------------------------------------------------------
+# read_pixel_table: the real data's format, points at the cell centres
+# ---------------------------------------------------------------------------
+# A 3 x 4 grid of 1.2 km cells, as data.yaml describes the real one
+GRID = {"crs": "ESRI:102001", "cell_size_m": 1200, "x_first_column": 600, "y_top_row": 3000,
+        "n_rows": 3, "n_columns": 4}
+
+
+def point_table(cells):
+    """Points at the centres of the given (row, column) cells of GRID, counted from 0, as the file has them.
+
+    elevation is 10 x the cell's cell_id (worked out by hand here), so a test
+    can see each row's values stayed with their cell. "unused" is a column
+    nobody asks for.
+    """
+    rows = np.array([row for row, _ in cells])
+    columns = np.array([column for _, column in cells])
+    return pd.DataFrame({
+        "PointID": np.arange(101, 101 + len(cells)),
+        "x": GRID["x_first_column"] + columns * GRID["cell_size_m"],
+        "y": GRID["y_top_row"] - rows * GRID["cell_size_m"],   # rows count downwards
+        "burned01": np.arange(len(cells)) % 2,
+        "elevation": (rows * GRID["n_columns"] + columns + 1) * 10.0,
+        "Aspect": 0,
+        "Slope": 5,
+        "unused": -1.0,
+    })
+
+
+def read_points(path, variables=("elevation",)):
+    return read_pixel_table(path, GRID, "burned01", list(variables), carry_along=["PointID"])
+
+
+def test_points_get_their_cell_id_from_xy(tmp_path):
+    # Four points, out of cell order in the file
+    point_table([(1, 2), (2, 3), (0, 0), (0, 3)]).to_csv(tmp_path / "points.csv", index=False)
+
+    table = read_points(tmp_path / "points.csv")
+
+    # cell_id = row x 4 columns + column + 1: 7, 12, 1 and 4, then sorted
+    assert table["cell_id"].tolist() == [1, 4, 7, 12]
+    assert table["PointID"].tolist() == [103, 104, 101, 102]
+    # Each row's values came along with it
+    assert (table["elevation"] == table["cell_id"] * 10).all()
+    # The listed columns only, in this order: "unused", Aspect and Slope are not read
+    assert list(table.columns) == ["cell_id", "x", "y", "PointID", "burned01", "elevation"]
+    assert table["elevation"].dtype == "float32"
+
+
+def test_cell_ids_put_pixels_where_table_to_grid_expects_them(tmp_path):
+    # The cell_id rule must be the one table_to_grid unflattens with, or the
+    # CNN's patches would be cut around the wrong cells
+    point_table([(1, 2), (2, 0)]).to_csv(tmp_path / "points.csv", index=False)
+    table = read_points(tmp_path / "points.csv")
+    scaler = MinMaxScaler().fit(table[["elevation"]])
+
+    grid = table_to_grid(table, ["elevation"], scaler, (GRID["n_rows"], GRID["n_columns"]))
+
+    # The valid channel is 1 at row 1, column 2 and at row 2, column 0 only
+    assert grid[-1].nonzero().tolist() == [[1, 2], [2, 0]]
+
+
+def test_points_between_cell_centres_are_refused(tmp_path):
+    points = point_table([(0, 0), (1, 1)])
+    points.loc[1, "x"] += 100   # 100 m east of its cell centre: another grid
+    points.to_csv(tmp_path / "points.csv", index=False)
+
+    with pytest.raises(ValueError, match="cell centre"):
+        read_points(tmp_path / "points.csv")
+
+
+# One row above or below the 3 x 4 grid, one column left or right of it.
+# Column 4 matters most: unchecked, it would land on the next row's column 0
+@pytest.mark.parametrize("outside_cell", [(-1, 0), (3, 0), (0, -1), (0, 4)])
+def test_points_outside_the_grid_are_refused(tmp_path, outside_cell):
+    point_table([(0, 0), outside_cell]).to_csv(tmp_path / "points.csv", index=False)
+
+    with pytest.raises(ValueError, match="outside the grid"):
+        read_points(tmp_path / "points.csv")
+
+
+def test_two_points_on_one_cell_are_refused(tmp_path):
+    point_table([(0, 0), (1, 1), (1, 1)]).to_csv(tmp_path / "points.csv", index=False)
+
+    with pytest.raises(ValueError, match="more than one point"):
+        read_points(tmp_path / "points.csv")
+
+
+def test_missing_columns_are_named(tmp_path):
+    point_table([(0, 0)]).to_csv(tmp_path / "points.csv", index=False)
+
+    with pytest.raises(ValueError, match="slope_1km"):
+        read_points(tmp_path / "points.csv", variables=["elevation", "slope_1km"])
+
+
+def test_missing_values_are_refused(tmp_path):
+    points = point_table([(0, 0), (1, 1)])
+    points.loc[1, "elevation"] = np.nan
+    points.to_csv(tmp_path / "points.csv", index=False)
+
+    with pytest.raises(ValueError, match="Missing values"):
+        read_points(tmp_path / "points.csv")
+
+
+def test_the_target_as_a_predictor_is_refused(tmp_path):
+    # A name listed twice; this one would hand the network the answer
+    point_table([(0, 0)]).to_csv(tmp_path / "points.csv", index=False)
+
+    with pytest.raises(ValueError, match="burned01"):
+        read_points(tmp_path / "points.csv", variables=["elevation", "burned01"])
+
+
+def test_aspect_becomes_east_and_north_components():
+    # North, east, south, west, north again (360), then two cells with slope 0:
+    # aspect 90 (terra's flat) -> no direction; aspect 180 -> keeps south
+    aspect = [0, 90, 180, 270, 360, 90, 180]
+    slope = [5, 5, 5, 5, 5, 0, 0]
+
+    east, north = aspect_components(aspect, slope)
+
+    # approx: sin(180 degrees) is 1e-16 in floating point, not exactly 0
+    assert east == pytest.approx([0, 1, 0, -1, 0, 0, 0], abs=1e-12)
+    assert north == pytest.approx([1, 0, -1, 0, 1, 0, -1], abs=1e-12)
+
+
+def test_aspect_is_replaced_by_its_components_on_reading(tmp_path):
+    points = point_table([(0, 0), (0, 1)])
+    points["Aspect"] = [270, 90]
+    points["Slope"] = [3, 0]   # the second: flat
+    points.to_csv(tmp_path / "points.csv", index=False)
+
+    table = read_points(tmp_path / "points.csv", variables=["elevation", "aspect_east", "aspect_north"])
+
+    # Aspect and Slope were read to make the components, but only what was asked for is kept
+    assert list(table.columns)[-3:] == ["elevation", "aspect_east", "aspect_north"]
+    assert "Aspect" not in table.columns and "Slope" not in table.columns
+    assert table["aspect_east"].tolist() == pytest.approx([-1, 0], abs=1e-6)
+    assert table["aspect_north"].tolist() == pytest.approx([0, 0], abs=1e-6)

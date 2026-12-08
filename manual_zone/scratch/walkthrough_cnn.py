@@ -32,8 +32,9 @@ from edf_dnn.train.metrics import compute_metrics
 
 # ---------------------------------------------------------------------------
 # 0. Settings: in run.py these will come from configs/data.yaml and cnn_patch.yaml
+#    (here the development data's copy, configs/data_dev.yaml)
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data.yaml"))
+config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 patch_size = 15                                        # 15 x 15 km window around each pixel
 hidden_size, dropout, learning_rate = 128, 0.1, 1e-3   # the dense head of NOTES 2026-12-03

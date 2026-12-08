@@ -8,10 +8,8 @@ Run with:  pixi run test
 import numpy as np
 import pandas as pd
 import pytest
-import rasterio
 import torch
 import yaml
-from rasterio.transform import from_origin
 from sklearn.preprocessing import MinMaxScaler
 
 import edf_dnn.train.run as run
@@ -83,32 +81,22 @@ def test_experiment_configs_are_consistent():
         assert grid_settings(experiment), path.name
 
 
-def write_raster(path, band_values, band_names, left, top):
-    """A small float32 GeoTIFF with named bands, 1 km cells, top-left corner at (left, top)."""
-    band_count, height, width = band_values.shape
-    with rasterio.open(path, "w", driver="GTiff", height=height, width=width,
-                       count=band_count, dtype="float32", crs="EPSG:3857",
-                       transform=from_origin(left, top, 1000, 1000), nodata=-9999.0) as raster:
-        for band_number, name in enumerate(band_names, start=1):
-            raster.write(band_values[band_number - 1].astype("float32"), band_number)
-            raster.set_band_description(band_number, name)
-
-
-def test_pixel_table_is_cropped_to_the_future_grid(tmp_path):
-    # Historical: 3 x 4 cells; future grid: the 2 x 2 block one row down and
-    # one column in. Elevation = the historical cell number, to see which cells came
-    elevation = np.arange(12, dtype="float32").reshape(3, 4)
-    write_raster(tmp_path / "historical.tif", np.stack([np.ones((3, 4)), elevation]),
-                 ["burned01", "elevation"], left=0, top=3000)
-    write_raster(tmp_path / "future.tif", np.zeros((1, 2, 2)), ["anything"], left=1000, top=2000)
+def test_pixel_table_is_read_with_the_data_settings(tmp_path):
+    # Two points in the real data's format on a 2 x 3 grid of 1.2 km cells:
+    # the bottom-right cell (row 1, column 2), then the top-left one.
+    # read_pixel_table's own tests (test_grid.py) check the rest
+    pd.DataFrame({"PointID": [7, 8], "x": [3000.0, 600.0], "y": [600.0, 1800.0],
+                  "burned01": [1, 0], "elevation": [5.0, 1.0]}).to_csv(tmp_path / "points.csv", index=False)
+    grid = {"crs": "ESRI:102001", "cell_size_m": 1200, "x_first_column": 600, "y_top_row": 1800,
+            "n_rows": 2, "n_columns": 3}
     data = {**DATA, "data_dir": str(tmp_path),   # an absolute path is used as it is
-            "historical_raster": "historical.tif", "future_raster": "future.tif"}
+            "historical_table": "points.csv", "grid": grid, "carry_along": ["PointID"]}
 
     historical_data = load_pixel_table(data)
 
-    assert list(historical_data.columns) == ["cell_id", "x", "y", "burned01", "elevation"]
-    assert historical_data["cell_id"].tolist() == [1, 2, 3, 4]              # cell numbers on the future grid
-    assert historical_data["elevation"].tolist() == [5.0, 6.0, 9.0, 10.0]  # historical cells 5, 6, 9, 10
+    assert list(historical_data.columns) == ["cell_id", "x", "y", "PointID", "burned01", "elevation"]
+    assert historical_data["cell_id"].tolist() == [1, 6]    # row x 3 + column + 1, in cell order
+    assert historical_data["PointID"].tolist() == [8, 7]
 
 
 def test_splits_file_lists_every_pixel_once(tmp_path):

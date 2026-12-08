@@ -11,11 +11,12 @@ EDF-DNN/
 ├── pixi.toml, pixi.lock    the environment: packages asked for / exact versions installed
 ├── pyproject.toml          makes src/edf_dnn importable as `edf_dnn`; pytest settings
 ├── configs/                settings, not code
-│   ├── data.yaml           file names, the variables, fold settings (shared by all runs)
+│   ├── data.yaml           the data: file, grid, variables, fold settings (shared by all runs)
+│   ├── data_dev.yaml       the old development data, for the scratch scripts that used it (to be retired)
 │   └── experiments/        one YAML per experiment: model and hyperparameters
 │                           (mlp_single, mlp_two_layer, mlp_tapered; dev_quick for building code only)
 ├── src/edf_dnn/            all the real code
-│   ├── data/               rasters -> pixels or patches -> tensors
+│   ├── data/               point table -> pixels or patches -> tensors
 │   ├── models/             network architectures
 │   ├── train/              training loop, validation, metrics, run.py
 │   └── predict.py          trained model -> future burn-probability GeoTIFF
@@ -24,7 +25,7 @@ EDF-DNN/
 │                              scratch_* folders from scratch scripts
 ├── cluster_jobs/           job scripts for the NCAR cluster
 ├── reports/                Quarto .qmd reports
-├── data/        (gitignored)  input rasters and CSVs
+├── data/        (gitignored)  input data: the historical table (CSV); old development files
 ├── docs/                   notes, TODO, plan, runbook, this file, glossary
 └── manual_zone/            my area
     ├── reference/          old geocomp-2025 code, read-only, deleted once ported
@@ -38,7 +39,7 @@ says what will go there.
 
 | Folder or file | What it does |
 |---|---|
-| `data/grid.py` | Opens the rasters, selects bands by name, crops historical to the future grid, gives every pixel a `cell_id` and x/y |
+| `data/grid.py` | Reads the point table (`read_pixel_table`): only the configured columns, `cell_id` from x/y on the grid fixed in `data.yaml`, aspect as east and north components; refuses points that don't fit the grid and missing values. Development data only, until retired: opens rasters, selects bands by name, crops to the future grid (`open_stack`, `crop_to_grid`, `to_pixel_table`) |
 | `data/splits.py` | Which pixels are used for what: held-out test set, cross-validation folds (random, stratified), downsampling |
 | `data/blocks.py` | Spatial blocks: test blocks, block folds and distance to training (not yet used by `run.py`) |
 | `data/normalise.py` | Save and load the `MinMaxScaler` fitted on training pixels (`scaler.pkl` in each run) |
@@ -64,7 +65,8 @@ allowed to see.
   metrics, the trained weights and the scaler, so every result records what
   produced it; its log (`runs/<name>.log`) sits beside it, since a rerun
   replaces the folder. Scratch scripts that save results use `runs/scratch_*/`
-  (e.g. `scratch_blocked_cv/`, from `compare_models_blocked_cv.py`).
+  (e.g. `scratch_blocked_cv/`, from `compare_models_blocked_cv.py`;
+  `scratch_read_pixel_table/`, from `verify_read_pixel_table.py`).
 - **`cluster_jobs/`**: PBS scripts, the small shell files submitted to the
   queue on NCAR Casper or Derecho (`qsub job.pbs`). Each one says, for
   example, "give me a GPU for 2 hours and run `run.py` with this config".
@@ -82,7 +84,7 @@ allowed to see.
 configs/experiments/x.yaml
         │
         ▼
-train/run.py ── data/grid.py ─────── rasters in data/
+train/run.py ── data/grid.py ─────── the historical table in data/
         │       data/splits.py       test set, folds, downsampling
         │       data/normalise.py    scaling from training pixels only
         │       data/batching.py     pixels or patches as tensors, in mini-batches
