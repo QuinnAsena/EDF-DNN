@@ -1344,7 +1344,8 @@ Albers Equal Area, as the ABoVE products (the user).
 mostly in steps of 1, with gaps where points were removed. It doesn't
 fit any rows x columns layout of this grid. So the `cell_id` the CNN needs
 comes from x/y: row = (y_max - y) / 1200, column = (x - x_min) / 1200,
-cell_id = row x 2,281 + column + 1, with PointID kept beside it.
+cell_id = row x 2,281 + column + 1, with PointID kept beside it. (Why
+PointID can't stand in for cell_id: "Real data: integration" below.)
 
 **Labels.** `burned01` = `prop_burned` > 0.5, strictly (the 86 cells at
 exactly 0.5 are 0). Burned share 13.6% (232,778 pixels); `prop_burned` is
@@ -1406,8 +1407,25 @@ and 2,306 rows x 2,281 columns. Then `cell_id` = row x 2,281 + column + 1,
 where column = (x - x_first_column) / 1,200 and row = (y_top_row - y) /
 1,200, counted row by row from the top left like terra. A future file on
 the same grid gets the same cell_ids, which `predict.py` and the CNN's
-grid rely on. PointID (a running count) rides along to link back to the
-colleague's files.
+grid rely on. PointID rides along to link back to the colleague's files.
+
+**Why cell_id, not PointID (the user's question).** The CNN needs each
+pixel's address, not just a name: `table_to_grid` puts a pixel at position
+cell_id - 1 of the flattened grid, so the cell to the east is always
+cell_id + 1 and the one below always cell_id + 2,281. PointID is numbered
+row by row too (the file is in cell order, and the east neighbour is always
+PointID + 1), but over an irregular set of cells: along every row it rises
+with the column, and it skips 740 stretches of 1 to 314 cells, most likely
+the cells outside the domain's outline. Non-forest cells inside it are
+numbered, then dropped with their rows. Rows hold different numbers of
+numbered cells, so the step to the cell below takes 1,181 different values
+(commonly 1,188 to 1,191, but also 1,478 and others): from PointID alone
+there is no telling which pixel lies above or below. So PointID is a
+pixel's name, cell_id its address (and our own outputs' join key). The
+first PointID in the file is 65,998; the points before it are probably
+domain cells north of our top row, none of them forest. In R this is the
+step `terra::rast(df, type = "xyz")` does: x/y make the raster, an ID column
+doesn't.
 
 **`read_pixel_table` (data/grid.py) refuses rather than repairs.** Points
 off a cell centre, outside the grid, or two on one cell; missing values;
@@ -1459,3 +1477,82 @@ predictions, and the CNN sees their straight edges as no-data borders,
 like a lake shore. If the colleague regenerates the file, the pixels under
 any finished real-data run change: the audit item on `--final-only`'s
 "data changed" check now matters.
+
+## Real data: review follow-ups (2026-12-09)
+
+**Everything from now on runs on the real data** (the user): rungs 2 and 3
+included. No new work on the development data; safest to have no reference
+to it. A square cut out of the real grid serves for quick tests if needed.
+
+**A fourth straight-edged gap** (spotted by the user on `valid_cells.png`):
+a notch in the domain's north-east edge, rows ~650-800, columns ~1400-1500.
+Two straight edges meet at a right angle, with the tilted rectangles' tilt,
+where the rest of that edge is ragged. It is open to the outside of the
+domain, so the hole count in `check_data_holes.py` (enclosed patches only)
+missed it. Most likely the same cause as the other three: a missing scene,
+here at the domain's edge. Another question for the colleague.
+
+**The colleague's scripts** (read-only, on Z: in
+`EDF-boreal-burn-risk-map\Code`) answer most of the data questions:
+
+- **`prop_burned`** (`Calculate burned area.R`): fire perimeters of
+  2010-2024 (Canada's NFDB, Alaska's ALFD) rasterised on a 30 m grid as a
+  count of fires; every 30 m cell with one or more fires counts as burned;
+  `prop_burned` is the burned share of the 1,600 30 m cells in each 1.2 km
+  cell. So it's the area burned at least once: a cell 20% burned in 2012
+  and a different 20% in 2020 gets 0.4; the same 20% burned twice, 0.2.
+  `burned01` = `prop_burned` > 0.5 is ours to keep or change (TODO).
+- **ysb** (`Process standage.R`): 2010 minus the year of the last fire
+  before 2010, on the same 30 m grid, 100 where no fire is on record (a
+  code, not a cap: real values stop at 70). `ysb_min`/`ysb_max`/`ysb_mean`
+  are the min, max and mean over the 30 m cells of each 1.2 km cell, so
+  `ysb_mean` averages the 100s in. Counted before the label window: no
+  leak. The data agree: burned pixels are no more recently burned than
+  unburned (`ysb_min` <= 14 in 7.7% against 12.0%).
+- **But the record differs across the border.** Alaska's ALFD goes back to
+  1940 (ysb up to 70); for Canada the script reads only the NFDB 1972-2020
+  file, so its record starts in 1972 (ysb up to 38). Values 39-70: 36,349
+  Alaskan pixels, and 688 in Canada, all within 0.76 degrees of 141 W
+  (Alaskan perimeters crossing the border). So ysb = 100 means "no fire
+  since 1940" in Alaska but "since 1972" in Canada, and a high ysb tells the
+  network "Alaska". The NFDB's update log (beside the files on Z:) lists
+  older Canadian polygons, Yukon from 1946, NWT 1965, BC 1917, AB 1931, SK
+  1945, but only the 1972-2020 and 2021-2024 files are there; even with the
+  older ones, the record would start in a different year in each province.
+  The colleague's answer: known, and the team chose to accept the
+  different record lengths and the uncertainty. We work with it as it is
+  (the user doesn't like it; capping at 38 stays an option).
+- Fires in both databases (near the border) don't count twice: ysb takes
+  the minimum over both, so the most recent fire; `prop_burned` takes the
+  larger of the two fire counts and then only asks "burned or not" per
+  30 m cell.
+- For later: after min-max scaling, 100 sits 30 years past the oldest real
+  value. A network can learn the jump; the alternative is a capped ysb
+  plus a "burned on record" indicator.
+
+**The master grid** (`EDF-boreal-burn-risk-map\GIS`, beside `Datasets`):
+- `master_raster_grid.tif`: 1,200 m, ESRI:102001, 2,499 rows x 2,523
+  columns, value 1 on 2,855,038 cells (the ABoVE core region). Its cells line
+  up exactly with ours: our grid (the forest points' extent) is a window of
+  it, 192 rows down and 112 columns in. So our `cell_id` is not terra's
+  cell number on the master grid; switching `data.yaml` to the master grid
+  would make it so, at 20% more empty cells (a decision, TODO).
+- The colleague built it from the ABoVE domain shapefile's core region at
+  30 m, aggregated by 40. `ABoVE_Study_Domain.tif` (the ABoVE reference grid
+  download) is a different grid: 1,000 m, cell edges not aligned with ours.
+- `master_raster_pointID.tif`: the same grid, holding a running count 1, 2,
+  3 ... over its cells with a value, row by row. The CSV's PointID is that
+  value minus 1 at every one of our 1,713,120 points (the CSV counts from
+  0). This is why PointID can't be a cell number: cells outside the domain
+  get no number.
+
+**Three kinds of cell on our grid** (5,259,986 cells; from the CSV and
+`master_raster_pointID.tif`):
+- 1,713,120 with a row in the CSV: black on `valid_cells.png`;
+- 995,593 inside the domain (they have a PointID) whose rows were dropped:
+  not forest, and the four straight-edged gaps;
+- 2,551,273 outside the domain, never numbered.
+`valid_cells.png` shows the last two alike, in white. Told apart, all four
+gaps turn out to be inside the domain, the notch included: data gaps, not
+the domain's outline. The notch is a gap running on into the non-forest
+beyond the tree line, so only its forested part shows as a notch.

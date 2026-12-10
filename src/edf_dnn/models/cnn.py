@@ -11,12 +11,13 @@ Contents
 - convolution_blocks: the two blocks both use, built in one place so the two
                       models differ only in their heads.
 
-Shapes for a 15 x 15 patch with our 26 channels (25 variables + valid):
+Shapes for a 15 x 15 patch with the real data's 126 channels (data.yaml's
+125 variables + valid):
 
-    (batch, 26, 15, 15)    patch, from PatchDataset
-    (batch, 32, 15, 15)    block 1: convolution 3 x 3, batch norm, ReLU
-    (batch, 64, 15, 15)    block 2: the same, on block 1's feature maps,
-    (batch, 64,  5,  5)             then max pooling 3 x 3, stride 3
+    (batch, 126, 15, 15)   patch, from PatchDataset
+    (batch,  32, 15, 15)   block 1: convolution 3 x 3, batch norm, ReLU
+    (batch,  64, 15, 15)   block 2: the same, on block 1's feature maps,
+    (batch,  64,  5,  5)            then max pooling 3 x 3, stride 3
 
   PatchCNN:
     (batch, 1600)          flatten: 64 maps x 5 x 5 cells, one long vector
@@ -25,7 +26,7 @@ Shapes for a 15 x 15 patch with our 26 channels (25 variables + valid):
 
   CentreContextCNN:
     (batch, 64)            global average pooling: each map -> its mean
-    (batch, 90)            side by side with the centre pixel's 26 values
+    (batch, 190)           side by side with the centre pixel's 126 values
     (batch, hidden_size)   dense layer, ReLU, dropout
     (batch, 1)             one logit
 
@@ -144,7 +145,7 @@ class CentreContextCNN(nn.Module):
     Parameters
     ----------
     As PatchCNN, so run.py builds either the same way. The weights don't
-    depend on patch_size (37,985 at hidden 128 and 26 channels, at any
+    depend on patch_size (79,585 at hidden 128 and 126 channels, at any
     size); it is only checked, odd and a multiple of 3, because block 2's
     max pooling would otherwise leave out the last rows and columns.
     """
@@ -160,7 +161,8 @@ class CentreContextCNN(nn.Module):
         self.global_average = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten())
 
         # The dense head as in PatchCNN, with 64 summaries + the centre's own
-        # values as inputs (90 for our 26 channels), whatever the patch size
+        # values as inputs (190 for the real data's 126 channels), whatever
+        # the patch size
         self.head = nn.Sequential(
             nn.Linear(SECOND_CHANNELS + input_channels, hidden_size),
             nn.ReLU(),

@@ -7,8 +7,8 @@
 # root; an absolute path (a mounted network drive, a cluster's /glade/...)
 # works as it is. For now a local copy in data/; the source is on the
 # network drive: Z:\personal_storage\lora_storage\EDF burn risk\
-# EDF-boreal-burn-risk-map\Datasets (the colleague's raster and point
-# shapefile of the grid: ...\GIS)
+# EDF-boreal-burn-risk-map\Datasets (the colleague's master grid rasters
+# and point shapefile: EDF-boreal-burn-risk-map\GIS, beside Datasets)
 data_dir: data
 
 # Historical data, 2010-2024: one row per 1.2 km cell, point-sampled at the

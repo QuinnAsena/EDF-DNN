@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CNN reference sheet</title>
+<meta name="claude:search" content="A reference sheet for a plain 2D convolutional neural network that turns a 32 by 32 patch of 25 climate variables into a burn probability for the centre pixel. An interactive viewer steps through each layer and highlights the kernel window on the previous map and the receptive field on the input patch. Below sit the full layer-by-layer pipeline with shapes and parameter counts, a U-Net encoder-decoder diagram with a worked upsampling step and parameter table, the formulas, worked examples, a shape key, notation and common mix-ups.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* VOICE work: a technical reference to keep open beside the lessons
+   IDEA an engineering data sheet: one live diagram up top, the exact spec below
+   PICTURE layer viewer: previous map with the kernel window, input patch with the receptive field
+   COLOUR white or near-black ground, steel panels; the agreed key: purple channels, teal neurons, amber RF, coral focal value
+   TYPE Inter Tight 700 + Inter
+   LAYOUT laptop: viewer grid beside readout; phone: title, two grids side by side, readout, then the sheet */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121416);--ink:light-dark(#111418,#e9ecef);--mute:light-dark(#545c64,#a0a9b1);--panel:light-dark(#eef1f3,#1b1f23);--line:light-dark(#cfd5da,#343a40);--chan:light-dark(#7F77DD,#AFA9EC);--neur:light-dark(#1D9E75,#5DCAA5);--op:light-dark(#888780,#B4B2A9);--rf:#EF9F27;--rfs:#BA7517;--focal:#D85A30}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;font-weight:700;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,5vw,48px);text-wrap:balance}
+h2{font-size:24px;margin-bottom:14px}
+.band{padding:clamp(24px,4vw,48px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.mute{color:var(--mute)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anywhere}
+.nw{white-space:nowrap}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{border-bottom:1px solid var(--line)}
+.top p{max-width:68ch;margin:12px 0 0}
+</style>
+<header class="band top"><div class="wrap">
+<h1>CNN reference sheet: one climate patch to P(burn)</h1>
+<p class="mute">A 32×32 patch with 25 climate variables, traced through a plain 2D CNN (two conv blocks, then a head) to one burn probability at the centre pixel. Pick a layer to see the window one value reads and its receptive field on the input.</p>
+<p class="mute" style="font-size:14px">Two notes for your code: your patches are odd-sized (e.g. 15×15) so a true centre pixel exists, and they carry 26 channels (25 variables + the valid mask), which makes conv 1 3·3·26·32 + 32 = 7,520 params. The 32×32×25 example keeps the pooling sums tidy.</p>
+</div></header>
+
+<style>
+.viewer{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;align-items:start}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:14px}
+.chip{flex:none;font:500 14px Inter,sans-serif;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip:focus-visible{outline:3px solid var(--rf);outline-offset:2px}
+.figs{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.fig{position:relative;aspect-ratio:1/1;background:var(--panel);border-radius:8px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.cap{font-size:14px;margin-top:6px}
+.hw{fill:var(--neur);fill-opacity:.35;stroke:var(--neur);stroke-width:2}
+.hr{fill:var(--rf);fill-opacity:.32;stroke:var(--rfs);stroke-width:2}
+.hf{fill:var(--focal)}
+.read{background:var(--panel);border-radius:8px;padding:18px 20px}
+.read h3{font-size:22px}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(7em,1fr));gap:10px;margin:14px 0}
+.kv div{background:var(--bg);border-radius:6px;padding:8px 10px}
+.kv b{display:block;font:700 22px "Inter Tight",sans-serif}
+.kv span{font-size:13px;color:var(--mute)}
+.read p{margin:8px 0 0;font-size:15px}
+@media(max-width:760px){.viewer{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band" aria-label="Layer viewer"><div class="wrap">
+<div class="chips" id="chips" role="group" aria-label="Choose a layer"></div>
+<div class="viewer">
+<div>
+<div class="figs">
+<div><div class="fig"><svg id="figA" role="img" aria-label="Map the focal value reads from"></svg></div><div class="cap" id="capA"></div></div>
+<div><div class="fig"><svg id="figB" role="img" aria-label="Receptive field on the input patch"></svg></div><div class="cap" id="capB"></div></div>
+</div>
+<p class="cap mute">Teal: the window this value reads. Amber: its receptive field on the input. Coral: the focal pixel. Purple sheets behind a grid: its channels.</p>
+</div>
+<div class="read" aria-live="polite">
+<h3 id="rName"></h3>
+<div class="kv">
+<div><b id="rShape"></b><span>output H×W×C</span></div>
+<div><b id="rRF"></b><span>receptive field</span></div>
+<div><b id="rJ"></b><span>jump J</span></div>
+</div>
+<p id="rCalc"></p>
+<p id="rIn"></p>
+<p id="rPar" class="mute"></p>
+</div>
+</div>
+</div></section>
+
+<style>
+.pipe{display:grid;gap:0;max-width:760px}
+.row{display:grid;grid-template-columns:120px minmax(0,1fr);gap:16px;align-items:center;padding:6px 0}
+.row .g{display:flex;justify-content:center}
+.t{cursor:pointer;border-radius:8px}
+.t:hover{background:var(--panel)}
+.t:focus-visible{outline:3px solid var(--rf)}
+.t h3{font-size:18px}
+.badge{display:inline-block;font-size:13px;font-weight:600;padding:2px 8px;border-radius:10px;margin:4px 6px 0 0;background:color-mix(in srgb,var(--rf) 25%,transparent);color:light-dark(#633806,#FAC775)}
+.op .g{height:44px;position:relative}
+.op .g::before{content:"";position:absolute;left:59px;top:0;bottom:0;border-left:1.5px solid var(--line)}
+.dia{width:20px;height:20px;transform:rotate(45deg);border:1.5px solid var(--op);background:var(--bg);position:relative}
+.op p{margin:0;font-size:15px}
+.blk{border:1.5px dashed var(--line);border-radius:12px;padding:4px 12px 8px;margin:6px 0}
+.blk>h3{font-size:15px;color:var(--mute);margin:6px 0 2px}
+.total{margin-top:14px;font-size:15px}
+@media(max-width:600px){.row{grid-template-columns:84px minmax(0,1fr);gap:10px}.op .g::before{left:41px}.blk{padding:4px 6px 8px}}
+</style>
+<section class="band" style="background:var(--panel)"><div class="wrap">
+<h2>The full network, layer by layer</h2>
+<p class="mute" style="margin-top:0">Stacks are tensors (sheets = channels, drawn to relative H×W). Diamonds are operations. Tap a stack to show it in the viewer.</p>
+<div class="pipe" id="pipe">
+<div class="row t" data-i="0" tabindex="0"><div class="g"><svg class="stk" data-h="32" data-c="25" width="110" height="96"></svg></div><div><h3>Input patch <span class="nw">32×32×25</span></h3><div class="mute">25 climate variables at each of 1,024 pixels</div><span class="badge">RF 1</span><span class="badge">J 1</span></div></div>
+<div class="blk"><h3>Block 1</h3>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Conv</b> k=3, s=1, p=1 · 32 kernels of 3×3×25 · <span class="nw">7,232 params</span><br><b>ReLU</b> · 0 params</p></div>
+<div class="row t" data-i="1" tabindex="0"><div class="g"><svg class="stk" data-h="32" data-c="32" width="110" height="96"></svg></div><div><h3>Feature maps <span class="nw">32×32×32</span></h3><div class="mute">one channel per kernel; p=1 keeps H×W</div><span class="badge">RF 3</span><span class="badge">J 1</span></div></div>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Conv</b> k=3, s=1, p=1 · 32 kernels of 3×3×32 · <span class="nw">9,248 params</span><br><b>ReLU</b> · 0 params</p></div>
+<div class="row t" data-i="2" tabindex="0"><div class="g"><svg class="stk" data-h="32" data-c="32" width="110" height="96"></svg></div><div><h3>Feature maps <span class="nw">32×32×32</span></h3><div class="mute">richer features, same resolution</div><span class="badge">RF 5</span><span class="badge">J 1</span></div></div>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Max pool</b> k=2, s=2 · each channel separately · 0 params</p></div>
+</div>
+<div class="row t" data-i="3" tabindex="0"><div class="g"><svg class="stk" data-h="16" data-c="32" width="110" height="96"></svg></div><div><h3>Pooled maps <span class="nw">16×16×32</span></h3><div class="mute">H×W halved, channels unchanged</div><span class="badge">RF 6</span><span class="badge">J 2</span></div></div>
+<div class="blk"><h3>Block 2</h3>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Conv</b> k=3, s=1, p=1 · 64 kernels of 3×3×32 · <span class="nw">18,496 params</span><br><b>ReLU</b> · 0 params</p></div>
+<div class="row t" data-i="4" tabindex="0"><div class="g"><svg class="stk" data-h="16" data-c="64" width="110" height="96"></svg></div><div><h3>Feature maps <span class="nw">16×16×64</span></h3><div class="mute">each step now spans 2 input pixels</div><span class="badge">RF 10</span><span class="badge">J 2</span></div></div>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Conv</b> k=3, s=1, p=1 · 64 kernels of 3×3×64 · <span class="nw">36,928 params</span><br><b>ReLU</b> · 0 params</p></div>
+<div class="row t" data-i="5" tabindex="0"><div class="g"><svg class="stk" data-h="16" data-c="64" width="110" height="96"></svg></div><div><h3>Feature maps <span class="nw">16×16×64</span></h3><div class="mute">end of block 2</div><span class="badge">RF 14</span><span class="badge">J 2</span></div></div>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Max pool</b> k=2, s=2 · each channel separately · 0 params</p></div>
+</div>
+<div class="row t" data-i="6" tabindex="0"><div class="g"><svg class="stk" data-h="8" data-c="64" width="110" height="96"></svg></div><div><h3>Pooled maps <span class="nw">8×8×64</span></h3><div class="mute">coarse, context-rich summary</div><span class="badge">RF 16</span><span class="badge">J 4</span></div></div>
+<div class="blk"><h3>Head</h3>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Global average pool</b> · mean of each channel's 8×8 map · 0 params<br><span class="mute">Averages away position: a corner counts as much as the centre. Flatten keeps position (8·8·64 = 4,096 inputs to the dense layer).</span></p></div>
+<div class="row t" data-i="7" tabindex="0"><div class="g"><svg class="stk" data-h="1" data-c="64" width="110" height="96"></svg></div><div><h3>Patch summary <span class="nw">1×1×64</span></h3><div class="mute">one number per channel</div><span class="badge">RF whole patch (32)</span></div></div>
+<div class="row op"><div class="g"><div class="dia"></div></div><p><b>Dense</b> 64 → 1 · <span class="nw">65 params</span> · no ReLU on the output</p></div>
+</div>
+<div class="row t" data-i="8" tabindex="0"><div class="g"><svg width="110" height="60" aria-hidden="true"><circle cx="55" cy="30" r="18" fill="var(--focal)"/></svg></div><div><h3>Logit z → σ(z) = P(burn)</h3><div class="mute">for the centre pixel; train with BCEWithLogitsLoss(z, y)</div></div></div>
+</div>
+<p class="total"><b>Total: 71,969 learnable parameters.</b> <span class="mute">Pools and ReLUs add none; the convs hold almost all of them.</span></p>
+</div></section>
+
+<style>
+.u{display:grid;grid-template-columns:minmax(0,1fr) 52px minmax(0,1fr);max-width:840px}
+.uc{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;gap:10px;align-items:center}
+.uc svg{flex:none}
+.uc h3{font-size:16px}
+.uc div div{font-size:13px;color:var(--mute)}
+.uc.hot{border:2px solid var(--focal)}
+.sk{position:relative}
+.sk::before{content:"";position:absolute;left:4px;right:12px;top:50%;border-top:2px dashed var(--mute)}
+.sk::after{content:"";position:absolute;right:2px;top:calc(50% - 6px);border:6px solid transparent;border-left:9px solid var(--mute);border-right:0}
+.uo{font-size:13px;color:var(--mute);padding:6px 0 6px 14px;display:flex;align-items:center;gap:8px}
+.uo .dia{width:12px;height:12px;flex:none}
+.bot{grid-column:1/-1;justify-self:center;width:min(100%,420px)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:18px;margin-top:22px}
+.step{background:var(--bg);border-radius:8px;padding:14px 16px;font-size:15px}
+.step h3{font-size:18px;margin-bottom:6px}
+.mini{display:inline-grid;grid-template-columns:repeat(var(--n),34px);gap:2px;vertical-align:middle}
+.mini span{height:34px;display:grid;place-items:center;font-size:13px;border:1px solid var(--line);background:var(--bg)}
+.q1{background:color-mix(in srgb,var(--neur) 40%,var(--bg))!important}.q2{background:color-mix(in srgb,var(--neur) 12%,var(--bg))!important}.q3{background:color-mix(in srgb,var(--chan) 30%,var(--bg))!important}.q4{background:color-mix(in srgb,var(--rf) 30%,var(--bg))!important}
+.grids{display:flex;flex-wrap:wrap;gap:14px 20px;align-items:center;margin:12px 0}
+.grids figure{margin:0}.grids figcaption{font-size:13px;color:var(--mute);margin-top:4px}
+@media(max-width:600px){.u{grid-template-columns:minmax(0,1fr) 30px minmax(0,1fr)}.uc{flex-direction:column;align-items:flex-start;padding:6px 8px}.uc h3{font-size:14px}.mini{grid-template-columns:repeat(var(--n),28px)}.mini span{height:28px;font-size:12px}}
+</style>
+<section class="band" id="unet"><div class="wrap">
+<h2>Chapter 2: the U-Net decoder</h2>
+<p style="max-width:70ch;margin-top:0">The plain CNN gives one label per patch. A U-Net takes a <b>tile</b> (every pixel labelled, sides divisible by 2 per pool) and returns a logit for <b>every</b> pixel in one pass. The encoder is the CNN you know, except it keeps the maps from just before each pool. The decoder climbs back up: <b>upsample, concatenate the kept map, convolve</b>, three times. Base 32 channels, 26 input channels.</p>
+<div class="u">
+<div class="uc"><svg class="stk" data-h="64" data-c="26" data-s="40" data-n="3" data-d="3" width="70" height="60"></svg><div><h3>Input tile <span class="nw">64×64×26</span></h3><div>25 variables + valid mask</div></div></div><div></div>
+<div class="uc hot"><svg width="70" height="60" aria-hidden="true"><rect x="15" y="10" width="40" height="40" fill="var(--focal)"/></svg><div><h3>Logits <span class="nw">64×64×1</span></h3><div>one z per pixel</div></div></div>
+<div class="uo"><span>↓</span></div><div></div><div class="uo"><span class="dia"></span>↑ 1×1 conv, 32 → 1</div>
+<div class="uc"><svg class="stk" data-h="64" data-c="32" data-s="40" data-n="3" data-d="3" width="70" height="60"></svg><div><h3>S1 <span class="nw">64×64×32</span></h3><div>2 conv → ReLU · RF 5</div></div></div>
+<div class="sk" aria-label="copy and concatenate"></div>
+<div class="uc"><svg class="stk" data-h="64" data-c="32" data-s="40" data-n="3" data-d="3" width="70" height="60"></svg><div><h3>D1 <span class="nw">64×64×32</span></h3><div>concat to 64 ch → 2 conv</div></div></div>
+<div class="uo"><span class="dia"></span>↓ max pool</div><div></div><div class="uo"><span class="dia"></span>↑ up ×2</div>
+<div class="uc"><svg class="stk" data-h="32" data-c="64" data-s="28" data-n="4" data-d="3" width="70" height="60"></svg><div><h3>S2 <span class="nw">32×32×64</span></h3><div>2 conv → ReLU · RF 14</div></div></div>
+<div class="sk" aria-label="copy and concatenate"></div>
+<div class="uc"><svg class="stk" data-h="32" data-c="64" data-s="28" data-n="4" data-d="3" width="70" height="60"></svg><div><h3>D2 <span class="nw">32×32×64</span></h3><div>concat to 128 ch → 2 conv</div></div></div>
+<div class="uo"><span class="dia"></span>↓ max pool</div><div></div><div class="uo"><span class="dia"></span>↑ up ×2</div>
+<div class="uc"><svg class="stk" data-h="16" data-c="128" data-s="18" data-n="5" data-d="3" width="70" height="60"></svg><div><h3>S3 <span class="nw">16×16×128</span></h3><div>2 conv → ReLU · RF 32</div></div></div>
+<div class="sk" aria-label="copy and concatenate"></div>
+<div class="uc"><svg class="stk" data-h="16" data-c="128" data-s="18" data-n="5" data-d="3" width="70" height="60"></svg><div><h3>D3 <span class="nw">16×16×128</span></h3><div>concat to 256 ch → 2 conv</div></div></div>
+<div class="uo"><span class="dia"></span>↓ max pool</div><div></div><div class="uo"><span class="dia"></span>↑ up ×2</div>
+<div class="uc bot"><svg class="stk" data-h="8" data-c="256" data-s="10" data-n="6" data-d="3" width="70" height="60"></svg><div><h3>Bottleneck <span class="nw">8×8×256</span></h3><div>2 conv → ReLU · RF 68 px, wider than the tile</div></div></div>
+</div>
+<p class="mute" style="font-size:14px">Left column flows down (encoder), right column flows up (decoder). Dashed arrows: the encoder map is copied across and stacked onto the upsampled map's channels.</p>
+
+<div class="steps">
+<div class="step"><h3>1 · Upsample ×2</h3>
+<p style="margin:0">8×8×256 → 16×16×128 with a transposed conv (k=2, s=2): each value stamps a learned 2×2 kernel, scaled by itself. One channel, worked:</p>
+<div class="grids">
+<figure><div class="mini" style="--n:2"><span class="q1">6</span><span class="q2">2</span><span class="q3">3</span><span class="q4">4</span></div><figcaption>input 2×2</figcaption></figure>
+<figure><div class="mini" style="--n:2"><span>1.0</span><span>0.5</span><span>0.5</span><span>0.2</span></div><figcaption>kernel K</figcaption></figure>
+<figure><div class="mini" style="--n:4"><span class="q1">6</span><span class="q1">3</span><span class="q2">2</span><span class="q2">1</span><span class="q1">3</span><span class="q1">1.2</span><span class="q2">1</span><span class="q2">0.4</span><span class="q3">3</span><span class="q3">1.5</span><span class="q4">4</span><span class="q4">2</span><span class="q3">1.5</span><span class="q3">0.6</span><span class="q4">2</span><span class="q4">0.8</span></div><figcaption>output 4×4 = value × K</figcaption></figure>
+</div>
+<p style="margin:0">With 256 input channels, each output value sums 256 such stamps, plus a bias: 2·2·256·128 + 128 = <span class="nw">131,200 params</span>. The no-weights alternative is nearest-neighbour upsampling (copy each value into its 2×2 block, like <code>terra::disagg</code>), usually followed by a conv. Either way, the map gets bigger but <b>stays blocky</b>: where inside each block the feature was is gone.</p></div>
+<div class="step"><h3>2 · Concatenate the skip</h3>
+<p style="margin:0">Stack the upsampled 16×16×128 with S3 (16×16×128, kept from the encoder before its pool) along channels: <b>16×16×256</b>, 0 params. Channels 1–128 carry context from below (RF 68+ px, blocky). Channels 129–256 carry sharp detail (RF 32 px, exact positions). Same H×W, so each pixel's stack holds both.</p></div>
+<div class="step"><h3>3 · Two convs → ReLU</h3>
+<p style="margin:0">Each kernel is 3×3×256, so at every pixel it weighs context against detail: 3·3·256·128 + 128 = <span class="nw">295,040 params</span>, then 3·3·128·128 + 128 = <span class="nw">147,584</span>. Output 16×16×128 (D3), ready for the next upsample.</p></div>
+</div>
+
+<h3 style="font-size:18px;margin:26px 0 8px">Shapes and parameters (base 32)</h3>
+<div class="scroll"><table>
+<thead><tr><th>Stage</th><th>Output</th><th style="text-align:right">Params</th></tr></thead>
+<tbody>
+<tr><td>Enc 1: 2 conv</td><td class="nw">64×64×32</td><td style="text-align:right">16,768</td></tr>
+<tr><td>Pool + Enc 2</td><td class="nw">32×32×64</td><td style="text-align:right">55,424</td></tr>
+<tr><td>Pool + Enc 3</td><td class="nw">16×16×128</td><td style="text-align:right">221,440</td></tr>
+<tr><td>Pool + bottleneck</td><td class="nw">8×8×256</td><td style="text-align:right">885,248</td></tr>
+<tr><td>Up 3 + concat S3 + 2 conv</td><td class="nw">16×16×128</td><td style="text-align:right">573,824</td></tr>
+<tr><td>Up 2 + concat S2 + 2 conv</td><td class="nw">32×32×64</td><td style="text-align:right">143,552</td></tr>
+<tr><td>Up 1 + concat S1 + 2 conv</td><td class="nw">64×64×32</td><td style="text-align:right">35,936</td></tr>
+<tr><td>Head: 1×1 conv</td><td class="nw">64×64×1</td><td style="text-align:right">33</td></tr>
+<tr><th>Total</th><th></th><th style="text-align:right">1,932,225</th></tr>
+</tbody></table></div>
+<p style="font-size:15px">With base 16 the total is <b>485,345</b>, about a quarter, since most layers' params scale with C_in × C_out. <b>Labels:</b> a 64×64 label map lines up with the logits; the loss is per-pixel BCEWithLogitsLoss averaged over pixels with data (a loss mask, which can come from the same raster as the valid channel). <b>Edges:</b> the bottleneck's RF (68 px) is wider than the tile, so edge pixels partly see padding; leave an outer ring out of the loss and stitch predictions from overlapping tiles.</p>
+</div></section>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}
+.rule{background:var(--panel);border-radius:8px;padding:12px 16px;margin-bottom:10px}
+.rule b{display:block;font-family:"Inter Tight",sans-serif;font-size:18px}
+.rule div{font-size:15px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band"><div class="wrap two">
+<div>
+<h2>Formulas</h2>
+<div class="rule"><b>H_out = (H + 2p − k) / s + 1</b><div>Conv: (32 + 2 − 3) / 1 + 1 = 32. Pool: (32 + 0 − 2) / 2 + 1 = 16.</div></div>
+<div class="rule"><b>Params = k · k · C_in · C_out + C_out</b><div>Conv 1: 3 · 3 · 25 · 32 + 32 = 7,232. Pools: 0.</div></div>
+<div class="rule"><b>RF_new = RF_old + (k − 1) · J_old</b><div>Starts at 1 for every input value. Grows at every layer, inside blocks too.</div></div>
+<div class="rule"><b>J_new = J_old · s</b><div>Only stride-2 steps (the pools here) change it: 1 → 2 → 4.</div></div>
+</div>
+<div>
+<h2>One neuron, worked (1D)</h2>
+<div class="scroll"><table>
+<thead><tr><th></th><th>pixel i−1</th><th>pixel i</th><th>pixel i+1</th></tr></thead>
+<tbody>
+<tr><td>temp</td><td>1.0</td><td>2.0</td><td>0.5</td></tr>
+<tr><td>precip</td><td>−0.5</td><td>−1.0</td><td>0.0</td></tr>
+<tr><td class="mute">w temp</td><td>0.2</td><td>0.5</td><td>0.2</td></tr>
+<tr><td class="mute">w precip</td><td>−0.1</td><td>−0.4</td><td>−0.1</td></tr>
+</tbody></table></div>
+<p style="font-size:15px">Temp 0.2·1.0 + 0.5·2.0 + 0.2·0.5 = 1.30. Precip (−0.1)(−0.5) + (−0.4)(−1.0) + 0 = 0.45. Sum 1.75, bias 0, ReLU → <b>1.75</b>. The same 6 weights then slide to pixel i+1. In 2D the window is 3×3, so a layer-1 kernel has 3·3·25 = 225 weights.</p>
+<h3 style="font-size:18px;margin-top:18px">Max pool, worked</h3>
+<p style="font-size:15px;margin-top:6px">Window [1, 5, 2, 0] → <b>5</b>. Backward: a gradient of 0.8 goes [0, 0.8, 0, 0]. Average pool would give 2.0 forward and 0.2 to each cell backward.</p>
+</div>
+</div></section>
+
+<style>
+.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:10px 24px;margin-bottom:24px}
+.key div{display:flex;gap:12px;align-items:center;font-size:15px}
+.key svg{flex:none}
+</style>
+<section class="band" style="background:var(--panel)"><div class="wrap">
+<h2>Shape key</h2>
+<div class="key">
+<div><svg width="36" height="36"><rect x="4" y="4" width="28" height="28" fill="var(--bg)" stroke="var(--ink)"/></svg><span><b>Pixel</b>: a location; holds a stack of channels</span></div>
+<div><svg width="36" height="36"><rect x="4" y="8" width="28" height="6" fill="var(--chan)"/><rect x="4" y="16" width="28" height="6" fill="var(--chan)"/><rect x="4" y="24" width="28" height="6" fill="var(--chan)"/></svg><span><b>Channel value</b>: one variable or feature at one pixel</span></div>
+<div><svg width="36" height="36"><rect x="10" y="2" width="22" height="22" fill="none" stroke="var(--chan)"/><rect x="6" y="6" width="22" height="22" fill="none" stroke="var(--chan)"/><rect x="2" y="10" width="22" height="22" fill="var(--bg)" stroke="var(--ink)"/></svg><span><b>Tensor</b>: stacked sheets, one sheet per channel</span></div>
+<div><svg width="36" height="36"><circle cx="18" cy="18" r="14" fill="var(--neur)"/></svg><span><b>Neuron</b>: one kernel's output at one pixel</span></div>
+<div><svg width="36" height="36"><rect x="9" y="9" width="18" height="18" transform="rotate(45 18 18)" fill="var(--bg)" stroke="var(--op)" stroke-width="1.5"/></svg><span><b>Operation</b>: conv, ReLU, pool, dense</span></div>
+<div><svg width="36" height="36"><rect x="4" y="4" width="28" height="28" class="hr"/></svg><span><b>Receptive field</b> of the focal value</span></div>
+<div><svg width="36" height="36"><rect x="4" y="4" width="28" height="28" class="hw"/></svg><span><b>Window</b>: where a kernel sits right now</span></div>
+<div><svg width="36" height="36"><rect x="4" y="4" width="28" height="28" class="hf"/></svg><span><b>Focal value</b>: the one being traced</span></div>
+</div>
+<h2>Notation</h2>
+<div class="scroll"><table>
+<thead><tr><th>Symbol</th><th>Meaning</th><th>Unit</th></tr></thead>
+<tbody>
+<tr><td>H, W</td><td>Height and width of a map</td><td>pixels</td></tr>
+<tr><td>C_in, C_out</td><td>Channels in and out; C_out = number of kernels</td><td>channels</td></tr>
+<tr><td>k</td><td>Kernel or pool size, per side (full kernel is k×k×C_in)</td><td>pixels</td></tr>
+<tr><td>s</td><td>Stride: step between window positions</td><td>pixels</td></tr>
+<tr><td>p</td><td>Padding: zero pixels added at each edge</td><td>pixels</td></tr>
+<tr><td>RF</td><td>Receptive field of one value, per side</td><td>input pixels</td></tr>
+<tr><td>J</td><td>Jump: input pixels per step on the current map</td><td>input pixels</td></tr>
+<tr><td>B</td><td>Batch size</td><td>patches</td></tr>
+<tr><td>z, σ, y</td><td>Logit, sigmoid, label</td><td>—</td></tr>
+</tbody></table></div>
+<p class="mute" style="font-size:14px">Shapes here are H×W×C. PyTorch orders them B×C×H×W, so 16 of these patches are <code>[16, 25, 32, 32]</code>.</p>
+</div></section>
+
+<style>
+.mix{display:grid;grid-template-columns:repeat(auto-fit,minmax(18em,1fr));gap:14px}
+.mix div{border-left:3px solid var(--focal);padding:4px 0 4px 14px;font-size:15px}
+.mix b{display:block;font-size:16px}
+</style>
+<section class="band"><div class="wrap">
+<h2>Mix-ups we've already cleared</h2>
+<div class="mix">
+<div><b>Kernel vs window</b>The kernel is the weights (k×k×C_in + bias). The window is where they sit at one moment.</div>
+<div><b>One conv = a full pass</b>One window position gives one value. One conv layer slides over every position and outputs a whole map.</div>
+<div><b>RF belongs to one value</b>It starts at 1 and grows at every layer, inside blocks too. Within one layer, every value has the same RF.</div>
+<div><b>Patch vs RF</b>The patch is the data you feed in (map width). The RF is what one value can see. 1,000-pixel or 32-pixel patch: same RF.</div>
+<div><b>Pixels vs variables</b>k, stride, pooling and RF count pixels. Variables are channels and never enter the RF.</div>
+<div><b>Channels vs H×W</b>C_out = number of kernels, unrelated to H×W. In 32×32×32 the match is a coincidence.</div>
+<div><b>Where pooling sits</b>Between blocks, on each channel separately, no weights. It adds little RF itself but doubles J.</div>
+<div><b>Neuron vs channel</b>A neuron is one kernel at one pixel. A channel is that kernel at every pixel.</div>
+<div><b>Patch vs tile</b>Patch: odd-sized window around one labelled centre pixel, one label (CNN). Tile: square whose every pixel has a label, size divisible by 2 per pool (U-Net).</div>
+<div><b>Upsampling vs skips</b>Upsampling makes the map bigger but can't recover where things were. The skip brings back the pre-pool maps, which still know.</div>
+<div><b>Concat vs add</b>A U-Net skip stacks channels side by side (128 + 128 = 256). Nothing is summed until the next conv mixes them.</div>
+</div>
+</div></section>
+
+<script>
+{
+const S=[
+{short:'Input',name:'Input patch',shape:'32×32×25',rf:1,j:'1',st:16,prev:0,calc:'An input value describes one pixel, so RF = 1.',inp:'No operation yet: each pixel holds 25 variables.',par:'0 params'},
+{short:'Conv 1',name:'Conv 1 → ReLU',shape:'32×32×32',rf:3,j:'1',st:15,prev:1,pH:32,pC:25,wa:15,wb:17,calc:'RF = 1 + (3 − 1) × 1 = 3',inp:'Reads a 3×3 window × 25 channels = 225 weights + 1 bias, then ReLU.',par:'32 kernels · 7,232 params'},
+{short:'Conv 2',name:'Conv 2 → ReLU',shape:'32×32×32',rf:5,j:'1',st:14,prev:1,pH:32,pC:32,wa:15,wb:17,calc:'RF = 3 + (3 − 1) × 1 = 5',inp:'Reads a 3×3 window × 32 channels = 288 weights + 1 bias, then ReLU.',par:'32 kernels · 9,248 params'},
+{short:'Pool 1',name:'Max pool 1',shape:'16×16×32',rf:6,j:'2',st:14,prev:1,pH:32,pC:32,wa:16,wb:17,calc:'RF = 5 + (2 − 1) × 1 = 6, and J = 1 × 2 = 2',inp:'Reads a 2×2 window in one channel and keeps the largest of 4 values.',par:'0 params'},
+{short:'Conv 3',name:'Conv 3 → ReLU',shape:'16×16×64',rf:10,j:'2',st:12,prev:1,pH:16,pC:32,wa:7,wb:9,calc:'RF = 6 + (3 − 1) × 2 = 10',inp:'Reads a 3×3 window × 32 channels = 288 weights + 1 bias. Each step on this map spans 2 input pixels.',par:'64 kernels · 18,496 params'},
+{short:'Conv 4',name:'Conv 4 → ReLU',shape:'16×16×64',rf:14,j:'2',st:10,prev:1,pH:16,pC:64,wa:7,wb:9,calc:'RF = 10 + (3 − 1) × 2 = 14',inp:'Reads a 3×3 window × 64 channels = 576 weights + 1 bias, then ReLU.',par:'64 kernels · 36,928 params'},
+{short:'Pool 2',name:'Max pool 2',shape:'8×8×64',rf:16,j:'4',st:10,prev:1,pH:16,pC:64,wa:8,wb:9,calc:'RF = 14 + (2 − 1) × 2 = 16, and J = 2 × 2 = 4',inp:'Reads a 2×2 window in one channel and keeps the largest of 4 values.',par:'0 params'},
+{short:'GAP',name:'Global average pool',shape:'1×1×64',rf:32,j:'—',st:0,prev:1,pH:8,pC:64,wa:0,wb:7,calc:'Averages the whole 8×8 map of each channel, so RF = the whole 32-pixel patch.',inp:'Reads all 64 values of one channel and averages them.',par:'0 params'},
+{short:'Output',name:'Dense → σ → P(burn)',shape:'1×1×1',rf:32,j:'—',st:0,prev:1,pH:1,pC:64,wa:0,wb:0,calc:'Combines all 64 patch summaries, so RF stays the whole patch.',inp:'64 weights + 1 bias give the logit z. σ(z) = P(burn) at the centre pixel.',par:'65 params'}
+];
+let cur=1;
+const $=id=>document.getElementById(id);
+const chips=$('chips');
+chips.innerHTML=S.map((s,i)=>'<button type="button" class="chip" data-i="'+i+'" aria-pressed="false">'+s.short+'</button>').join('');
+chips.addEventListener('click',e=>{const b=e.target.closest('button');if(b){cur=+b.dataset.i;render();}});
+function grid(svg,n,hl){
+  const W=svg.clientWidth,H=svg.clientHeight;if(!W||!H)return;
+  const size=Math.min(W,H)-40,c=size/n,ox=(W-size)/2-6,oy=(H-size)/2+6;
+  let o='';
+  for(let k=3;k>=1;k--)o+='<rect x="'+(ox+k*4)+'" y="'+(oy-k*4)+'" width="'+size+'" height="'+size+'" fill="var(--bg)" stroke="var(--chan)" stroke-width="1"/>';
+  o+='<rect x="'+ox+'" y="'+oy+'" width="'+size+'" height="'+size+'" fill="var(--bg)" stroke="var(--ink)" stroke-width="1"/>';
+  if(n>1&&c>=3){for(let i=1;i<n;i++){const p=ox+i*c,q=oy+i*c;o+='<line x1="'+p+'" y1="'+oy+'" x2="'+p+'" y2="'+(oy+size)+'" stroke="var(--line)" stroke-width="0.5"/><line x1="'+ox+'" y1="'+q+'" x2="'+(ox+size)+'" y2="'+q+'" stroke="var(--line)" stroke-width="0.5"/>';}}
+  for(const h of hl){const w=(h.b-h.a+1)*c;o+='<rect x="'+(ox+h.a*c)+'" y="'+(oy+h.a*c)+'" width="'+w+'" height="'+w+'" class="'+h.cls+'"/>';}
+  svg.innerHTML=o;
+}
+function render(){
+  const s=S[cur];
+  for(const b of chips.children)b.setAttribute('aria-pressed',+b.dataset.i===cur?'true':'false');
+  if(s.prev){grid($('figA'),s.pH,[{a:s.wa,b:s.wb,cls:'hw'}]);$('capA').textContent='Previous map '+s.pH+'×'+s.pH+'×'+s.pC+' with the window';}
+  else{grid($('figA'),32,[{a:16,b:16,cls:'hf'}]);$('capA').textContent='Input patch 32×32×25';}
+  const hl=[{a:s.st,b:s.st+s.rf-1,cls:'hr'}];if(s.rf<32)hl.push({a:16,b:16,cls:'hf'});
+  grid($('figB'),32,hl);
+  $('capB').textContent='Input patch: RF '+s.rf+'×'+s.rf+' pixels';
+  $('rName').textContent=s.name;$('rShape').textContent=s.shape;$('rRF').textContent=s.rf+'×'+s.rf;$('rJ').textContent=s.j;
+  $('rCalc').textContent=s.calc;$('rIn').textContent=s.inp;$('rPar').textContent=s.par;
+}
+const ro=new ResizeObserver(()=>render());ro.observe($('figA'));ro.observe($('figB'));
+const SZ={32:64,16:40,8:24,1:10},NS={25:3,32:4,64:6,1:1};
+for(const sv of document.querySelectorAll('.stk')){
+  const h=+sv.dataset.h,c=+sv.dataset.c,s=+sv.dataset.s||SZ[h],n=+sv.dataset.n||NS[c],d=+sv.dataset.d||5,bw=+sv.getAttribute('width'),bh=+sv.getAttribute('height'),x0=(bw-s-(n-1)*d)/2,y0=(bh+s+(n-1)*d)/2-s;
+  let o='';
+  for(let k=n-1;k>=0;k--){const fr=k===0;o+='<rect x="'+(x0+k*d)+'" y="'+(y0-k*d+(n-1)*d/2*0)+'" width="'+s+'" height="'+s+'" fill="'+(fr?'var(--bg)':'color-mix(in srgb,var(--chan) 22%,var(--bg))')+'" stroke="'+(fr?'var(--ink)':'var(--chan)')+'" stroke-width="1"/>';}
+  sv.innerHTML=o;sv.setAttribute('aria-label',h+' by '+h+' by '+c+' tensor');sv.setAttribute('role','img');
+}
+const pipe=$('pipe');
+function pick(el){cur=+el.dataset.i;render();chips.scrollIntoView({behavior:'smooth',block:'start'});}
+pipe.addEventListener('click',e=>{const t=e.target.closest('.t');if(t)pick(t);});
+pipe.addEventListener('keydown',e=>{const t=e.target.closest('.t');if(t&&(e.key==='Enter'||e.key===' ')){e.preventDefault();pick(t);}});
+render();
+}
+</script>
+</body>
+</html>
