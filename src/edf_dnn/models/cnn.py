@@ -11,6 +11,31 @@ Contents
 - convolution_blocks: the two blocks both use, built in one place so the two
                       models differ only in their heads.
 
+How they differ from each other and from the MLP
+------------------------------------------------
+All three end in the same dense head, the one-hidden-layer MLP's
+(FeedforwardSingle): Linear -> ReLU -> dropout -> Linear -> one logit.
+What differs is what that head is given:
+
+- MLP (models/mlp.py): the pixel's own variables, nothing around it.
+- CentreContextCNN: the pixel's own values (exactly the MLP's input, plus
+  valid) and 64 numbers saying how strongly each learned pattern appears
+  in the patch, but not where: each feature map is averaged to one
+  number, and Flatten then only drops the two size-1 dimensions left.
+  The CNN closest to the MLP: if the 64 summaries carry nothing, it
+  should score about as the MLP does.
+- PatchCNN: every pooled cell of every feature map (64 x 5 x 5 = 1,600
+  for a 15 x 15 patch), flattened so each keeps its own weight in the
+  head: it knows where in the patch a pattern sits (and can memorise
+  places). The centre pixel is not given separately: its values reach
+  the head only through the convolutions and the max pooling.
+
+So each comparison asks one question (the ladder, NOTES 2026-12-08):
+- CentreContextCNN vs MLP: does the neighbourhood help beyond the point?
+- PatchCNN vs CentreContextCNN: does where things sit in the
+  neighbourhood help beyond how much of each pattern there is? Both are
+  CNNs, so this one is not "CNN vs MLP".
+
 Shapes for a 15 x 15 patch with the real data's 126 channels (data.yaml's
 125 variables + valid):
 
