@@ -4,7 +4,7 @@
 # that defines the run lives here and is copied into runs/mlp_tapered/.
 
 name: mlp_tapered                # = the run folder name; keep equal to this file's name
-overwrite: true                  # during development, re-running replaces runs/mlp_tapered/
+overwrite: false                 # a rerun stops rather than delete a finished run (runs/mlp_tapered/)
 
 model:
   architecture: FeedforwardTapered  # class name in edf_dnn.models

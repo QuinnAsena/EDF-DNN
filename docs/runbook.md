@@ -10,13 +10,40 @@ My personal guide to setting up and working in EDF-DNN.
 | Python + all packages | `~/projects/EDF-DNN/.pixi/envs/default/` |
 | Package list and versions | `pixi.toml` (what I ask for), `pixi.lock` (what got installed) |
 | My own code | `src/edf_dnn/`, importable from anywhere as `edf_dnn` |
-| Input data | `data/` (not in git): `model_ds_2010_2024.csv`, a local copy; the source is on the network drive (path in `configs/data.yaml`) |
+| Input data | `data/` (not in git): `model_ds_2010_2024.csv`, a copy of the colleague's file on the network drive, the definitive one (`source_dir` in `configs/data.yaml`); see "The data" below |
 
 What every folder is for: [repo-description.md](repo-description.md).
 ML terms: [glossary.md](glossary.md).
 
 Open the repo from a WSL terminal with `code ~/projects/EDF-DNN`.
 Avoid working from `/mnt/c/...`: the Windows drive is about 10x slower from WSL.
+
+## The data
+
+The definitive historical table is the colleague's, on the network drive:
+`Z:\personal_storage\lora_storage\EDF burn risk\EDF-boreal-burn-risk-map\Datasets\model_ds_2010_2024.csv`.
+Runs read a copy in `data/`, because reading the drive from WSL is far too
+slow (1 GB in 31 minutes). Every read checks the copy against the source
+first (size and modified time) and stops if they differ.
+
+**When the colleague updates the file:**
+
+1. Copy it with Windows Explorer from the `Datasets` folder on Z: into
+   `\\wsl.localhost\Ubuntu\home\asenaq\projects\EDF-DNN\data\`, replacing the
+   old copy. Explorer keeps the file's modified time, which the check
+   compares. (Windows adds a small `...csv:Zone.Identifier` file beside it:
+   harmless, can be deleted.)
+2. `pixi run check-data`: "The copy matches the source".
+3. `pixi run explore`, then read `runs/explore_data/summary.txt` and look
+   through the histograms and `pixels_map.png`: what changed?
+
+**The drive in WSL** is mounted at `/mnt/z`, and the mount is gone after
+WSL restarts (or Windows reboots). If `ls /mnt/z` shows nothing, or a check
+says "Can't find the source", mount it again:
+
+```bash
+sudo mkdir -p /mnt/z && sudo mount -t drvfs '\\10.60.2.10\FF_Lab' /mnt/z
+```
 
 ## pixi essentials
 
@@ -92,11 +119,13 @@ tail -f runs/mlp_two_layer.log            # one line per finished fold; Ctrl+C s
 ps aux | grep "[e]df_dnn.train.run"       # is it still running?
 ```
 
-**Careful:** every config so far says `overwrite: true`, so a rerun first
-deletes the experiment's whole run folder, finished folds and final model
-included, and there is no resume yet (TODO, run.py fixes from the audit).
-`runs/mlp_two_layer/` is finished: don't rerun it by pasting the line above.
-`--final-only` (below) doesn't delete anything.
+The MLP configs say `overwrite: false`: if the run folder exists, the run
+stops before touching it. To redo a run on purpose, rename or delete its
+folder first (there is no resume yet). `dev_quick` says `true`: it is meant
+to be rerun. `--final-only` (below) doesn't delete anything.
+
+Each run records the data file it read (size, modified time) in
+`data_file.txt`, beside `config.yaml` and `git_commit.txt`.
 
 `nohup` and `setsid` detach the run from the terminal, so closing the
 terminal (or VS Code) doesn't stop it. The cv_ files in the run folder are

@@ -3,6 +3,13 @@
 Narrative log of decisions and findings. Stable reference is in
 [CLAUDE.md](../CLAUDE.md); open items are in [TODO.md](TODO.md).
 
+**Which data an entry used.** Entries before 2026-12-08 used the
+development data (geocomp-2025 rasters, 25 variables), retired 2026-12-11:
+their numbers describe methods and decisions, not results for the real
+data. From 2026-12-08 to 12-10, the first version of the real data
+(1,713,120 pixels). From 2026-12-11, the colleague's update of 2026-12-10
+(1,311,645 pixels: cells with forest >= 20% only).
+
 ## Why a new repo (2026-10-27)
 
 geocomp-2025 started as a course project and is now an EDF project. Its
@@ -790,7 +797,7 @@ the same 18 values agrees to 0.002; a second seed ends within 0.02. The
 valid channel is left out there: inside a full square it would only blur
 the intercept.
 
-## Patch CNN: first runs on the real data (2026-12-04)
+## Patch CNN: first runs on the development data (2026-12-04)
 
 Fold 1 of the random folds, patch 15, dense head 128, dropout 0.1,
 learning rate 1e-3: the same split, scaling and downsampling as the MLP,
@@ -1311,7 +1318,8 @@ the centre left out) each fail a test.
 
 **Open:** whether the ladder runs on the development data first or waits
 for the real data (decide when integrating them; the user, 2026-12-08: the
-real data have arrived).
+real data have arrived). **Answered 2026-12-09:** on the real data
+("Real data: review follow-ups").
 
 ## Real data: first look (2026-12-08)
 
@@ -1556,3 +1564,172 @@ here at the domain's edge. Another question for the colleague.
 gaps turn out to be inside the domain, the notch included: data gaps, not
 the domain's outline. The notch is a gap running on into the non-forest
 beyond the tree line, so only its forested part shows as a notch.
+
+## Settings: structure, grid and fixed (2026-12-11)
+
+The user's question (2026-12-10): how many knobs do the MLPs, CNNs and
+U-Net have, which of them change the structure, and which are searched in
+the grid within a structure? Every setting is one of three kinds:
+
+- **Structure**: the layers themselves. A change means a new class or a
+  new experiment YAML, compared one at a time: the ladder for the CNNs;
+  `mlp_single`, `mlp_two_layer` and `mlp_tapered` for the MLPs.
+- **Grid**: the lists in an experiment YAML. `grid_settings` crosses them
+  (like `expand.grid()`), and the best mean validation ROC AUC wins. Now:
+  hidden size, dropout, learning rate; patch size joins for the CNN (TODO).
+- **Fixed**: the pipeline around the model, the same for every setting so
+  that comparisons are fair. Some were checked once in scratch (CNN batch
+  256 against 4,096, 2026-12-04).
+
+The line between structure and grid is a choice, not a rule: hidden size
+changes the layers, yet it is searched, because it is cheap and nothing
+argued for one value. Rule of thumb: a cheap setting with no reason to fix
+it goes in the grid; an expensive one, or one that asks a question about
+the data, goes on the ladder.
+
+The U-Net column is a sketch (the user's `unet_burn_map_shapes.svg`), to be
+settled in the U-Net plan. Its rows show why the U-Net is a separate plan
+and not a rung: it changes the batching, the imbalance handling, the loss
+and the prediction step, not just the layers.
+
+Structure:
+
+| | MLP | CNN | U-Net (sketch) |
+|---|---|---|---|
+| Depth | 1 or 2 hidden layers | 2 blocks (rung 4b: 3) | levels down and up (3 poolings in the sketch) |
+| Width pattern | the same width twice, or the second halved (tapered) | 32 -> 64 maps | base maps, doubled at each level (32 -> 256) |
+| Kernel | none | 3 x 3 | 3 x 3, two per level |
+| Pooling | none | after block 2 (rung 4a: before) | 2 x 2, once per level |
+| Head | one logit | flatten (rung 3), or average + centre (rung 2) | 1 x 1 convolution: one logit per pixel |
+| Activation; normalisation | ReLU; none | ReLU; batch norm | ReLU; batch norm (probably) |
+| U-Net only | | | skip connections; how it scales back up |
+
+Grid:
+
+| | MLP | CNN | U-Net |
+|---|---|---|---|
+| Learning rate | 1e-3, 5e-4 | 1e-3, 1e-4 for the ladder | to decide |
+| Dropout | 0.1, 0.2 | in the head only | where, if anywhere |
+| Hidden size | 128, 256 | the head's dense layer | none (base maps instead) |
+| Patch or tile size | none | 9, 15, 21 (after rung 4a) | tile size |
+
+Fixed:
+
+| | MLP | CNN | U-Net |
+|---|---|---|---|
+| Batch | 4,096 pixels | 256 patches (scratch; no CNN config yet) | a few tiles |
+| Class imbalance | downsample to 50/50 | the same | can't drop pixels inside a tile: weight the loss, or choose which tiles |
+| Loss | `BCEWithLogitsLoss` | the same | per pixel, with a loss mask (cells without data; other folds' labels) |
+| Early stopping | patience 30, max 1,000 epochs | patience 10, max 50 (scratch only) | to decide |
+| Folds | random in `run.py`; blocked planned | the same | tiles kept inside blocks |
+| Prediction | per pixel | per patch | overlapping tiles, stitched (a tile's edges see less) |
+| All models | Adam; min-max scaling from the training folds; seed 1984 | | |
+
+**Where to pool** (checked in PyTorch with 126 channels; 3 x 3 pooling,
+stride 3; map size after the blocks):
+
+| Order | Each output cell sees | Patch 9 | Patch 15 | Patch 27 |
+|---|---|---|---|---|
+| conv, conv, pool (built) | 7 x 7 cells | 3 x 3 | 5 x 5 | 9 x 9 |
+| conv, pool, conv (rung 4a) | 11 x 11 | 3 x 3 | 5 x 5 | 9 x 9 |
+| conv, pool, conv, pool (the user's) | 17 x 17 | 1 x 1 | 1 x 1, 2 rows and columns lost | 3 x 3 |
+
+- Pooling has no weights: all three have the same 55,008 convolution
+  weights. Where it sits changes what they see and how much work they do,
+  not how many there are.
+- Two poolings need a patch that is an odd multiple of 9 (9, 27, 45 ...).
+  At 15 the second turns a 5 x 5 map into 1 x 1 and drops 2 rows and
+  columns (what `check_patch_size` guards against for one pooling); at 9 it
+  ends at 1 x 1, one number per map, close to rung 2's global average. Only
+  worth it at patch 27 (32 km across), so it waits behind rung 4a.
+- Pooling first saves less on the real data than on the development data.
+  Block 1 (126 -> 32 maps, at full size) is two-thirds of the convolution
+  work, so moving the pooling cuts the total by about 30% (12.3 -> 8.6
+  million multiply-adds per patch at 15), against about 60% on 26 channels.
+  "Block 2 then does 9x less work" (the ladder) still holds, for block 2.
+
+**Kernel size: not searched.** Two 3 x 3 convolutions in a row see the same
+5 x 5 as one 5 x 5 kernel, with fewer weights (18 against 25 per pair of
+channels) and a ReLU between them; most CNNs since VGG (2014) use 3 x 3
+only. A 5 x 5 kernel in block 1 would hold about 100,800 weights instead of
+36,300. Patch size and pooling widen the view more cheaply.
+
+**Maps per block: one check, not a grid axis.** The 126 -> 32 squeeze (TODO,
+under rungs 2 and 3): if rung 3 loses to rung 2, rerun it with 64 maps in
+block 1 and see whether the gap closes.
+
+**Cost.** The grid now: 8 settings x 5 folds = 40 fits. Crossing it with 3
+patch sizes x 2 widths x 2 kernel sizes: 480 CNN fits. On the real data an
+epoch has three times the development data's batches (1,310 against 434 at
+batch 256), and the first convolution is about five times larger; the time
+per epoch is not measured yet. On the development data, hidden size and
+dropout changed little, the MLP grid was flat (2026-12-05), and the CNN's
+best epoch came early: overfitting, not a lack of capacity. So compute goes
+to structure questions with an answer about the data (does the
+neighbourhood help? how far?), not to fine-tuning.
+
+**The user (2026-12-11):** the CNN structure as built (rungs 2 and 3) is
+good enough to get on with; revise it later if an improvement can be had.
+One CNN step before moving on: rungs 2 vs 3 at patch 9 on the real data,
+which decides the CNN for `run.py`. Rungs 1, 4a, 4b and the tuning wait.
+Then the U-Net plan, with the U-Net columns above as its checklist.
+
+## A clean state: decisions, the data source, and the updated file (2026-12-11)
+
+**Decisions (the user).**
+- **Grid: `data.yaml` stays as it is.** It is the colleague's master grid,
+  cropped to the points' extent: the same cells, 192 rows down and 112
+  columns in. A point outside the crop would stop `read_pixel_table`, so a
+  change can't pass unnoticed.
+- **The file on Z: is the definitive copy.** Reading it from WSL is far too
+  slow: 1 GB in 31 minutes (the drive reached through WSL's 9p bridge),
+  against 1.3 s from `data/`. So runs read a copy in `data/`, made from
+  Windows (Explorer keeps the source's modified time), and every read
+  checks it first: `data/source.py` compares the copy's size and modified
+  time with the source's (a lookup, not a read: about 3 s) and stops if
+  they differ or the source can't be reached. "I'd rather things break than
+  not notice if things diverge." `pixi run check-data` checks by hand; each
+  run records the version it read in `data_file.txt`. The mount is gone
+  after WSL restarts (runbook, "The data").
+- **The development data go, without regenerating their results**: new runs
+  of everything on the real data replace them. No code path, config, data
+  file or run folder may refer to them; NOTES keeps its history, marked at
+  the top by which data each entry used.
+- **`overwrite: false`** in the MLP configs: an accidental rerun would
+  delete a finished run.
+- **ysb parked as delivered**: the colleagues run other models on the same
+  data, and ours should stay comparable. Capping at 38 stays an option.
+
+**`data/explore.py`** (`pixi run explore`, output in `runs/explore_data/`):
+every column as the file has it, missing values counted rather than
+refused; per column the range, percentiles, skewness and most common
+value, with flags (skewed |skewness| > 2, a spike when one value holds over
+5% of pixels, far outliers, missing values, constant); the columns checked
+against `data.yaml`; predictor pairs with |r| >= 0.95; a histogram per
+column; a map of which cells have a row. Rerun after every update of the
+source. 1 min 43 s, 6.4 GB peak memory.
+
+**First run, on the update of 2026-12-10:**
+- **1,311,645 pixels, against 1,713,120 before: only cells with
+  `forest` >= 20% are kept** (minimum now 20.06; before, 24% of rows were
+  under 20%). The burned share rises from 13.6% to 16.6%; partly burned
+  cells (`prop_burned` above 0 up to 0.5, counted unburned) 6.1%, before
+  5.4%. `evergreen` shows a step at 20 for the same reason: where there is
+  no deciduous or mixed forest, forest is about evergreen. Three of the four
+  straight-edged gaps remain (the colleague: no tcc data there); their rows
+  are dropped, so they are cells without a row, valid = 0 for the CNN.
+- No missing values; the file's 130 columns are exactly those `data.yaml`
+  uses.
+- Skewed (12): mostly fire-weather maxima and DSR, the cover shares (decid,
+  mixed, wetland, unburnable), `ysb_max`, `Slope`, `flowacc`. Spikes (11):
+  the cover shares at 0, the three ysb at their code 100, `Slope`, `tpi`.
+  Far outliers (24): mostly fire-weather maxima. Which of these get a log
+  before scaling is still open (TODO).
+- **252 of 7,503 predictor pairs have |r| >= 0.95, 66 of them >= 0.999. All
+  35 mean-sum pairs (7 indices x 5 seasons) are exactly r = 1**: the sum is
+  the mean times the season's number of days, the same in every cell. After
+  min-max scaling (linear) each sum is an identical copy of its mean, so the
+  network sees 90 distinct fire-weather inputs, not 105. Harmless for the
+  fit, but variable importance would be shared between the copies. Annual
+  and growing-season values are nearly the same too (r 0.999-1.000). This
+  also eases the 126 -> 32 squeeze worry (TODO, rungs 2 and 3).

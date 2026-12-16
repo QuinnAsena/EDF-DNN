@@ -4,7 +4,7 @@
 # into runs/mlp_single/.
 
 name: mlp_single                 # = the run folder name; keep equal to this file's name
-overwrite: true                  # during development, re-running replaces runs/mlp_single/
+overwrite: false                 # a rerun stops rather than delete a finished run (runs/mlp_single/)
 
 model:
   architecture: FeedforwardSingle   # class name in edf_dnn.models

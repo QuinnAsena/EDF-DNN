@@ -3,12 +3,19 @@
 # The development data's settings (geocomp-2025 rasters, 25 variables) are
 # in data_dev.yaml, for the scratch scripts that used them.
 
-# Folder holding the input files. A relative path is taken from the repo
-# root; an absolute path (a mounted network drive, a cluster's /glade/...)
-# works as it is. For now a local copy in data/; the source is on the
-# network drive: Z:\personal_storage\lora_storage\EDF burn risk\
-# EDF-boreal-burn-risk-map\Datasets (the colleague's master grid rasters
-# and point shapefile: EDF-boreal-burn-risk-map\GIS, beside Datasets)
+# Where the input files are. The definitive historical table is the
+# colleague's, on the network drive: Z:\personal_storage\lora_storage\
+# EDF burn risk\EDF-boreal-burn-risk-map\Datasets, mounted at /mnt/z in WSL
+# (her master grid rasters and point shapefile are in ..\GIS, beside
+# Datasets). Reading it there from WSL takes over an hour (1 GB in 31
+# minutes, NOTES 2026-12-11), so runs read a copy in data_dir, made from
+# Windows (Explorer) and never edited. Every read first compares the copy
+# with the source (size and modified time; data/source.py): a copy that
+# differs, or a source that can't be reached, stops the run. To check by
+# hand: pixi run check-data. A relative path is taken from the repo root,
+# an absolute one is used as it is; data_dir = source_dir reads the source
+# itself.
+source_dir: /mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets
 data_dir: data
 
 # Historical data, 2010-2024: one row per 1.2 km cell, point-sampled at the

@@ -64,10 +64,17 @@ default = ["cpu"]
 cuda = ["cuda"]
 
 # ---------------------------------------------------------------------------
-# Shortcuts: `pixi run test`, `pixi run register-kernel`
+# Shortcuts: `pixi run test`, `pixi run check-data`, `pixi run explore`,
+# `pixi run register-kernel`
 # ---------------------------------------------------------------------------
 [tasks]
 test = "pytest"
+# Is data/'s copy of the historical table still the same as the source on
+# the network drive? Compares size and modified time (data/source.py)
+check-data = "python -m edf_dnn.data.source"
+# Summaries, histograms, flags and a pixel map of the historical table, in
+# runs/explore_data/. Rerun after every update of the source
+explore = "python -m edf_dnn.data.explore"
 # Registers this environment's Python as the Jupyter kernel Quarto uses.
 # Re-run after any Python version change.
 register-kernel = "python -m ipykernel install --user --name edf-dnn --display-name EDF-DNN"

@@ -29,12 +29,15 @@ experiments and reference code.
   works from anywhere. Never use `sys.path.insert`.
 - `pixi run test` runs pytest. `pixi run register-kernel` registers the
   "EDF-DNN" Jupyter kernel for Quarto; re-run after a Python version change.
+- `pixi run check-data` compares `data/`'s copy of the historical table with
+  the source on the network drive; `pixi run explore` summarises the table
+  into `runs/explore_data/`.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `src/edf_dnn/data/` | reading the point table onto the grid, test set and folds, scaling, batching (Datasets and loaders) |
+| `src/edf_dnn/data/` | the data copy checked against its source, exploring the table, reading the point table onto the grid, test set and folds, scaling, batching (Datasets and loaders) |
 | `src/edf_dnn/models/` | architectures; all return raw logits |
 | `src/edf_dnn/train/` | training loop, metrics, `run.py` entry point |
 | `src/edf_dnn/predict.py` | trained run -> future burn-probability GeoTIFF |
@@ -43,7 +46,7 @@ experiments and reference code.
 | `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints (its log beside it); `scratch_*` folders hold scratch-script results |
 | `cluster_jobs/` | PBS scripts for Casper/Derecho |
 | `reports/` | Quarto output; reads only from `runs/` |
-| `data/` | gitignored; input data: a local copy of the historical table `model_ds_2010_2024.csv` (source on the team's network drive, path in `data.yaml`), and the old development files until retired |
+| `data/` | gitignored; input data: a copy of the historical table `model_ds_2010_2024.csv`, made from Windows. The definitive file is the colleague's on the network drive (`source_dir` in `data.yaml`); every read checks the copy against it. Also the old development files, until retired |
 | `docs/` | NOTES, TODO, plan snapshot, runbook, repo description, ML glossary |
 | `manual_zone/` | the user's area: `reference/` (old geocomp-2025 code, read-only, for porting) and `scratch/` (learning and verification scripts) |
 
@@ -55,6 +58,8 @@ experiments and reference code.
   (row x n_columns + column + 1, counted row by row from the top left), so
   historical and future files number their cells the same way.
 - Scaling statistics and class balancing come from training folds only.
+- Explore the data before modelling: `pixi run explore` after every update
+  of the source file, then look at the summary and histograms.
 - Use mini-batches via DataLoader and move tensors to `device`, so code runs
   unchanged on CPU or GPU.
 - Readable variable names (`hidden_size`, not `hid`), and comments that

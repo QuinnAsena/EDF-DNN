@@ -5,6 +5,8 @@ All writing goes to pytest's temporary folders, never to the real runs/.
 Run with:  pixi run test
 """
 
+import shutil
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -24,6 +26,7 @@ from edf_dnn.train.run import (
     grid_settings,
     load_pixel_table,
     prepare_run_folder,
+    record_data_file,
     save_splits,
     train_final_model,
     train_one_fold,
@@ -89,7 +92,9 @@ def test_pixel_table_is_read_with_the_data_settings(tmp_path):
                   "burned01": [1, 0], "elevation": [5.0, 1.0]}).to_csv(tmp_path / "points.csv", index=False)
     grid = {"crs": "ESRI:102001", "cell_size_m": 1200, "x_first_column": 600, "y_top_row": 1800,
             "n_rows": 2, "n_columns": 3}
-    data = {**DATA, "data_dir": str(tmp_path),   # an absolute path is used as it is
+    # An absolute path is used as it is; data_dir = source_dir: the source
+    # itself is read, so there is no copy to check (test_source.py)
+    data = {**DATA, "data_dir": str(tmp_path), "source_dir": str(tmp_path),
             "historical_table": "points.csv", "grid": grid, "carry_along": ["PointID"]}
 
     historical_data = load_pixel_table(data)
@@ -97,6 +102,43 @@ def test_pixel_table_is_read_with_the_data_settings(tmp_path):
     assert list(historical_data.columns) == ["cell_id", "x", "y", "PointID", "burned01", "elevation"]
     assert historical_data["cell_id"].tolist() == [1, 6]    # row x 3 + column + 1, in cell order
     assert historical_data["PointID"].tolist() == [8, 7]
+
+
+def copy_of_points(tmp_path):
+    """A source file of two points in 'network' and a faithful copy in 'data', with their data settings."""
+    (tmp_path / "network").mkdir()
+    (tmp_path / "data").mkdir()
+    pd.DataFrame({"PointID": [7, 8], "x": [3000.0, 600.0], "y": [600.0, 1800.0],
+                  "burned01": [1, 0], "elevation": [5.0, 1.0]}).to_csv(tmp_path / "network" / "points.csv",
+                                                                     index=False)
+    shutil.copy2(tmp_path / "network" / "points.csv", tmp_path / "data" / "points.csv")   # keeps the modified time
+    grid = {"crs": "ESRI:102001", "cell_size_m": 1200, "x_first_column": 600, "y_top_row": 1800,
+            "n_rows": 2, "n_columns": 3}
+    return {**DATA, "data_dir": str(tmp_path / "data"), "source_dir": str(tmp_path / "network"),
+            "historical_table": "points.csv", "grid": grid, "carry_along": ["PointID"]}
+
+
+def test_pixel_table_is_not_read_from_a_copy_that_differs_from_the_source(tmp_path):
+    data = copy_of_points(tmp_path)
+    assert len(load_pixel_table(data)) == 2   # the faithful copy is read
+
+    # The colleague updates the source; the copy is now out of date
+    with open(tmp_path / "network" / "points.csv", "a") as file:
+        file.write("9,1800.0,1800.0,1,3.0\n")
+    with pytest.raises(RuntimeError, match="differs from the source"):
+        load_pixel_table(data)
+
+
+def test_run_records_which_version_of_the_data_it_read(tmp_path):
+    data = copy_of_points(tmp_path)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    record_data_file(data, run_dir)
+
+    recorded = (run_dir / "data_file.txt").read_text()
+    size = (tmp_path / "data" / "points.csv").stat().st_size
+    assert recorded.startswith(f"file: {tmp_path / 'data' / 'points.csv'}\n{size:,} bytes, modified ")
 
 
 def test_splits_file_lists_every_pixel_once(tmp_path):

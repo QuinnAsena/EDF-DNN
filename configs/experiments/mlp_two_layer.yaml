@@ -4,7 +4,7 @@
 # is copied into runs/mlp_two_layer/.
 
 name: mlp_two_layer              # = the run folder name; keep equal to this file's name
-overwrite: true                  # during development, re-running replaces runs/mlp_two_layer/
+overwrite: false                 # a rerun stops rather than delete a finished run (runs/mlp_two_layer/)
 
 model:
   architecture: FeedforwardTwo   # class name in edf_dnn.models

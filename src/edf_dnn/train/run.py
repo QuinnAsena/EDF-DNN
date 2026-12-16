@@ -16,6 +16,7 @@ Three steps:
 
 Files in runs/<name>/:
   config.yaml, git_commit.txt  (a) what produced the run
+  data_file.txt                (a) which version of the historical table it read (size, modified time)
   splits.csv                   (a) test pixels, and each other pixel's fold
   cv_folds.csv                 (b) one row per setting and fold: best epoch, minutes, validation metrics
   cv_results.csv               (b) one row per setting: mean and sd over its folds, best setting first
@@ -43,16 +44,11 @@ from sklearn.preprocessing import MinMaxScaler
 from edf_dnn.data.batching import batch_loader, table_to_tensors
 from edf_dnn.data.grid import read_pixel_table
 from edf_dnn.data.normalise import save_scaler
+from edf_dnn.data.source import REPO_ROOT, describe_file, historical_table_path
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 from edf_dnn.models import get_architecture
 from edf_dnn.train.loop import choose_device, fit, predict_probabilities, train_one_epoch
 from edf_dnn.train.metrics import compute_metrics
-
-# The repo's top folder, found from this file's location
-# (src/edf_dnn/train/run.py -> up 3 folders), so relative paths in the configs
-# work whatever folder the command is started from (e.g. a cluster job)
-REPO_ROOT = Path(__file__).resolve().parents[3]
-
 
 def load_configs(experiment_path):
     """Read an experiment config and the shared data config, as plain dictionaries."""
@@ -101,11 +97,16 @@ def prepare_run_folder(experiment, data, runs_dir=REPO_ROOT / "runs"):
 
 def load_pixel_table(data):
     """The historical table -> one row per pixel, with its cell_id on the grid in data.yaml."""
-    # An absolute data_dir (e.g. a mounted network drive) is used as it is;
-    # a relative one is taken from the repo root
-    data_dir = REPO_ROOT / data["data_dir"]
-    return read_pixel_table(data_dir / data["historical_table"], data["grid"], data["target"],
+    # The copy in data_dir, after checking that it still matches the source
+    # (data/source.py): a copy that differs stops the run here
+    return read_pixel_table(historical_table_path(data), data["grid"], data["target"],
                             data["variables"], data["carry_along"])
+
+
+def record_data_file(data, run_dir):
+    """Write data_file.txt: which version of the historical table the run read."""
+    path = historical_table_path(data)
+    (Path(run_dir) / "data_file.txt").write_text(f"file: {path}\n{describe_file(path)}\n")
 
 
 def save_splits(pool, test, run_dir):
@@ -338,6 +339,7 @@ def main(experiment_path, final_only=False):
     run_dir = prepare_run_folder(experiment, data)
 
     historical_data = load_pixel_table(data)
+    record_data_file(data, run_dir)
     pool, test = hold_out_test(historical_data, target, data["test_fraction"], seed)
     pool["fold"] = assign_folds(pool, target, data["n_folds"], seed)
     save_splits(pool, test, run_dir)

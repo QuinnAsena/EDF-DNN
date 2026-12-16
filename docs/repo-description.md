@@ -39,6 +39,8 @@ says what will go there.
 
 | Folder or file | What it does |
 |---|---|
+| `data/source.py` | The historical table's source (the colleague's file on the network drive) and the copy in `data/` that runs read: every read checks the copy's size and modified time against the source, and stops if they differ (`pixi run check-data`) |
+| `data/explore.py` | Explores the historical table as the file has it: per-column summaries and flags, columns checked against `data.yaml`, correlated predictor pairs, histograms, a map of the cells with a row; into `runs/explore_data/` (`pixi run explore`, after every update of the source) |
 | `data/grid.py` | Reads the point table (`read_pixel_table`): only the configured columns, `cell_id` from x/y on the grid fixed in `data.yaml`, aspect as east and north components; refuses points that don't fit the grid and missing values. Development data only, until retired: opens rasters, selects bands by name, crops to the future grid (`open_stack`, `crop_to_grid`, `to_pixel_table`) |
 | `data/splits.py` | Which pixels are used for what: held-out test set, cross-validation folds (random, stratified), downsampling |
 | `data/blocks.py` | Spatial blocks: test blocks, block folds and distance to training (not yet used by `run.py`) |
@@ -84,7 +86,8 @@ allowed to see.
 configs/experiments/x.yaml
         │
         ▼
-train/run.py ── data/grid.py ─────── the historical table in data/
+train/run.py ── data/source.py ───── the copy in data/, checked against the source
+        │       data/grid.py         the historical table -> pixels with cell_id
         │       data/splits.py       test set, folds, downsampling
         │       data/normalise.py    scaling from training pixels only
         │       data/batching.py     pixels or patches as tensors, in mini-batches
