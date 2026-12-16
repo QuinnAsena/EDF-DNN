@@ -101,7 +101,7 @@ true_log_odds = 30 * (window_mean - 0.5)    # 30 / 9 = 3.33 per cell of the wind
 # Each cell burns or not by a coin flip with that probability: rbinom(1, 1, plogis(log_odds))
 burned = generator.uniform(0, 1, (n_rows, n_columns)) < 1 / (1 + np.exp(-true_log_odds))
 
-# As a pixel table, as to_pixel_table would give it
+# As a pixel table, as read_pixel_table would give it
 table = pd.DataFrame({"cell_id": np.arange(1, n_rows * n_columns + 1),
                       "dryness": dryness.ravel(),
                       "elevation": elevation.ravel(),

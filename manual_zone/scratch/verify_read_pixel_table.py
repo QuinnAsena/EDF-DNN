@@ -19,38 +19,38 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import yaml
 from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import table_to_grid
+from edf_dnn.data.source import historical_table_path, load_data_config
 from edf_dnn.train.run import load_pixel_table
 
-data = yaml.safe_load(open("configs/data.yaml"))   # the real data
+data = load_data_config()                          # configs/data.yaml, the real data
 grid = data["grid"]
-table_path = Path(data["data_dir"]) / data["historical_table"]
+table_path = historical_table_path(data)            # the copy in data/, once checked against the source
 
 # ---------------------------------------------------------------------------
 # 1. Read it as run.py does
 # ---------------------------------------------------------------------------
 started = time.perf_counter()
 historical_data = load_pixel_table(data)             # the function run.py calls, with data.yaml
-print(f"{time.perf_counter() - started:.0f} s")       # about 15 s
-print(historical_data.shape)                          # (1713120, 132): cell_id, x, y, 3 carried along, target, 125 variables
+print(f"{time.perf_counter() - started:.0f} s")       # about 20 s
+print(historical_data.shape)                          # (1311645, 97): cell_id, x, y, 3 carried along, target, 90 variables
 print(historical_data.iloc[:3, :9])                   # the first pixels, in cell order
 print(historical_data.dtypes.value_counts())          # float32: target and predictors; float64: x, y, prop_burned
-print(f"{historical_data.memory_usage(deep=True).sum() / 1e9:.2f} GB")   # about 1 GB
+print(f"{historical_data.memory_usage(deep=True).sum() / 1e9:.2f} GB")   # about 0.6 GB
 
 # ---------------------------------------------------------------------------
 # 2. One pixel per row of the file, each on its own cell
 # ---------------------------------------------------------------------------
 # Rows in the file: read one small column only, to count them
 file_rows = len(pd.read_csv(table_path, engine="pyarrow", usecols=["PointID"]))
-print(file_rows, len(historical_data))                # 1713120 1713120: no row lost or added
+print(file_rows, len(historical_data))                # 1311645 1311645: no row lost or added
 print(historical_data["cell_id"].is_unique)           # True (read_pixel_table refuses otherwise)
 print(historical_data["cell_id"].is_monotonic_increasing)   # True: in cell order
 # Every cell_id fits the grid: 1 to rows x columns
 print(historical_data["cell_id"].min(), historical_data["cell_id"].max(), grid["n_rows"] * grid["n_columns"])
-print(f"{len(historical_data) / (grid['n_rows'] * grid['n_columns']):.3f}")   # 0.326: the grid's share with data
+print(f"{len(historical_data) / (grid['n_rows'] * grid['n_columns']):.3f}")   # 0.249: the grid's share with data
 
 # ---------------------------------------------------------------------------
 # 3. x/y round trip: from cell_id back to the cell centre
@@ -84,7 +84,7 @@ for name in ["x", "y", "Elevation", "burned01", "NA_L3NAME"]:
 aspect = pd.read_csv(table_path, engine="pyarrow", usecols=["PointID", "Aspect", "Slope"])
 with_aspect = historical_data[["PointID", "aspect_east", "aspect_north"]].merge(aspect, on="PointID")
 flat = (with_aspect["Aspect"] == 90) & (with_aspect["Slope"] == 0)
-print(flat.sum())                                     # 24491: terra's flat code
+print(flat.sum())                                     # 13101: terra's flat code
 print(((with_aspect.loc[flat, "aspect_east"] == 0) & (with_aspect.loc[flat, "aspect_north"] == 0)).all())   # True
 # Every other cell is on the circle: east^2 + north^2 = 1 (sin^2 + cos^2)
 radius = np.sqrt(with_aspect["aspect_east"] ** 2 + with_aspect["aspect_north"] ** 2)
@@ -99,11 +99,11 @@ print(with_aspect[(with_aspect["Slope"] == 0) & (with_aspect["Aspect"] == 180)].
 # ---------------------------------------------------------------------------
 # 6. On the grid: where table_to_grid puts the pixels
 # ---------------------------------------------------------------------------
-# One variable is enough to place the valid channel (all 125 would take 2.6 GB)
+# One variable is enough to place the valid channel (all 90 would take 1.9 GB)
 scaler = MinMaxScaler().fit(historical_data[["Elevation"]])
 on_grid = table_to_grid(historical_data, ["Elevation"], scaler, (grid["n_rows"], grid["n_columns"]))
 valid = on_grid[-1].numpy()
-print(valid.shape, int(valid.sum()))                  # (2306, 2281) 1713120
+print(valid.shape, int(valid.sum()))                  # (2306, 2281) 1311645
 
 # As a map: should look like the ABoVE domain the right way up, Alaska at the
 # top left. Upside down or mirrored would mean the row or column rule is wrong

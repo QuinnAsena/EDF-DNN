@@ -1,17 +1,18 @@
 """One blocked fold: do the MLP and the CNN keep their scores when neighbours can't leak?
 
-On random folds, fold 1 scored ROC AUC 0.913 for the MLP and 0.979 for the
-CNN (NOTES 2026-12-04). Almost every validation pixel there has training
-neighbours with the same label, and the CNN's overlapping windows can
-recognise the place. Here fold 1 is made of whole 50 km blocks instead, so
-most validation pixels are kilometres from the nearest training pixel.
+On random folds, fold 1 scored far higher for the CNN than for the MLP
+(NOTES "Patch CNN: first runs on the development data (2026-12-04)").
+Almost every validation pixel there has training neighbours with the same
+label, and the CNN's overlapping windows can recognise the place. Here fold
+1 is made of whole blocks instead (data.yaml's block_size_km), so most
+validation pixels are kilometres from the nearest training pixel.
 
-A check only: development data, and the placeholder 50 km blocks (block
-size, buffer and repeats wait for the real data, NOTES 2026-12-02). run.py
-is not changed.
+A check only; run.py is not changed. Its results in NOTES "One blocked
+fold: logistic regression, MLP and CNN (2026-12-04)" came from the
+development data and 50 km blocks; a rerun gives the real data's.
 
 Run it line by line with Shift+Enter (console starts in the repo root), or all
-at once (about 20 minutes) with:
+at once (an hour or more on the laptop's CPU) with:
     pixi run python manual_zone/scratch/compare_mlp_cnn_blocked.py
 (as a whole script the plots are skipped unless you add plt.show()).
 """
@@ -21,53 +22,52 @@ import time
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import rioxarray
 import torch
-import yaml
 from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid, table_to_tensors
 from edf_dnn.data.blocks import (assign_block_folds, assign_blocks, distance_to_training_km,
                                  hold_out_test_blocks)
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.source import load_data_config
 from edf_dnn.data.splits import downsample
 from edf_dnn.models.cnn import PatchCNN
 from edf_dnn.models.mlp import FeedforwardTwo
 from edf_dnn.train.loop import choose_device, fit, predict_probabilities
 from edf_dnn.train.metrics import compute_metrics
+from edf_dnn.train.run import load_pixel_table
 
 # ---------------------------------------------------------------------------
 # 0. Settings
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
+config = load_data_config()   # configs/data.yaml: the real data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 device = choose_device("auto")
 
-# MLP: the best two-layer setting of the random-fold grid, with run.py's limits
+# MLP: the best two-layer setting of the random-fold grid on the development
+# data (the real data's grid hasn't run yet), with run.py's limits
 # (configs/experiments/mlp_two_layer.yaml)
 mlp_hidden_size, mlp_dropout, mlp_learning_rate, mlp_batch_size = 256, 0.1, 1e-3, 4096
 mlp_max_epochs, mlp_patience = 1000, 30
 
 # CNN: as in walkthrough_cnn.py, with batch 256 (compare_cnn_batch_size.py).
-# Patience 10, not 30: a CNN epoch is 434 weight updates, so 10 epochs are
-# 4,340 updates, already more than the MLP's 30 epochs x 28 = 840. At
-# about 50 s per epoch, 30 would add 25 minutes of waiting to every training.
+# Patience 10, not 30: at batch 256 a CNN epoch makes 16 times as many
+# weight updates as an MLP epoch at 4096, so 10 CNN epochs are already more
+# updates than the MLP's 30. And CNN epochs take minutes on the CPU, so 30
+# would add a lot of waiting to every training.
 patch_size, cnn_hidden_size, cnn_dropout, cnn_learning_rate, cnn_batch_size = 15, 128, 0.1, 1e-3, 256
 cnn_max_epochs, cnn_patience = 50, 10
 
 # ---------------------------------------------------------------------------
-# 1. Load, as always
+# 1. Load, as run.py does (the copy in data/ is checked against the source first)
 # ---------------------------------------------------------------------------
-stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", [target] + variables)
-template = rioxarray.open_rasterio(f"{config['data_dir']}/{config['future_raster']}")
-historical_data = to_pixel_table(crop_to_grid(stack, template))
-grid_shape = (template.rio.height, template.rio.width)
+historical_data = load_pixel_table(config)
+grid_shape = (config["grid"]["n_rows"], config["grid"]["n_columns"])
 
 # ---------------------------------------------------------------------------
 # 2. Blocked split: test blocks, then five folds of whole blocks; fold 1 validates
 # ---------------------------------------------------------------------------
-# The only change from the random split: whole 50 km squares go to the
+# The only change from the random split: whole square blocks go to the
 # test set and to each fold (data/blocks.py, as in verify_blocks.py)
 historical_data["block_id"] = assign_blocks(historical_data, config["block_size_km"])
 pool, test = hold_out_test_blocks(historical_data, target, config["test_fraction"], seed)
@@ -76,10 +76,10 @@ training, validation = pool[pool["fold"] != 1], pool[pool["fold"] == 1]
 print(len(training), len(validation), len(test))
 print(round(training[target].mean(), 3), round(validation[target].mean(), 3))   # similar burned shares
 
-# How far each validation pixel is from the nearest training pixel: 1 km at
-# a block's edge (a direct neighbour), 25 km in the middle of a lone block,
-# up to 50 km where validation blocks sit side by side (the maximum here).
-# On random folds almost every validation pixel had a training neighbour 1 km away.
+# How far each validation pixel is from the nearest training pixel: one
+# cell (1.2 km) at a block's edge (a direct neighbour), half a block in the
+# middle of a lone block, more where validation blocks sit side by side.
+# On random folds almost every validation pixel had a training neighbour one cell away.
 distance_km = distance_to_training_km(training, validation)
 print(distance_km.describe().round(1))
 
@@ -139,10 +139,13 @@ mlp_metrics = compute_metrics(mlp_predictions["label"], mlp_predictions["probabi
 cnn_metrics = compute_metrics(cnn_predictions["label"], cnn_predictions["probability"])
 print(pd.DataFrame({"MLP": mlp_metrics, "CNN": cnn_metrics}).round(3))
 
-# Random fold 1 (NOTES 2026-12-04; the CNN's after 30 epochs, without early
-# stopping). Different validation pixels, so compare the drops, not the
-# exact numbers: the bigger a model's drop, the more it relied on neighbours.
-roc_auc = pd.DataFrame({"random fold 1": {"MLP": 0.913, "CNN": 0.979},
+# Random fold 1, to fill in from runs on the real data: walkthrough_mlp.py
+# (MLP) and compare_cnn_batch_size.py (CNN, batch 256, after 30 epochs
+# without early stopping). Different validation pixels, so compare the
+# drops, not the exact numbers: the bigger a model's drop, the more it
+# relied on neighbours.
+random_fold_roc_auc = {"MLP": np.nan, "CNN": np.nan}
+roc_auc = pd.DataFrame({"random fold 1": random_fold_roc_auc,
                         "blocked fold 1": {"MLP": mlp_metrics["roc_auc"], "CNN": cnn_metrics["roc_auc"]}})
 roc_auc["drop"] = roc_auc["random fold 1"] - roc_auc["blocked fold 1"]
 print(roc_auc.round(3))
@@ -150,15 +153,17 @@ print(roc_auc.round(3))
 # ---------------------------------------------------------------------------
 # 7. ROC AUC by distance to the nearest training pixel
 # ---------------------------------------------------------------------------
-# Pixels at a block's edge still have training neighbours 1 km away; pixels
-# deep inside a block have none for kilometres. If a model leans on its
+# Pixels at a block's edge still have training neighbours one cell away;
+# pixels deep inside a block have none for kilometres. If a model leans on its
 # neighbours, its score falls with distance. Both models' predictions,
 # joined by cell_id, with each pixel's distance
 predictions = (mlp_predictions.rename(columns={"probability": "mlp"})
                .merge(cnn_predictions[["cell_id", "probability"]].rename(columns={"probability": "cnn"}),
                       on="cell_id")
                .merge(validation[["cell_id"]].join(distance_km), on="cell_id"))
-# The distance bins of verify_blocks.py, like cut() in R
+# The distance bins of verify_blocks.py, like cut() in R. Chosen for 50 km
+# blocks: with larger ones most pixels fall in the last bin, so revisit them
+# after verify_blocks.py on the real data
 predictions["distance_bin"] = pd.cut(predictions["distance_km"], [0, 1.5, 3, 5, 10, 25, np.inf])
 
 rows = []
@@ -185,8 +190,3 @@ axes[2].set(title="By distance to training", xlabel="km to the nearest training 
             ylabel="validation ROC AUC")
 axes[2].legend()
 plt.tight_layout()
-
-# Tidy up before exit, which avoids rioxarray's harmless shutdown message
-del stack, template
-import gc
-gc.collect()

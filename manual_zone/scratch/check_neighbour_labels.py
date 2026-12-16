@@ -1,10 +1,11 @@
 """How much does a validation pixel's neighbourhood give away on random folds?
 
-compare_cnn_batch_size.py scored ROC AUC 0.979 for the CNN on random fold 1,
-far above the MLP's 0.913 on the same fold. This is the check behind the explanation in
-NOTES (2026-12-04, "Patch CNN: first runs on the real data"): on random
+On the development data, compare_cnn_batch_size.py's CNN scored far above
+the MLP on random fold 1. This is the check behind the explanation in NOTES
+"Patch CNN: first runs on the development data (2026-12-04)": on random
 folds almost every validation pixel sits next to training pixels with the
-same label, and the CNN's window shows it their predictors.
+same label, and the CNN's window shows it their predictors. The numbers
+there came from the development data; a rerun gives the real data's.
 
 For each validation pixel of random fold 1, it counts the training pixels
 (the downsampled 50/50 set the networks train on) inside the 3 x 3 window
@@ -17,26 +18,23 @@ at once (about a minute) with:
 """
 
 import numpy as np
-import rioxarray
 import torch
-import yaml
 
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.source import load_data_config
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
+from edf_dnn.train.run import load_pixel_table
 
 # ---------------------------------------------------------------------------
 # 0. Settings
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
+config = load_data_config()   # configs/data.yaml: the real data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 
 # ---------------------------------------------------------------------------
-# 1. Load, as always
+# 1. Load, as run.py does (the copy in data/ is checked against the source first)
 # ---------------------------------------------------------------------------
-stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", [target] + variables)
-template = rioxarray.open_rasterio(f"{config['data_dir']}/{config['future_raster']}")
-historical_data = to_pixel_table(crop_to_grid(stack, template))
-n_rows, n_columns = template.rio.height, template.rio.width
+historical_data = load_pixel_table(config)
+n_rows, n_columns = config["grid"]["n_rows"], config["grid"]["n_columns"]
 
 # ---------------------------------------------------------------------------
 # 2. Random split, fold 1 validates, training pixels downsampled to 50/50
@@ -102,8 +100,3 @@ print("burned share of the training pixels:", round(balanced[target].mean(), 3))
 # ---------------------------------------------------------------------------
 # Two 15 x 15 windows one cell apart share 15 rows x 14 columns
 print(15 * 14, "of", 15 * 15, "cells shared")
-
-# Tidy up before exit, which avoids rioxarray's harmless shutdown message
-del stack, template
-import gc
-gc.collect()

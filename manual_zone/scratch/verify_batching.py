@@ -1,12 +1,15 @@
 """Patches on the real data: table_to_grid and PatchDataset, checked and timed.
 
 The real-data companion of reprex_patches.py. Run it line by line with
-Shift+Enter (console starts in the repo root), or all at once with:
+Shift+Enter (console starts in the repo root), or all at once (about 2.5
+minutes; up to 11 GB of memory) with:
     pixi run python manual_zone/scratch/verify_batching.py
 (as a whole script the plots are skipped unless you add plt.show()).
 
 No model here: this checks that the right numbers reach the CNN, and how long
-it takes to cut one epoch of patches.
+it takes to cut one epoch of patches. Its results in NOTES ("`verify_batching.py`
+on the development data", 2026-12-02) came from the development data; a rerun
+gives the real data's.
 """
 
 import time
@@ -14,35 +17,32 @@ import time
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import rioxarray
 import torch
-import yaml
 from matplotlib.patches import Rectangle
 from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid, table_to_tensors
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.source import load_data_config
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
+from edf_dnn.train.run import load_pixel_table
 
 # ---------------------------------------------------------------------------
 # 1. Load and split, as in walkthrough_mlp.py: fold 1 validates
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
+config = load_data_config()                              # configs/data.yaml, the real data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
-stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", [target] + variables)
-template = rioxarray.open_rasterio(f"{config['data_dir']}/{config['future_raster']}")
-historical_data = to_pixel_table(crop_to_grid(stack, template))
+historical_data = load_pixel_table(config)               # as run.py reads it (source check first)
 
 pool, test = hold_out_test(historical_data, target, config["test_fraction"], seed)
 pool["fold"] = assign_folds(pool, target, config["n_folds"], seed)
 training, validation = pool[pool["fold"] != 1], pool[pool["fold"] == 1]
 scaler = MinMaxScaler().fit(training[variables])          # training pixels only, as for the MLP
 balanced = downsample(training, target, seed)
-print(len(historical_data), len(training), len(balanced), len(validation))
+print(len(historical_data), len(training), len(balanced), len(validation))   # 1,311,645 944,384 314,476 236,096
 
-# The grid the cell_ids count on: the future grid, like dim(r)[1:2] in terra
-grid_shape = (template.rio.height, template.rio.width)
-print(grid_shape)
+# The grid the cell_ids count on: the fixed grid in data.yaml, like dim(r)[1:2] in terra
+grid_shape = (config["grid"]["n_rows"], config["grid"]["n_columns"])
+print(grid_shape)                                         # (2306, 2281)
 
 # ---------------------------------------------------------------------------
 # 2. The predictor grid: every pixel's scaled values, back in its cell
@@ -50,13 +50,13 @@ print(grid_shape)
 # From the WHOLE table (training, validation and test pixels): a training
 # pixel's window may show a test pixel's predictors, never its label
 grid = table_to_grid(historical_data, variables, scaler, grid_shape)
-print(grid.shape)                                         # 25 variables + valid, on the grid
-print(round(grid.element_size() * grid.nelement() / 1e6))  # MB in memory
+print(grid.shape)                                         # (91, 2306, 2281): 90 variables + valid, on the grid
+print(round(grid.element_size() * grid.nelement() / 1e6))  # MB in memory: 1,915
 
 # The valid channel counts the pixels: one 1 per row of the table
 valid = grid[-1]
 print(int(valid.sum()) == len(historical_data))           # True
-print(round(valid.mean().item(), 3))                      # share of the grid with data
+print(round(valid.mean().item(), 3))                      # share of the grid with data: 0.249
 
 # Round trip: read every pixel back out of the grid by cell_id and compare
 # with the scaler applied to the table directly (what the MLP gets)
@@ -66,10 +66,10 @@ expected = torch.tensor(scaler.transform(historical_data[variables]), dtype=torc
 print(torch.equal(read_back, expected))                   # True
 
 # Pixels outside the training range scale outside 0-1, as for the MLP
-print(round(read_back.min().item(), 3), round(read_back.max().item(), 3))
+print(round(read_back.min().item(), 3), round(read_back.max().item(), 3))   # -0.168 1.058
 
 # ---------------------------------------------------------------------------
-# 3. How many windows reach beyond the study area?
+# 3. How many windows include cells without data?
 # ---------------------------------------------------------------------------
 # The share of valid cells in every 15 x 15 window is the focal mean of the
 # valid channel, like terra::focal(valid, w = 15, fun = "mean"), off-grid
@@ -81,17 +81,19 @@ valid_share = torch.nn.functional.avg_pool2d(valid[None, None], kernel_size=patc
                                              stride=1, padding=half)[0, 0]
 print(valid_share.shape)                                  # one value per cell of the grid
 window_share = pd.Series(valid_share.numpy().ravel()[cells - 1], index=historical_data.index)
-print(round((window_share < 1).mean(), 3))                # share of pixels whose window has a gap
+print(round((window_share < 1).mean(), 3))                # share of pixels whose window has a gap: 0.848
+# (most windows include water or a cell under 20% forest, so the valid channel matters)
 print(window_share.describe().round(3))
 
 # ---------------------------------------------------------------------------
 # 4. Three validation pixels and their windows, on the map
 # ---------------------------------------------------------------------------
-# A burned and an unburned pixel with a full window, and a pixel on the edge
-# of the study area with about half its window empty. Empty cells here are
-# outside the study area (the reprex's sea and lake were made up). The edge
+# A burned and an unburned pixel with a full window, and a pixel with about
+# half its window empty. Empty cells here are cells without a row in the
+# table: outside the ABoVE domain, water and cells under 20% forest (the
+# colleague's mask), and the gaps where tcc has no data. The half-empty
 # pixel is taken at least half a patch from the grid's border, so its empty
-# cells are the study area's edge, not the grid padding.
+# cells are cells without data, not the grid padding.
 validation_share = window_share.loc[validation.index]
 validation_rows, validation_columns = np.divmod(validation["cell_id"].to_numpy() - 1, grid_shape[1])
 inside_grid = ((validation_rows >= half) & (validation_rows < grid_shape[0] - half)
@@ -109,21 +111,21 @@ picked_rows, picked_columns = np.divmod(picked["cell_id"].to_numpy() - 1, grid_s
 
 # The map: elevation where there are data, blank elsewhere, with each
 # pixel's window drawn as a square
-elevation_channel = variables.index("elevation_1km")
+elevation_channel = variables.index("Elevation")
 plt.figure(figsize=(8, 7))
 plt.imshow(np.where(valid.numpy() == 1, grid[elevation_channel].numpy(), np.nan), cmap="terrain")
-plt.colorbar(label="elevation_1km (scaled 0-1)")
+plt.colorbar(label="Elevation (scaled 0-1)")
 for row, column, colour in zip(picked_rows, picked_columns, ["red", "blue", "black"]):
     plt.gca().add_patch(Rectangle((column - half - 0.5, row - half - 0.5), patch_size, patch_size,
                                   fill=False, edgecolor=colour, linewidth=2))
-plt.title("Validation pixels: burned (red), unburned (blue), study-area edge (black)")
+plt.title("Validation pixels: burned (red), unburned (blue), half-empty window (black)")
 
 # The windows themselves, cut by PatchDataset: three channels per pixel.
 # Missing cells are 0 in every variable; the valid channel says which ones.
 dataset = PatchDataset(grid, picked, patch_size, target)
 patches, labels, cell_ids = dataset[[0, 1, 2]]
-print(patches.shape)                                      # (3 pixels, 26 channels, 15, 15)
-shown = {"elevation_1km": elevation_channel,
+print(patches.shape)                                      # (3 pixels, 91 channels, 15, 15)
+shown = {"Elevation": elevation_channel,
          "fwi_summer_mean": variables.index("fwi_summer_mean"),
          "valid": len(variables)}
 fig, axes = plt.subplots(3, 3, figsize=(9, 9))
@@ -148,7 +150,11 @@ features, mlp_labels, mlp_cell_ids = table_to_tensors(validation, variables, sca
 validation_patches = PatchDataset(grid, validation, patch_size, target)
 centres, patch_labels, patch_cell_ids = [], [], []
 for patches, labels, cell_ids in batch_loader(validation_patches, batch_size=4096, shuffle=False):
-    centres.append(patches[:, :, half, half])               # every channel at the centre
+    # Every channel at the centre. .clone() copies those values out: a slice
+    # alone is a view, which keeps its whole batch of patches in memory, and
+    # all the batches together would take 19 GB (R copies on slicing, so has
+    # no such trap)
+    centres.append(patches[:, :, half, half].clone())
     patch_labels.append(labels)
     patch_cell_ids.append(cell_ids)
 centres = torch.cat(centres)                               # like do.call(rbind, ...)
@@ -165,6 +171,9 @@ print(torch.equal(torch.cat(patch_labels), mlp_labels),
 # will be timed in the one-fold walkthrough.
 torch.manual_seed(seed)
 batch_size = 256
+# Each PatchDataset holds its own padded copy of the grid (about 2 GB on the
+# real data): free the ones above before cutting new ones, like rm() in R
+del dataset, validation_patches, read_back, expected
 
 start = time.perf_counter()
 for features, labels, cell_ids in batch_loader(table_to_tensors(balanced, variables, scaler, target),
@@ -178,3 +187,6 @@ for size in [9, 15, 25]:
     for patches, labels, cell_ids in batch_loader(training_patches, batch_size, shuffle=True):
         pass
     print("patch", size, tuple(patches.shape[1:]), round(time.perf_counter() - start, 1), "s")
+    del training_patches                                  # its padded grid, before the next size's
+# About 1 s for the pixels; 10, 18 and 57 s for patches 9, 15 and 25 (2026-12-16,
+# with a training run going at the same time)

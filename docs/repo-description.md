@@ -12,7 +12,6 @@ EDF-DNN/
 ├── pyproject.toml          makes src/edf_dnn importable as `edf_dnn`; pytest settings
 ├── configs/                settings, not code
 │   ├── data.yaml           the data: file, grid, variables, fold settings (shared by all runs)
-│   ├── data_dev.yaml       the old development data, for the scratch scripts that used it (to be retired)
 │   └── experiments/        one YAML per experiment: model and hyperparameters
 │                           (mlp_single, mlp_two_layer, mlp_tapered; dev_quick for building code only)
 ├── src/edf_dnn/            all the real code
@@ -25,11 +24,12 @@ EDF-DNN/
 │                              scratch_* folders from scratch scripts
 ├── cluster_jobs/           job scripts for the NCAR cluster
 ├── reports/                Quarto .qmd reports
-├── data/        (gitignored)  input data: the historical table (CSV); old development files
+├── data/        (gitignored)  input data: a checked copy of the historical table (CSV)
 ├── docs/                   notes, TODO, plan, runbook, this file, glossary
 └── manual_zone/            my area
-    ├── reference/          old geocomp-2025 code, read-only, deleted once ported
-    └── scratch/            learning and verification mini scripts
+    ├── scratch/            learning and verification mini scripts, on the real data
+    ├── artifacts/          reference diagrams (CNN, MLP, U-Net)
+    └── lora/               the colleague's model report (PDF)
 ```
 
 Files in `src/` that only contain a docstring are skeletons: the docstring
@@ -41,7 +41,7 @@ says what will go there.
 |---|---|
 | `data/source.py` | The historical table's source (the colleague's file on the network drive) and the copy in `data/` that runs read: every read checks the copy's size and modified time against the source, and stops if they differ (`pixi run check-data`) |
 | `data/explore.py` | Explores the historical table as the file has it: per-column summaries and flags, columns checked against `data.yaml`, correlated predictor pairs, histograms, a map of the cells with a row; into `runs/explore_data/` (`pixi run explore`, after every update of the source) |
-| `data/grid.py` | Reads the point table (`read_pixel_table`): only the configured columns, `cell_id` from x/y on the grid fixed in `data.yaml`, aspect as east and north components; refuses points that don't fit the grid and missing values. Development data only, until retired: opens rasters, selects bands by name, crops to the future grid (`open_stack`, `crop_to_grid`, `to_pixel_table`) |
+| `data/grid.py` | Reads the point table (`read_pixel_table`): only the configured columns, `cell_id` from x/y on the grid fixed in `data.yaml`, aspect as east and north components; refuses points that don't fit the grid and missing values. |
 | `data/splits.py` | Which pixels are used for what: held-out test set, cross-validation folds (random, stratified), downsampling |
 | `data/blocks.py` | Spatial blocks: test blocks, block folds and distance to training (not yet used by `run.py`) |
 | `data/normalise.py` | Save and load the `MinMaxScaler` fitted on training pixels (`scaler.pkl` in each run) |
@@ -77,8 +77,8 @@ allowed to see.
 - **`tests/`**: small automated checks on tiny made-up data, run with
   `pixi run test`. If they pass, the code still does what it promised.
 - **`manual_zone/`**: mine. `scratch/` holds scripts for stepping through code
-  line by line and checking it on the real data; `reference/` holds the old
-  code we port from.
+  line by line and checking it on the real data; `artifacts/` holds
+  reference diagrams; `lora/` the colleague's model report.
 
 ## How a training run flows
 

@@ -142,20 +142,21 @@ pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --fi
 ## Checking the pipeline step by step
 
 Scripts in `manual_zone/scratch/`, in pipeline order, to step through with
-Shift+Enter. The first reads the real data. The rest still read the old
-development data (`configs/data_dev.yaml`), which produced the NOTES numbers
-up to 2026-12-08, until they are regenerated on the real data (TODO).
+Shift+Enter. All read the real data through the source check (the network
+drive must be mounted). Run one at a time: reading the table takes about
+5 GB of memory, a patch script up to 11 GB, and two together have crashed
+WSL (NOTES 2026-12-16). Times are on the laptop's CPU.
 
-0. The real data's table: `reprex_cell_ids.py` (from a point's x/y to its `cell_id`, on a made-up 3 x 4 grid with a figure, then one real pixel); `verify_read_pixel_table.py` (the table read as `run.py` reads it: one pixel per row, `cell_id` and the x/y round trip, values matched by PointID, aspect's components, and a map of the cells with data; about 30 seconds, up to 9 GB of memory); `check_data_holes.py` (the three straight-edged holes up close on elevation, next to a lake; about 15 seconds)
-1. `verify_grid.py`: load the development rasters, crop to the future grid, pixel table
-2. `verify_splits.py`: test set, folds and downsampling, with maps
-3. `verify_normalise.py`: scaling (each variable on its own 0-1 scale)
-4. Batching: `reprex_batches.py` (mini-batches, on ten made-up pixels); `reprex_patches.py` (cutting CNN patches by hand, on a made-up 5 x 6 grid); `verify_batching.py` (patches on the real data: grid round trip, patches on the map, every validation patch centre against the MLP's features, epoch timing; about 30 seconds)
+0. The real data's table: `reprex_cell_ids.py` (from a point's x/y to its `cell_id`, on a made-up 3 x 4 grid with a figure, then one real pixel; a few seconds); `verify_read_pixel_table.py` (the table read as `run.py` reads it: one pixel per row, `cell_id` and the x/y round trip, values matched by PointID, aspect's components, and a map of the cells with data; under a minute); `check_data_holes.py` (the two straight-edged holes left, and the filled square, up close on elevation, next to a lake; about 20 seconds)
+1. `verify_grid.py`: inside `cell_ids_from_xy`, `aspect_components` and `read_pixel_table`, step by step, each compared with the function's own result (about 20 seconds)
+2. `verify_splits.py`: test set, folds and downsampling, with maps (about 40 seconds)
+3. `verify_normalise.py`: scaling (each variable on its own 0-1 scale; about 30 seconds)
+4. Batching: `reprex_batches.py` (mini-batches, on ten made-up pixels); `reprex_patches.py` (cutting CNN patches by hand, on a made-up 5 x 6 grid); `verify_batching.py` (patches on the real data: grid round trip, patches on the map, every validation patch centre against the MLP's features, epoch timing; about 2.5 minutes, up to 11 GB)
 5. `reprex_cnn_layers.py`: the CNN's building blocks on made-up numbers (a convolution checked by hand, padding and stride, pooling, where the centre pixel goes; a second); `reprex_cnn_learning.py`: the big picture (the patch is the predictors, the label is the centre pixel's), then a one-kernel CNN learning a hidden neighbourhood rule: random start, one learning step by hand, the learned kernel equals a logistic regression (about 15 seconds)
-6. One fold, top to bottom: `walkthrough_mlp.py` (the whole MLP; about a minute); `walkthrough_cnn.py` (the same for the patch CNN, 5 epochs, timed, with what a grid search would cost on the laptop; about 5 minutes); `compare_cnn_batch_size.py` (CNN learning curves at batch size 256 and 4096, 30 epochs each; about an hour); `check_neighbour_labels.py` (why random folds flatter the CNN: training labels around each validation pixel; about a minute); `compare_mlp_cnn_blocked.py` (MLP and CNN on one fold of whole 50 km blocks, with ROC AUC by distance to the nearest training pixel; about 20 minutes); `compare_models_blocked_cv.py` (all five blocked folds: logistic regression, the MLP and four CNN variants, plus the weekend additions: training seeds, patch 3, CNN head and dropout, the MLP grid; distance curve and scores at a buffer d from the saved predictions in `runs/scratch_blocked_cv/`; about 9 hours in all, resumes where it stopped; the imports, section 0 and section 3 alone re-read the results)
-7. `verify_training.py`: training numbers against known answers (loss at start, memorising 64 pixels, logistic-regression baseline, early stopping; about 3 minutes)
-8. `verify_run.py`: a finished run folder's files against each other and the data (`runs/dev_quick/` by default; about 15 seconds)
-9. `verify_blocks.py`: the prototype of `data/blocks.py`, written before the package had it: blocks, test blocks and folds with maps, distance to the nearest training pixel, three block sizes compared (about 30 seconds). It has its own copies of the functions (no `offset_km`), so to check the package on the real data, switch it to import from `edf_dnn.data.blocks` first
+6. One fold, top to bottom: `walkthrough_mlp.py` (the whole MLP: `run.py`'s fold 1 by hand, the same numbers as `runs/dev_quick`; about 2 minutes); `walkthrough_cnn.py` (the same for the patch CNN, 5 epochs, timed, with what a grid search would cost on the laptop; about 13 minutes, 134 s per epoch at patch 15); `check_neighbour_labels.py` (why random folds flatter the CNN: training labels around each validation pixel; about a minute). Not rerun in full on the real data yet (hours each; their loading and setup checked): `compare_cnn_batch_size.py` (CNN learning curves at batch size 256 and 4096); `compare_mlp_cnn_blocked.py` (MLP and CNN on one fold of whole blocks, with ROC AUC by distance to the nearest training pixel); `compare_models_blocked_cv.py` (all five blocked folds: logistic regression, the MLP and CNN variants; distance curve and scores at a buffer d from the saved predictions in `runs/scratch_blocked_cv/`; resumes where it stopped, and refuses to resume if the data file, block size or variables changed). Their distance bins were chosen for 50 km blocks: revisit at 200 km
+7. `verify_training.py`: training numbers against known answers (loss at start, memorising 64 pixels, logistic-regression baseline, early stopping; about 4 minutes)
+8. `verify_run.py`: a finished run folder's files against each other and the data (`runs/dev_quick/` by default; about 30 seconds)
+9. `verify_blocks.py`: the prototype of `data/blocks.py`, written before the package had it: blocks, test blocks and folds with maps, distance to the nearest training pixel, three block sizes compared (about 2 minutes). It has its own copies of the functions (no `offset_km`), so to check the package on the real data, switch it to import from `edf_dnn.data.blocks` first, and add 200 km to its sizes (next step)
 
 The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 
@@ -165,9 +166,9 @@ The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 |---|---|
 | `str(x)` / print | `x` (just type the name) |
 | `dim(x)` | `x.shape` |
-| `names(r)` (raster) | `stack.band.values` |
-| `r[["tcc"]]` | `stack.sel(band="tcc")` |
-| `plot(r[["tcc"]])` | `stack.sel(band="tcc").plot()` |
+| `names(df)` | `df.columns` |
+| `df[["tcc_mean"]]` | `df["tcc_mean"]` |
+| `hist(df$tcc_mean)` | `df["tcc_mean"].hist()` |
 | `head(df)` | `df.head()` |
 | `readr::read_csv(f, col_select = c(a, b))` | `pd.read_csv(f, usecols=["a", "b"], engine="pyarrow")` |
 | `terra::cellFromXY(r, xy)` | `cell_ids_from_xy(x, y, grid)` (`edf_dnn.data.grid`) |
@@ -176,8 +177,3 @@ The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 | `?fun` | `fun?` (IPython) |
 | `ls()` | `%whos` (IPython) |
 | `x[1]` | `x[0]` (Python counts from 0) |
-
-## Known harmless messages
-
-- `Error in sys.excepthook: Original exception was:` with nothing after it,
-  when a script using rioxarray exits. Data are fine. See NOTES.md.

@@ -2,17 +2,20 @@
 
 The MLPs use 4096: on the CPU, small batches made an MLP epoch much slower,
 because handing out a batch cost more than the tiny network's arithmetic.
-The CNN does about 100 times more arithmetic per pixel, so that overhead
-hardly matters: an epoch takes about the same time at 256 as at 4096
-(timed before writing this). What differs is the number of weight
-updates: 434 per epoch at 256, 28 at 4096. More, smaller steps usually
-learn faster per epoch; this script checks it on fold 1.
+The CNN does far more arithmetic per pixel, so that overhead hardly
+matters: an epoch takes about the same time at 256 as at 4096 (timed on the
+development data). What differs is the number of weight updates per epoch:
+the training pixels / the batch size, rounded up, so 16 times as many at
+256. More, smaller steps usually learn faster per epoch; this script checks
+it on fold 1. Its results in NOTES "Patch CNN: first runs on the
+development data (2026-12-04)" came from the development data; a rerun
+gives the real data's.
 
 Both runs start from the same weights (same seed) and use the same
 learning rate, so the batch size is the only difference.
 
 Run it line by line with Shift+Enter (console starts in the repo root), or all
-at once (about an hour: 30 epochs per batch size) with:
+at once (hours on the laptop's CPU: 30 epochs per batch size) with:
     pixi run python manual_zone/scratch/compare_cnn_batch_size.py
 (as a whole script the plot is skipped unless you add plt.show()).
 """
@@ -21,30 +24,27 @@ import time
 
 import matplotlib.pyplot as plt
 import pandas as pd
-import rioxarray
 import torch
-import yaml
 from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.source import load_data_config
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 from edf_dnn.models.cnn import PatchCNN
 from edf_dnn.train.loop import choose_device, fit
+from edf_dnn.train.run import load_pixel_table
 
 # ---------------------------------------------------------------------------
 # 0. Fold 1, its grid and patches, as in walkthrough_cnn.py
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
+config = load_data_config()   # configs/data.yaml: the real data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 patch_size, hidden_size, dropout, learning_rate = 15, 128, 0.1, 1e-3
 epochs = 30          # no early stopping: patience = epochs, so every curve runs to the end
 device = choose_device("auto")
 
-stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", [target] + variables)
-template = rioxarray.open_rasterio(f"{config['data_dir']}/{config['future_raster']}")
-historical_data = to_pixel_table(crop_to_grid(stack, template))
-grid_shape = (template.rio.height, template.rio.width)
+historical_data = load_pixel_table(config)   # the copy in data/, checked against the source first
+grid_shape = (config["grid"]["n_rows"], config["grid"]["n_columns"])
 
 pool, test = hold_out_test(historical_data, target, config["test_fraction"], seed)
 pool["fold"] = assign_folds(pool, target, config["n_folds"], seed)
@@ -109,8 +109,3 @@ axes[2].set(xlabel="weight updates", ylabel="validation ROC AUC", xscale="log")
 for axis in axes:
     axis.legend()
 plt.tight_layout()
-
-# Tidy up before exit, which avoids rioxarray's harmless shutdown message
-del stack, template
-import gc
-gc.collect()

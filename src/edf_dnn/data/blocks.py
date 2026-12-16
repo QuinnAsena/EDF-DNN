@@ -68,7 +68,7 @@ def hold_out_test_blocks(table, target, test_fraction, seed):
 
     The blocks are dealt into round(1 / test_fraction) groups and the first
     group becomes the test set, so with whole blocks the test share is close
-    to, not exactly, test_fraction (9.9% for 0.1 on the development data).
+    to, not exactly, test_fraction.
 
     Returns
     -------

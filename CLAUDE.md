@@ -41,14 +41,14 @@ experiments and reference code.
 | `src/edf_dnn/models/` | architectures; all return raw logits |
 | `src/edf_dnn/train/` | training loop, metrics, `run.py` entry point |
 | `src/edf_dnn/predict.py` | trained run -> future burn-probability GeoTIFF |
-| `configs/` | `data.yaml` (the data, shared by every run) and one YAML per experiment; `data_dev.yaml` only for scratch scripts on the old development data, until it is retired |
+| `configs/` | `data.yaml` (the data, shared by every run) and one YAML per experiment |
 | `tests/` | pytest on tiny synthetic data |
 | `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints (its log beside it); `scratch_*` folders hold scratch-script results |
 | `cluster_jobs/` | PBS scripts for Casper/Derecho |
 | `reports/` | Quarto output; reads only from `runs/` |
-| `data/` | gitignored; input data: a copy of the historical table `model_ds_2010_2024.csv`, made from Windows. The definitive file is the colleague's on the network drive (`source_dir` in `data.yaml`); every read checks the copy against it. Also the old development files, until retired |
+| `data/` | gitignored; input data: a copy of the historical table `model_ds_2010_2024.csv`, made from Windows. The definitive file is the colleague's on the network drive (`source_dir` in `data.yaml`); every read checks the copy against it |
 | `docs/` | NOTES, TODO, plan snapshot, runbook, repo description, ML glossary |
-| `manual_zone/` | the user's area: `reference/` (old geocomp-2025 code, read-only, for porting) and `scratch/` (learning and verification scripts) |
+| `manual_zone/` | the user's area: `scratch/` (learning and verification scripts, on the real data), `artifacts/` (reference diagrams), `lora/` (the colleague's model report) |
 
 ## Conventions
 

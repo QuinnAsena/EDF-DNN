@@ -40,6 +40,7 @@ import yaml
 from matplotlib.patches import FancyBboxPatch
 from torch import nn
 
+from edf_dnn.data.source import historical_table_path, load_data_config
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 from edf_dnn.models.cnn import CentreContextCNN, PatchCNN
 from edf_dnn.models.mlp import FeedforwardSingle, FeedforwardTapered, FeedforwardTwo
@@ -48,7 +49,7 @@ from edf_dnn.train.run import grid_settings
 # ---------------------------------------------------------------------------
 # 1. Settings: from the configs where they exist
 # ---------------------------------------------------------------------------
-data = yaml.safe_load(open("configs/data.yaml"))
+data = load_data_config()                      # configs/data.yaml
 experiment = yaml.safe_load(open("configs/experiments/mlp_two_layer.yaml"))
 target, seed = data["target"], data["random_seed"]
 n_variables = len(data["variables"])
@@ -70,11 +71,11 @@ torch.manual_seed(seed)
 # ---------------------------------------------------------------------------
 # 2. The real pixel counts, from run.py's own split functions
 # ---------------------------------------------------------------------------
-# Only the label column is needed to count, so only it is read (7 s instead
-# of the whole 1.8 GB table). The splits are the same as run.py's: the same
-# functions, the same seed, the same row order
-labels = pd.read_csv(Path(data["data_dir"]) / data["historical_table"], usecols=[target],
-                     engine="pyarrow")
+# Only the label column is needed to count, so only it is read, from the
+# copy in data/ once checked against the source (historical_table_path).
+# The splits are the same as run.py's: the same functions, the same seed,
+# the same row order
+labels = pd.read_csv(historical_table_path(data), usecols=[target], engine="pyarrow")
 pool, test = hold_out_test(labels, target, data["test_fraction"], seed)
 pool["fold"] = assign_folds(pool, target, data["n_folds"], seed)
 training = pool[pool["fold"] != 1]        # fold 1 as the example: folds 2-5 train

@@ -119,14 +119,14 @@ except ValueError as error:
 real_grid = yaml.safe_load(open("configs/data.yaml"))["grid"]
 print(real_grid)                                       # 1200 m cells, 2306 rows x 2281 columns
 # The first pixel of the real table (verify_read_pixel_table.py, section 1):
-# x = -2412107.8015, y = 4331912.7257
-x, y = -2412107.8015, 4331912.7257
+# x = -2403707.8015, y = 4329512.7257
+x, y = -2403707.8015, 4329512.7257
 column = (x - real_grid["x_first_column"]) / real_grid["cell_size_m"]
 row = (real_grid["y_top_row"] - y) / real_grid["cell_size_m"]
-print(column, row)                                     # 548.0 0.0: the top row, 548 columns in
-print(int(row) * real_grid["n_columns"] + int(column) + 1)   # 549
-print(cell_ids_from_xy([x], [y], real_grid))           # [549]
-# The top row's first 548 cells have no point (outside the domain or not
-# forest), so the first pixel in cell order is cell 549. cell_id counts
+print(column, row)                                     # 555.0 2.0: the third row, 555 columns in
+print(int(row) * real_grid["n_columns"] + int(column) + 1)   # 5118
+print(cell_ids_from_xy([x], [y], real_grid))           # [5118]
+# The first 5,117 cells have no point (outside the domain, or under 20%
+# forest), so the first pixel in cell order is cell 5118. cell_id counts
 # every cell of the rectangle, with data or not, so a cell keeps its number
 # whatever is removed around it

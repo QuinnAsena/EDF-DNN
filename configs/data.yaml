@@ -1,7 +1,5 @@
 # configs/data.yaml — shared data settings used by every experiment.
 # Read by train/run.py, and copied into every run folder.
-# The development data's settings (geocomp-2025 rasters, 25 variables) are
-# in data_dev.yaml, for the scratch scripts that used them.
 
 # Where the input files are. The definitive historical table is the
 # colleague's, on the network drive: Z:\personal_storage\lora_storage\
@@ -44,126 +42,94 @@ carry_along:
   - NA_L3NAME      # Level III ecoregion (32 of them): region experiments, spatial folds
   - prop_burned    # burned share of the cell: burned01's source, a possible target later
 
-# Predictors: all of them, as the team plans (125: the file's 124, with Aspect
-# as two). Selected by name, so the order here doesn't need to match the file.
-# Management variables (frac_Critical, frac_Full, frac_Modified) were dropped
-# by the colleague as poor predictors.
+# Predictors: all of the file's but the fire-weather sums (90: the file's
+# 124 less 35 sums, with Aspect as two). Selected by name, so the order here
+# doesn't need to match the file. Management variables (frac_Critical,
+# frac_Full, frac_Modified) were dropped by the colleague as poor predictors.
 variables:
-  # Fire weather (105): the seven parts of the Canadian Fire Weather Index
-  # System, each for the year, growing season, spring, autumn and summer,
-  # as mean, max and sum
+  # Fire weather (70): the seven parts of the Canadian Fire Weather Index
+  # System, each for the year, growing season (March to November), spring,
+  # autumn and summer, as mean and max. The file's 35 _sum columns are left
+  # out (the user, 2026-12-16): each is its _mean x the days in the season x
+  # 15 years in every pixel, so after min-max scaling it is the same column
+  # twice, and the colleague's model drops them too (NOTES 2026-12-16)
   # fwi: Fire Weather Index: overall fire intensity
   - fwi_annual_mean
   - fwi_annual_max
-  - fwi_annual_sum
   - fwi_growing_mean
   - fwi_growing_max
-  - fwi_growing_sum
   - fwi_spring_mean
   - fwi_spring_max
-  - fwi_spring_sum
   - fwi_autumn_mean
   - fwi_autumn_max
-  - fwi_autumn_sum
   - fwi_summer_mean
   - fwi_summer_max
-  - fwi_summer_sum
   # ffmc: Fine Fuel Moisture Code: litter and fine fuels
   - ffmc_annual_mean
   - ffmc_annual_max
-  - ffmc_annual_sum
   - ffmc_growing_mean
   - ffmc_growing_max
-  - ffmc_growing_sum
   - ffmc_spring_mean
   - ffmc_spring_max
-  - ffmc_spring_sum
   - ffmc_autumn_mean
   - ffmc_autumn_max
-  - ffmc_autumn_sum
   - ffmc_summer_mean
   - ffmc_summer_max
-  - ffmc_summer_sum
   # dmc: Duff Moisture Code: loosely packed organic layers
   - dmc_annual_mean
   - dmc_annual_max
-  - dmc_annual_sum
   - dmc_growing_mean
   - dmc_growing_max
-  - dmc_growing_sum
   - dmc_spring_mean
   - dmc_spring_max
-  - dmc_spring_sum
   - dmc_autumn_mean
   - dmc_autumn_max
-  - dmc_autumn_sum
   - dmc_summer_mean
   - dmc_summer_max
-  - dmc_summer_sum
   # dc: Drought Code: deep, compact organic layers
   - dc_annual_mean
   - dc_annual_max
-  - dc_annual_sum
   - dc_growing_mean
   - dc_growing_max
-  - dc_growing_sum
   - dc_spring_mean
   - dc_spring_max
-  - dc_spring_sum
   - dc_autumn_mean
   - dc_autumn_max
-  - dc_autumn_sum
   - dc_summer_mean
   - dc_summer_max
-  - dc_summer_sum
   # isi: Initial Spread Index: expected rate of spread
   - isi_annual_mean
   - isi_annual_max
-  - isi_annual_sum
   - isi_growing_mean
   - isi_growing_max
-  - isi_growing_sum
   - isi_spring_mean
   - isi_spring_max
-  - isi_spring_sum
   - isi_autumn_mean
   - isi_autumn_max
-  - isi_autumn_sum
   - isi_summer_mean
   - isi_summer_max
-  - isi_summer_sum
   # bui: Buildup Index: fuel available to burn
   - bui_annual_mean
   - bui_annual_max
-  - bui_annual_sum
   - bui_growing_mean
   - bui_growing_max
-  - bui_growing_sum
   - bui_spring_mean
   - bui_spring_max
-  - bui_spring_sum
   - bui_autumn_mean
   - bui_autumn_max
-  - bui_autumn_sum
   - bui_summer_mean
   - bui_summer_max
-  - bui_summer_sum
   # dsr: Daily Severity Rating: difficulty of control
   - dsr_annual_mean
   - dsr_annual_max
-  - dsr_annual_sum
   - dsr_growing_mean
   - dsr_growing_max
-  - dsr_growing_sum
   - dsr_spring_mean
   - dsr_spring_max
-  - dsr_spring_sum
   - dsr_autumn_mean
   - dsr_autumn_max
-  - dsr_autumn_sum
   - dsr_summer_mean
   - dsr_summer_max
-  - dsr_summer_sum
   # Vegetation (percent of the cell; tcc = tree canopy cover)
   - decid
   - evergreen
@@ -186,7 +152,7 @@ variables:
   # scaling would put them at opposite ends. So it is read from the file and
   # replaced on loading by its sine and cosine (aspect_components in
   # data/grid.py). terra codes flat cells as 90 (east): where Aspect is 90
-  # and Slope 0 (24,491 cells), both components are 0, no direction
+  # and Slope 0 (13,101 cells), both components are 0, no direction
   - aspect_east     # sin(Aspect): 1 east, -1 west
   - aspect_north    # cos(Aspect): 1 north, -1 south
   - Slope
@@ -203,4 +169,4 @@ n_folds: 5            # cross-validation folds: random and stratified for now
 random_seed: 1984
 
 # Spatial cross-validation (data/blocks.py)
-block_size_km: 50     # placeholder from the development data; to be tuned on the ABoVE domain
+block_size_km: 200    # the colleague's size, so our folds are comparable with her models (the user, 2026-12-16; NOTES 2026-12-16)

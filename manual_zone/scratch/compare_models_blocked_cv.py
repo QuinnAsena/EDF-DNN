@@ -1,11 +1,10 @@
 """Five blocked folds: logistic regression, the MLP and four CNN variants, with the distance curve.
 
-compare_mlp_cnn_blocked.py did fold 1 only: on held-out 50 km blocks the
-MLP and the CNN tied (ROC AUC 0.765 and 0.767), the CNN overfitting after
-its first epoch, and the networks' scores fell with distance to the nearest
-training pixel while the logistic regression's did not (NOTES 2026-12-04).
-One fold is noisy, so this runs all five, with three CNN variants that
-might overfit less:
+compare_mlp_cnn_blocked.py does fold 1 only. On the development data the
+MLP and the CNN tied there, the CNN overfitting after its first epoch, and
+the networks' scores fell with distance to the nearest training pixel while
+the logistic regression's did not (NOTES 2026-12-04). One fold is noisy, so
+this runs all five, with three CNN variants that might overfit less:
 
 - learning rate 1e-4 instead of 1e-3: smaller steps, so the best moment is
   not already over by the end of the first epoch
@@ -16,12 +15,18 @@ Every model sees the same blocks, folds, scaling and downsampling. The
 predictions are saved with each pixel's distance to the nearest training
 pixel, so the distance curve and the scores at a buffer d (NOTES
 2026-12-02, "Buffer on the validation side") come from the saved files
-without retraining: step 3 of the spatial-folds plan, on the development data.
+without retraining: step 3 of the spatial-folds plan.
 
-Weekend additions (2026-12-05), after the overnight results (NOTES
-2026-12-04, five blocked folds) showed no CNN clearly above the MLP. They
-are appended to the same list of models, so the overnight trainings are kept
-and only the new ones run:
+Its results in NOTES "Five blocked folds: logistic regression, MLP and four
+CNNs (2026-12-04)" and "Weekend additions: seeds, patch 3, CNN head and
+dropout, MLP grid on blocked folds (2026-12-05)" came from the development
+data and 50 km blocks; a rerun gives the real data's (data.yaml's blocks
+and variables).
+
+Weekend additions (2026-12-05), after the overnight results showed no CNN
+clearly above the MLP on the development data. They are appended to the
+same list of models, so a run with the first six done keeps them and only
+the new ones run:
 
 - the MLP and the patch-9 CNN again from two more training seeds (new
   starting weights, batch order and dropout; same folds and pixels): how
@@ -34,13 +39,14 @@ and only the new ones run:
   setting was picked on random folds; is it still the best on blocked
   folds? Then both networks are compared after tuning.
 
-The overnight run took 3.5 hours, the weekend additions 5.5 more.
 Results are saved after every model and fold in runs/scratch_blocked_cv/
 (gitignored), and a rerun skips what is already there, so a crash or a
 sleeping laptop loses one training at most. A rerun knows a training by
 its model name and fold only: to change a model's settings, give it a new
-name, or its old results are kept.
-Run with:
+name, or its old results are kept. The folder also records which data
+file, block size and variables its results came from (data_file.txt): a
+rerun with any of them changed stops, rather than mix old and new results.
+Run with (many hours on the laptop's CPU: overnight or a weekend):
     pixi run python manual_zone/scratch/compare_models_blocked_cv.py
 Section 3 only reads the saved files: to look again, run the imports,
 section 0 and section 3 (no loading or training).
@@ -52,9 +58,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import rioxarray
 import torch
-import yaml
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.preprocessing import MinMaxScaler
@@ -62,16 +66,17 @@ from sklearn.preprocessing import MinMaxScaler
 from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid, table_to_tensors
 from edf_dnn.data.blocks import (assign_block_folds, assign_blocks, distance_to_training_km,
                                  hold_out_test_blocks)
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.source import describe_file, historical_table_path, load_data_config
 from edf_dnn.data.splits import downsample
 from edf_dnn.models.cnn import PatchCNN
 from edf_dnn.models.mlp import FeedforwardTwo
 from edf_dnn.train.loop import choose_device, fit, predict_probabilities
+from edf_dnn.train.run import load_pixel_table
 
 # ---------------------------------------------------------------------------
 # 0. Settings
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
+config = load_data_config()   # configs/data.yaml: the real data
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 device = choose_device("auto")
 output = Path("runs/scratch_blocked_cv")
@@ -112,20 +117,30 @@ models = {
     "mlp_h256_d0.1_lr5e-4":   {"kind": "mlp", "learning_rate": 5e-4},
     "mlp_h256_d0.2_lr5e-4":   {"kind": "mlp", "learning_rate": 5e-4, "dropout": 0.2},
 }
-# MLP: its best random-fold setting, with run.py's limits (as in compare_mlp_cnn_blocked.py)
+# MLP: its best random-fold setting on the development data, with run.py's
+# limits (as in compare_mlp_cnn_blocked.py)
 mlp_hidden_size, mlp_dropout, mlp_batch_size = 256, 0.1, 4096
 mlp_max_epochs, mlp_patience = 1000, 30
-# CNN: as in compare_mlp_cnn_blocked.py; patience 10 CNN epochs = 4,340 weight updates
+# CNN: as in compare_mlp_cnn_blocked.py, which explains the patience of 10
 cnn_hidden_size, cnn_dropout, cnn_batch_size = 128, 0.1, 256
 cnn_max_epochs, cnn_patience = 50, 10
 
 # ---------------------------------------------------------------------------
 # 1. Load, then the blocked split: test blocks and five folds of whole blocks
 # ---------------------------------------------------------------------------
-stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", [target] + variables)
-template = rioxarray.open_rasterio(f"{config['data_dir']}/{config['future_raster']}")
-historical_data = to_pixel_table(crop_to_grid(stack, template))
-grid_shape = (template.rio.height, template.rio.width)
+# What the saved results come from. Resuming into a folder made from another
+# version of the file, another block size or other variables would mix two
+# sets of results, so that stops here: move the old folder away first
+data_used = (f"{historical_table_path(config).name}: {describe_file(historical_table_path(config))}; "
+             f"block_size_km {config['block_size_km']}; {len(variables)} variables")
+data_file = output / "data_file.txt"
+if data_file.exists() and data_file.read_text().strip() != data_used:
+    raise RuntimeError(f"{output} holds results from other data ({data_file.read_text().strip()}); "
+                       f"now: {data_used}. Move the folder away to start afresh")
+data_file.write_text(data_used + "\n")
+
+historical_data = load_pixel_table(config)   # the copy in data/, checked against the source first
+grid_shape = (config["grid"]["n_rows"], config["grid"]["n_columns"])
 
 historical_data["block_id"] = assign_blocks(historical_data, config["block_size_km"])
 pool, test = hold_out_test_blocks(historical_data, target, config["test_fraction"], seed)
@@ -271,7 +286,9 @@ print(results.pivot(index="model", columns="fold", values="roc_auc")
 # probabilities sit a little higher or lower overall. Pooled, a burned pixel
 # from one fold is ranked against an unburned pixel from another, which
 # costs a model whose folds differ in that way, and bins whose pixels come
-# unevenly from the folds (over 25 km) most of all.
+# unevenly from the folds (over 25 km on the development data) most of all.
+# The bins were chosen for 50 km blocks: with larger ones most pixels fall
+# in the last bin, so revisit them after verify_blocks.py on the real data
 predictions["distance_bin"] = pd.cut(predictions["distance_km"], [0, 1.5, 3, 5, 10, 25, np.inf])
 curve_rows = []
 for (name, fold, distance_bin), pixels in predictions.groupby(["model", "fold", "distance_bin"],
@@ -340,8 +357,3 @@ plt.xlabel("km to the nearest training pixel")
 plt.ylabel("validation ROC AUC (mean over five folds)")
 plt.legend()
 plt.tight_layout()
-
-# Tidy up before exit, which avoids rioxarray's harmless shutdown message
-del stack, template
-import gc
-gc.collect()

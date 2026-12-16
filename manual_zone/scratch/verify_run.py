@@ -13,18 +13,18 @@ saved numbers, or from the pixel table, and compares.
 Set run_dir to any finished run (e.g. runs/mlp_two_layer) to check it the same way.
 
 Run it line by line with Shift+Enter (console starts in the repo root), or all
-at once (about 15 seconds) with:  pixi run python manual_zone/scratch/verify_run.py
+at once (about a minute: it reads the real table) with:  pixi run python manual_zone/scratch/verify_run.py
 """
 
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import rioxarray
 import yaml
 
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.source import describe_file, historical_table_path, load_data_config
 from edf_dnn.train.metrics import compute_metrics
+from edf_dnn.train.run import load_pixel_table
 
 run_dir = Path("runs/dev_quick")
 
@@ -35,8 +35,12 @@ saved_config = yaml.safe_load(open(run_dir / "config.yaml"))
 experiment, data = saved_config["experiment"], saved_config["data"]
 # True while the config files are unchanged since the run
 print(experiment == yaml.safe_load(open(f"configs/experiments/{experiment['name']}.yaml")))
-print(data == yaml.safe_load(open("configs/data_dev.yaml")))   # a development-data run
+print(data == load_data_config())                       # True while configs/data.yaml is unchanged
 print((run_dir / "git_commit.txt").read_text())          # the commit, and whether files had changed
+# Which version of the historical table the run read, and the version there now:
+# the same size and modified time while the source hasn't been updated since
+print((run_dir / "data_file.txt").read_text())
+print(describe_file(historical_table_path(data)))        # also checks the copy against the source
 
 # The files run.py wrote, read back in; the sections below check them against each other
 splits =pd.read_csv(run_dir / "splits.csv")
@@ -44,13 +48,13 @@ folds = pd.read_csv(run_dir / "cv_folds.csv")             # one row per setting 
 results = pd.read_csv(run_dir / "cv_results.csv")         # one row per setting
 history = pd.read_csv(run_dir / "cv_history.csv")         # one row per setting, fold and epoch
 predictions = pd.read_parquet(run_dir / "cv_predictions.parquet")   # one row per setting and pool pixel
-print(len(splits), len(folds), len(results), len(history), len(predictions))   # dev_quick: 563475 5 1 100 507127
+print(len(splits), len(folds), len(results), len(history), len(predictions))   # dev_quick: 1311645 5 1 100 1180480
 target = data["target"]
 metrics = [name for name in folds.columns if name.startswith("validation_")]   # the 10 metric columns
 
 # splits (splits.csv): which group each historical pixel went into, written before any training.
-#   It has 563,475 rows with two columns: cell_id and split. 
-#   The split is test (56,348 pixels) or fold_1 to fold_5 (about 101,425 each).
+#   It has 1,311,645 rows with two columns: cell_id and split. 
+#   The split is test (131,165 pixels) or fold_1 to fold_5 (236,096 each).
 # folds (cv_folds.csv): one row per model trained during cross-validation,
 #   so one per setting and fold (5 rows here). Each row holds the hyperparameters, 
 #   the best epoch, the epochs run, the minutes taken, and the 10 validation metrics at the best epoch.
@@ -60,7 +64,7 @@ metrics = [name for name in folds.columns if name.startswith("validation_")]   #
 # history (cv_history.csv): the training curves. There's one row per setting, fold
 #  and epoch: 5 folds × 20 epochs = 100 rows. Each row has the training loss 
 #  and the 10 validation metrics for that epoch.
-# predictions (cv_predictions.parquet): one row per setting and pool pixel (507,127 rows).
+# predictions (cv_predictions.parquet): one row per setting and pool pixel (1,180,480 rows).
 #  Each row is the burn probability a pool pixel got from the one model that didn't train on it, with cell_id, label, setting and fold.
 
 # ---------------------------------------------------------------------------
@@ -82,11 +86,9 @@ for setting, one_setting in predictions.groupby("setting"):
 # ---------------------------------------------------------------------------
 # The labels travelled through tensors, shuffled batches and back; cell_id
 # travelled with them. If the two ever got separated, they would disagree here.
-# The development data's pixel table, the way run.py built it for this run
-# (run.py now reads the real data's CSV instead, with read_pixel_table)
-stack = open_stack(f"{data['data_dir']}/{data['historical_raster']}", [target] + data["variables"])
-template = rioxarray.open_rasterio(f"{data['data_dir']}/{data['future_raster']}")
-historical_data = to_pixel_table(crop_to_grid(stack, template))   # the same settings the run used
+# The pixel table, the way run.py built it for this run: the run's own saved
+# data settings, and the copy checked against the source first
+historical_data = load_pixel_table(data)
 labelled = predictions.merge(historical_data[["cell_id", target]], on="cell_id", how="left")   # like dplyr::left_join()
 print(len(labelled) == len(predictions))                  # True: one match per pixel
 print((labelled["label"] == labelled[target]).all())      # True
@@ -106,7 +108,7 @@ compared = folds.merge(recomputed, on=["setting", "fold"], suffixes=("_saved", "
 for name in metrics:
     print(name, np.allclose(compared[f"{name}_saved"], compared[f"{name}_recomputed"], rtol=0, atol=1e-9))   # True
 # Validation was scored at the real burned share, not the downsampled 50%
-print(folds["validation_burned_share"].round(3).tolist())   # 0.137 in every fold
+print(folds["validation_burned_share"].round(3).tolist())   # about 0.166 in every fold: the real burned share
 
 # ---------------------------------------------------------------------------
 # 5. Summary: cv_results.csv equals the fold results averaged by setting

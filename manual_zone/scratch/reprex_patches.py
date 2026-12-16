@@ -19,7 +19,7 @@ import pandas as pd
 import torch
 
 # ---------------------------------------------------------------------------
-# 1. A pixel table, as to_pixel_table would give it
+# 1. A pixel table, as read_pixel_table would give it
 # ---------------------------------------------------------------------------
 # The grid, in terra's cell order (row by row from the top-left, from 1):
 #    1  2  3  4  5  6

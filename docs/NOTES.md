@@ -1733,3 +1733,112 @@ source. 1 min 43 s, 6.4 GB peak memory.
   fit, but variable importance would be shared between the copies. Annual
   and growing-season values are nearly the same too (r 0.999-1.000). This
   also eases the 126 -> 32 squeeze worry (TODO, rungs 2 and 3).
+
+## Fire-weather sums dropped, 200 km blocks, the development data retired (2026-12-16)
+
+**The `_sum` columns, checked on the real data.** In every pixel, `_sum` =
+`_mean` x the days in the season x 15 years: annual 5,475 (365 x 15),
+growing season 4,125 (275 x 15), spring and summer 1,380 (92 x 15), autumn
+1,365 (91 x 15). The sum is the total of the daily values over 2010-2024,
+the mean their daily average. Two more exact relations: the growing season
+is spring + summer + autumn (March to November; `growing_sum` = the three
+seasons' sums to 1e-7), and `annual_max` = `growing_max` in every pixel
+(ISI: 99.98%), since the year's worst fire-weather day never falls in
+December to February.
+
+**The colleague's model** (`Model.qmd` and her report of 2026-12-11, on Z:
+and in `manual_zone/lora/`): random forest, XGBoost, logistic and
+elastic-net regression (tidymodels). The `_sum` columns are dropped and the
+other 70 fire-weather columns replaced by their first 50 principal
+components; `forest` and `ysb_min` dropped. Training: every burned pixel and
+as many unburned, sampled evenly from the spatial folds. Blocks: 200 km
+squares, 5 folds (fold 1 = the test set), assigned at random with burned
+counts balanced (`blockCV::cv_spatial`). In her first PCA (around line 237),
+`select(-any_of('_sum'))` removes nothing (`any_of()` matches whole
+column names), so that PCA still has the sums; the final refit (`grepl`)
+drops them.
+
+**Decisions (the user):**
+- **The 35 `_sum` columns are dropped** from `data.yaml`, as she does: after
+  min-max scaling each is its mean again. 90 variables, so 91 CNN channels.
+  The annual maxima and the growing-season columns stay: a network handles
+  correlated inputs, and a PCA would be one more step to justify.
+- **Blocks of 200 km**, her size, replacing the 50 km placeholder, so our
+  folds are comparable with her models. Her size comes from
+  `blockCV::cv_spatial_autocor` on the label raster (burned share and
+  burned yes/no): an effective range of 99-173 km, moving with the sample
+  size. Two caveats, for when the distance curve is read: the range of the
+  label includes the broad fire-regime pattern that the predictors are
+  there to explain, while what leaks in cross-validation is the part they
+  don't, usually much shorter; and holding out whole regions tests
+  prediction in new places, a harder question than ours (the same pixels,
+  a new climate; NOTES 2026-12-02). So 200 km is on the safe side, as the
+  team also says ("very conservative"). On our pixels (`blocks.py`, 5 folds,
+  seed 1984):
+
+  | Block size | Blocks with pixels | Burned share, 5 folds | Fold 1: median distance to training | >= 5 km | >= 20 km |
+  |---|---|---|---|---|---|
+  | 50 km | 1,216 | 16.6-16.7% | 10 km | 72% | 14% |
+  | 100 km | 336 | 16.4-16.9% | 18 km | 85% | 45% |
+  | 200 km | 103 | 15.1-18.2% | 34 km | 92% | 68% |
+
+  About 20 blocks per fold at 200 km, so the burned share varies between
+  folds and repeats (TODO, `run.py` (b)) matter most at this size; a
+  distance cutoff d removes few validation pixels.
+- **The forest >= 20% cut is intended**: the colleague's correction.
+- **PointID's off-by-one** (the CSV from 0, her raster from 1): she suspects
+  0- vs 1-based indexing too. No effect on us: positions come from x/y.
+- **Calibration**: her report (p. 27) shows predicted probabilities above the
+  observed burn rate in every bin, as training on 1:1 data does. The
+  textbook correction (NOTES 2026-11-19) over-corrects her bins (0.447 ->
+  about 0.14, observed 0.27). Decide from our own curves, once our runs
+  exist (TODO).
+
+**Step D: the development data retired.** The four development files in
+`data/` and the run folders made from them (`dev_quick`, `mlp_two_layer`,
+`scratch_blocked_cv`), plus two scratch-output folders from the previous
+version of the real file (`scratch_read_pixel_table`,
+`scratch_model_figures`), moved out of the repo to
+`~/edf_dnn_retired_2026-12-16/` (gitignored, so not in git; the user deletes
+it when happy). Deleted (in git history): `configs/data_dev.yaml`, the
+raster readers `open_stack`, `crop_to_grid`, `to_pixel_table` in
+`data/grid.py` with their 13 tests (169 -> 156), and
+`manual_zone/reference/` (the geocomp-2025 code, ported). All scratch
+scripts now read the real data through `load_pixel_table` or
+`historical_table_path`, so the source check applies to them too.
+
+**What the conversion turned up** (each scratch script rerun on the real
+data, or its loading and setup sections where the full run takes hours):
+- **Holes in the patches: 84.8% of pixels have at least one cell without
+  data in their 15 x 15 window** (`verify_batching.py`; 10.7% on the
+  development data). Only cells with forest >= 20% have a row, so lakes,
+  wetlands and open ground leave many small holes, and the valid channel
+  now carries real information. 24.9% of the grid's cells have data.
+- **The square hole is filled** in the update of 2026-12-10; the two tilted
+  rectangles and the north-east notch remain (`check_data_holes.py`).
+- **Memory.** `verify_batching.py` peaked at 28.9 GB on this 29 GB machine,
+  which most likely took WSL down on 2026-12-16 (helpers loading the table
+  at the same time): it kept each validation patch's centre as a view
+  (`patches[:, :, half, half]`), and a view keeps its whole batch alive, so
+  every validation patch stayed in memory (19.3 GB). A `.clone()` keeps only
+  the centre: peak 10.8 GB. `loop.py`'s predictions are new tensors, so
+  training doesn't have this problem. Reading the table peaks at about 5 GB
+  now (90 variables); a patch-CNN script at 9-10 GB. Run one real-data job
+  at a time.
+- **Random folds still leak, as on the development data**
+  (`check_neighbour_labels.py`): 98.9% of burned validation pixels on
+  random fold 1 touch a burned training pixel; 95.1% of the training
+  pixels in a validation pixel's 3 x 3 window share its label.
+- **`run.py` runs end to end on the real data** (`dev_quick`, random folds,
+  20 epochs: about 2.4 minutes per fold). It empties the run folder before
+  it reads the data, so with `overwrite: true` an unmounted drive deleted
+  the previous run (TODO, audit fixes).
+- After downsampling, 79 of the 90 scaled variables no longer reach both 0
+  and 1 in the training pixels (`verify_normalise.py`): expected, since the
+  scaler is fitted on the whole training fold first.
+- Timings on the real data (laptop CPU): an MLP epoch at batch 4096 about
+  6 s (`dev_quick`, 20 epochs per fold in about 2 minutes); a patch-15 CNN
+  epoch at batch 256, 134 s (`walkthrough_cnn.py`: ROC AUC 0.883 after 5
+  epochs on random fold 1, against the MLP's 0.853 after 20, the random-fold
+  leak again); a patch-9 CNN epoch about a minute. An 8-setting CNN grid at
+  patch 15 would take 36 hours at 20 epochs per training.

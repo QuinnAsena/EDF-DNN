@@ -10,35 +10,32 @@ Networks", http://karpathy.github.io/2019/04/25/recipe/):
 4. Early stopping on the real data: best epoch, stop epoch, restored weights
 
 Run it line by line with Shift+Enter (console starts in the repo root), or all
-at once (about 3 minutes) with:  pixi run python manual_zone/scratch/verify_training.py
+at once (about 4 minutes) with:  pixi run python manual_zone/scratch/verify_training.py
 (as a whole script the plot is skipped unless you add plt.show()).
 """
 
 import matplotlib.pyplot as plt
 import numpy as np
-import rioxarray
 import torch
-import yaml
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import batch_loader, table_to_tensors
-from edf_dnn.data.grid import crop_to_grid, open_stack, to_pixel_table
+from edf_dnn.data.source import load_data_config
 from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
 from edf_dnn.models.mlp import FeedforwardTwo
 from edf_dnn.train.loop import choose_device, fit, predict_probabilities, train_one_epoch
 from edf_dnn.train.metrics import compute_metrics
+from edf_dnn.train.run import load_pixel_table
 
 # ---------------------------------------------------------------------------
 # 0. Fold 1, scaled and downsampled, as run.py's train_one_fold does it
 # ---------------------------------------------------------------------------
-config = yaml.safe_load(open("configs/data_dev.yaml"))   # the development data
+config = load_data_config()                             # configs/data.yaml, as a dictionary
 target, variables, seed = config["target"], config["variables"], config["random_seed"]
 device = choose_device("auto")
 
-stack = open_stack(f"{config['data_dir']}/{config['historical_raster']}", [target] + variables)
-template = rioxarray.open_rasterio(f"{config['data_dir']}/{config['future_raster']}")
-historical_data = to_pixel_table(crop_to_grid(stack, template))
+historical_data = load_pixel_table(config)              # as run.py reads it, copy checked against the source
 pool, test = hold_out_test(historical_data, target, config["test_fraction"], seed)
 pool["fold"] = assign_folds(pool, target, config["n_folds"], seed)
 training, validation = pool[pool["fold"] != 1], pool[pool["fold"] == 1]
@@ -64,13 +61,13 @@ model.eval()                                          # dropout off: just look, 
 with torch.no_grad():
     logits = model(features.to(device)).squeeze(1)
 print(-np.log(0.5))                                   # 0.693: the expected value
-print(loss_function(logits, labels.to(device)).item())   # 0.695: close to 0.693
-print(torch.sigmoid(logits).mean().item())            # 0.48: close to 0.5
+print(loss_function(logits, labels.to(device)).item())   # close to 0.693 (0.695)
+print(torch.sigmoid(logits).mean().item())            # close to 0.5
 
 # ---------------------------------------------------------------------------
 # 2. Memorise 64 pixels: the training loss should fall to about 0
 # ---------------------------------------------------------------------------
-# 64 pixels against ~73,000 weights: the network can learn each pixel by
+# 64 pixels against ~89,000 weights: the network can learn each pixel by
 # heart. If the loss doesn't fall, the gradients and the optimizer aren't
 # connected (e.g. a missing optimizer.step()). Dropout off, so nothing holds
 # it back. This uses the real train_one_epoch.
@@ -82,7 +79,7 @@ optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
 for epoch in range(1, 501):
     tiny_loss = train_one_epoch(model, tiny_loader, loss_function, optimizer, device)
     if epoch in (1, 10, 100, 500):
-        print(epoch, round(tiny_loss, 4))             # 0.70, 0.56, 0.02, 0.0001
+        print(epoch, round(tiny_loss, 4))             # falling towards 0 by epoch 500
 tiny_predictions = predict_probabilities(model, tiny_loader, device)
 print(compute_metrics(tiny_predictions["label"], tiny_predictions["probability"])["roc_auc"])   # 1.0
 
@@ -90,7 +87,7 @@ print(compute_metrics(tiny_predictions["label"], tiny_predictions["probability"]
 # 3. Baseline: logistic regression on the same pixels, the number to beat
 # ---------------------------------------------------------------------------
 # Logistic regression is a network with no hidden layer: one weighted sum of
-# the 25 predictors, then plogis(). Like glm(burned01 ~ ., family = binomial)
+# the 90 predictors, then plogis(). Like glm(burned01 ~ ., family = binomial)
 # in R; C=np.inf means no penalty, as in glm. Same scaled and downsampled
 # training pixels, same validation pixels. The MLP's hidden layers should beat it.
 baseline = LogisticRegression(C=np.inf, max_iter=1000)
@@ -98,16 +95,17 @@ baseline.fit(scaler.transform(balanced[variables]), balanced[target])
 # predict_proba gives one column per class; the second is P(burned)
 baseline_probabilities = baseline.predict_proba(scaler.transform(validation[variables]))[:, 1]
 baseline_metrics = compute_metrics(validation[target], baseline_probabilities)
-print(round(baseline_metrics["roc_auc"], 3))          # 0.712
+print(round(baseline_metrics["roc_auc"], 3))          # 0.794: the number to beat
 
 # ---------------------------------------------------------------------------
 # 4. Early stopping on the real data, with a short patience so it triggers
 # ---------------------------------------------------------------------------
-# dev_quick never stops early (20 epochs, patience 30). Even patience 5 never
-# triggered: on 2026-11-24 this same model was still improving at epoch 200
-# (validation ROC AUC 0.874, above geocomp-2025's 0.861), which is why the
-# real configs use patience 30 and up to 1000 epochs. Patience 2 here, with
-# everything else as in the real runs, so the stopping rule gets exercised:
+# dev_quick never stops early (20 epochs, patience 30). On the development
+# data (2026-11-24) even patience 5 never triggered: this same model was
+# still improving at epoch 200, which is why the real configs use patience
+# 30 and up to 1000 epochs. Patience 2 here, with everything else as in the
+# real runs, so the stopping rule gets exercised (on the real data it
+# stopped at epoch 28, the best being 26):
 patience = 2
 torch.manual_seed(seed)
 model = FeedforwardTwo(len(variables), hidden_size=256, dropout=0.2).to(device)
@@ -117,18 +115,18 @@ history, best_epoch = fit(model, training_loader, validation_loader, loss_functi
                           optimizer, device, max_epochs=200, patience=patience)
 
 # (a) The best epoch is the one with the highest validation ROC AUC in the history
-print(best_epoch, history.loc[history["validation_roc_auc"].idxmax(), "epoch"])   # 84 84
+print(best_epoch, history.loc[history["validation_roc_auc"].idxmax(), "epoch"])   # the same epoch twice (26 26)
 # (b) Training stopped exactly `patience` epochs after it
-print(len(history), best_epoch + patience)            # 86 86
+print(len(history), best_epoch + patience)            # the same number twice (28 28)
 # (c) The model went back to the best epoch's weights: predicting again
 #     reproduces that epoch's AUC exactly, not the last epoch's
 predictions = predict_probabilities(model, validation_loader, device)
 restored_auc = compute_metrics(predictions["label"], predictions["probability"])["roc_auc"]
 best_epoch_auc = history.loc[history["epoch"] == best_epoch, "validation_roc_auc"].item()
 last_epoch_auc = history["validation_roc_auc"].iloc[-1]
-print(restored_auc == best_epoch_auc, round(last_epoch_auc, 4), round(best_epoch_auc, 4))   # True 0.8406 0.8415
+print(restored_auc == best_epoch_auc, round(last_epoch_auc, 4), round(best_epoch_auc, 4))   # True, then the last and the best epoch's AUC (0.8608 0.8616)
 # (d) Against the baseline
-print(round(best_epoch_auc, 3), "MLP vs", round(baseline_metrics["roc_auc"], 3), "logistic regression")   # 0.842 vs 0.712
+print(round(best_epoch_auc, 3), "MLP vs", round(baseline_metrics["roc_auc"], 3), "logistic regression")   # the MLP above logistic regression (0.862 vs 0.794)
 
 # The validation curve, the best epoch and the baseline in one picture
 figure, axis = plt.subplots(figsize=(7, 4))
@@ -137,8 +135,3 @@ axis.axhline(baseline_metrics["roc_auc"], color="grey", linestyle="--", label="l
 axis.axvline(best_epoch, color="black", linestyle=":", label=f"best epoch ({best_epoch})")
 axis.set_xlabel("epoch")
 axis.legend()
-
-# Tidy up before exit, which avoids rioxarray's harmless shutdown message
-del stack, template
-import gc
-gc.collect()
