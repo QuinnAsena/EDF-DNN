@@ -336,9 +336,12 @@ def main(experiment_path, final_only=False):
         return
 
     target, seed = data["target"], data["random_seed"]
-    run_dir = prepare_run_folder(experiment, data)
-
+    # The data first, then the run folder: an unmounted network drive, a copy
+    # that differs from its source, or a file read_pixel_table refuses stops
+    # the run here, before an existing folder is replaced (with overwrite: true
+    # the old order deleted the previous run first; NOTES 2026-12-16)
     historical_data = load_pixel_table(data)
+    run_dir = prepare_run_folder(experiment, data)
     record_data_file(data, run_dir)
     pool, test = hold_out_test(historical_data, target, data["test_fraction"], seed)
     pool["fold"] = assign_folds(pool, target, data["n_folds"], seed)

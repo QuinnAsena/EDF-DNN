@@ -48,7 +48,7 @@ folds = pd.read_csv(run_dir / "cv_folds.csv")             # one row per setting 
 results = pd.read_csv(run_dir / "cv_results.csv")         # one row per setting
 history = pd.read_csv(run_dir / "cv_history.csv")         # one row per setting, fold and epoch
 predictions = pd.read_parquet(run_dir / "cv_predictions.parquet")   # one row per setting and pool pixel
-print(len(splits), len(folds), len(results), len(history), len(predictions))   # dev_quick: 1311645 5 1 100 1180480
+print(len(splits), len(folds), len(results), len(history), len(predictions))   # dev_quick: 1311645 4 1 80 1049316 (4 folds x 20 epochs; the pool)
 target = data["target"]
 metrics = [name for name in folds.columns if name.startswith("validation_")]   # the 10 metric columns
 
@@ -59,10 +59,10 @@ metrics = [name for name in folds.columns if name.startswith("validation_")]   #
 #   so one per setting and fold (5 rows here). Each row holds the hyperparameters, 
 #   the best epoch, the epochs run, the minutes taken, and the 10 validation metrics at the best epoch.
 # results (cv_results.csv): one row per setting (1 row here). It's folds averaged over
-#   the 5 folds: the mean and sd of each metric, and the median and mean best epoch.
+#   the 4 folds: the mean and sd of each metric, and the median and mean best epoch.
 #   It's sorted best first, and it's the table you pick the winning setting from.
 # history (cv_history.csv): the training curves. There's one row per setting, fold
-#  and epoch: 5 folds × 20 epochs = 100 rows. Each row has the training loss 
+#  and epoch: 4 folds × 20 epochs = 80 rows. Each row has the training loss 
 #  and the 10 validation metrics for that epoch.
 # predictions (cv_predictions.parquet): one row per setting and pool pixel (1,180,480 rows).
 #  Each row is the burn probability a pool pixel got from the one model that didn't train on it, with cell_id, label, setting and fold.

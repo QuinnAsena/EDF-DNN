@@ -129,6 +129,22 @@ def test_pixel_table_is_not_read_from_a_copy_that_differs_from_the_source(tmp_pa
         load_pixel_table(data)
 
 
+def test_a_run_stops_on_bad_data_before_touching_its_run_folder(tmp_path, monkeypatch):
+    # An out-of-date copy (or an unmounted drive) must stop main() before
+    # prepare_run_folder, which deletes an existing run when overwrite is true
+    data = copy_of_points(tmp_path)
+    with open(tmp_path / "network" / "points.csv", "a") as file:
+        file.write("9,1800.0,1800.0,1,3.0\n")
+    experiment = {"name": "would_be_replaced", "overwrite": True}
+    monkeypatch.setattr(run, "load_configs", lambda path: (experiment, {**data, "random_seed": 1984}))
+    folder_calls = []
+    monkeypatch.setattr(run, "prepare_run_folder", lambda *arguments: folder_calls.append(arguments))
+
+    with pytest.raises(RuntimeError, match="differs from the source"):
+        run.main("any.yaml")
+    assert folder_calls == []   # the run folder was never touched
+
+
 def test_run_records_which_version_of_the_data_it_read(tmp_path):
     data = copy_of_points(tmp_path)
     run_dir = tmp_path / "run"

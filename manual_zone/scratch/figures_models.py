@@ -78,7 +78,7 @@ torch.manual_seed(seed)
 labels = pd.read_csv(historical_table_path(data), usecols=[target], engine="pyarrow")
 pool, test = hold_out_test(labels, target, data["test_fraction"], seed)
 pool["fold"] = assign_folds(pool, target, data["n_folds"], seed)
-training = pool[pool["fold"] != 1]        # fold 1 as the example: folds 2-5 train
+training = pool[pool["fold"] != 1]        # fold 1 as the example: the other folds train
 validation = pool[pool["fold"] == 1]
 balanced = downsample(training, target, seed)
 counts = {
@@ -526,7 +526,7 @@ top = frame_top - 1.7
 fold_box_top = top
 top = draw_box(axes, main_x, top, main_width, "One fold (fold 1 here)",
                f"validation: fold 1, {counts['validation']:,} pixels\n"
-               f"training: folds 2-5, {counts['training']:,} pixels")
+               f"training: folds 2-{data['n_folds']}, {counts['training']:,} pixels")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 top = draw_box(axes, main_x, top, main_width, "MinMaxScaler, fitted on the training pixels only",
                "each variable's min and max from training, then (value − min) / (max − min)\n"

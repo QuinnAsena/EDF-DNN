@@ -1842,3 +1842,88 @@ data, or its loading and setup sections where the full run takes hours):
   epochs on random fold 1, against the MLP's 0.853 after 20, the random-fold
   leak again); a patch-9 CNN epoch about a minute. An 8-setting CNN grid at
   patch 15 would take 36 hours at 20 epochs per training.
+
+**`verify_blocks.py` on the real data, with the package's functions**
+(it now imports `edf_dnn.data.blocks`; 2 minutes):
+- 200 km blocks: 103 hold data (2 to 27,204 pixels each, median 15,128).
+  At `test_fraction` 0.1 the test set is 9 blocks, 10.7% of the pixels,
+  burned 19.2% (the pool 16.3%). Folds: 15-26 blocks, 227,556-248,021
+  pixels, burned 14.9-18.6%. Fold 1's validation pixels: median 47 km
+  from training (1.2 to 248); 97.4% of random-fold validation pixels have
+  a training pixel one cell away.
+- Validation pixels kept at d = 2, 5, 10, 20 km: 98%, 93%, 86%, 73%. At
+  200 km a cutoff d removes few pixels; the distance bins now run to 50,
+  100 km and beyond.
+- Side by side (test 0.1): 50 km, 1,216 blocks, median 10.8 km to
+  training, folds burned 16.6-16.7%; 100 km, 336 blocks, 20.4 km,
+  16.4-16.9%; 200 km, 103 blocks, 39.6 km, 14.9-18.6%.
+- **The seed doesn't change block splits.** `StratifiedGroupKFold` shuffles
+  the blocks, then sorts them by the spread of their class counts (a
+  stable sort) and deals them out greedily, so the shuffle only breaks ties
+  between blocks with identical counts: with large blocks, never. Five
+  seeds gave the same test set. Only a shifted block grid (`offset_km`)
+  gives different splits, so repeated spatial cross-validation must rely
+  on the shift, not on seed + r (TODO, `run.py` (b)). Random folds
+  (`StratifiedKFold`) are unaffected.
+- **The test set, shifting the 200 km grid by 0, 40, ..., 160 km:** at
+  `test_fraction` 0.1, 8-10 blocks, 9.7-10.7% of the pixels, burned
+  14.3-19.2%, and at the unshifted grid bunched in two regions (western
+  Alaska and the south); at 0.2, 14-22 blocks, 19.5-21.3%, burned
+  16.0-17.9%, spread over the whole domain. The colleague's test set is
+  one of five folds, about 20%.
+
+**`figures_folds.py`: where one round's pixels go** (fold 1 validates;
+shares of all 1,311,645 pixels; whole 200 km blocks, so the shares are
+close to, not exactly, the fractions):
+
+| `test_fraction`, folds | Test | Validation | Training kept | Training dropped by balancing |
+|---|---|---|---|---|
+| 0.1, 5 | 10.7% | 18.2% | 23.1% | 48.0% |
+| 0.2, 5 | 20.0% | 15.6% | 21.5% | 43.0% |
+| 0.2, 4 | 20.0% | 19.5% | 20.2% | 40.3% |
+
+- Validation is one fold of the pool (1/5 of 90% = 18%), training the
+  other folds (72%) before balancing; balancing keeps the burned training
+  pixels and as many unburned, about a quarter of all pixels.
+- Going from 0.1 with 5 folds to 0.2 with 4 costs 13% of the kept
+  training pixels (303,278 to 264,426 in round 1).
+- Each fold is a scatter of blocks over the whole domain, not one region.
+- In the shifted-grid figure the test set is cut once, on the unshifted
+  grid, and stays put; only the pool is re-blocked. A proposal for the
+  repeats in `run.py` (b), not yet decided.
+
+**`test_fraction` 0.2 and 4 folds, the colleague's split** (the user,
+2026-12-16). Her Model.qmd: `blockCV::cv_spatial(size = 200000, k = 5)`
+makes 5 folds; fold 1 is the test set (`filter(fold == 1)`), folds 2-5 go
+into `group_vfold_cv(..., group = fold, v = 4)`. So her "5 folds" are 1
+test fold and 4 cross-validation folds, each about 20% of the pixels
+(her text, "a 5-fold CV approach", says 5; the code runs 4). Ours:
+`test_fraction: 0.2`, `n_folds: 4` in `data.yaml`.
+- The same proportions, not the same blocks: blockCV deals her blocks to
+  folds at random; ours cuts the test blocks first, then deals the pool's
+  blocks into folds by their pixel and burned counts.
+- 0.2 with 5 folds would match neither: five pool folds of 16%.
+- Every split from now on, random or blocked, is 0.2 / 4. `runs/dev_quick`
+  and the numbers in the scratch scripts' comments come from 0.1 / 5
+  (TODO).
+
+**`dev_quick` on the new split** (0.2 / 4 random folds, 20 epochs; a
+plumbing check, not a result): cross-validation ROC AUC 0.846 +- 0.002
+(folds 0.843-0.849), test 0.854, average precision 0.566; about 1.5 minutes
+per fold. On 0.1 / 5 it was 0.852 and 0.858: a little less training data
+per fold. `verify_run.py` passes on it.
+
+**`compare_models_blocked_cv.py` set up for rungs 2 vs 3** (2026-12-16):
+- Models: logistic, MLP, `cnn_p9` (PatchCNN, rung 3), `centre_p9`
+  (CentreContextCNN, rung 2), then the three networks from seeds 1985 and
+  1986. The 24 development-data models are in git history.
+- Honest scores: each validation fold's blocks dealt into two halves
+  (`assign_block_folds` with 2 splits). Half 1 is early stopping's; the
+  predictions cover the whole fold; `roc_auc` is on half 2, and
+  `roc_auc_stopping_half` on half 1. The logistic regression has no
+  epochs, so its gap between the halves is what the halves differ by
+  themselves; a network's gap beyond it is what early stopping added.
+- Distance bins 0, 1.5, 3, 5, 10, 25, 50, 100 km and beyond; cutoffs d =
+  0, 2, 5, 10, 20 km. A bin with one class in a fold has no ROC AUC.
+- The resume check (`data_file.txt`) also compares `test_fraction` and
+  `n_folds`. Only one fold's CNN grid (1.9 GB) is kept at a time.

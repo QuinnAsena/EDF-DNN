@@ -162,10 +162,14 @@ variables:
   - flowacc
   - tci
 
-# Splitting (data/splits.py). Shared by every experiment, so all of them
-# are tested on the same pixels and cross-validated on the same folds.
-test_fraction: 0.1    # held-out test set, stratified; scored once at the very end
-n_folds: 5            # cross-validation folds: random and stratified for now
+# Splitting (data/splits.py: random and stratified; data/blocks.py: whole
+# spatial blocks). Shared by every experiment, so all of them are tested on
+# the same pixels and cross-validated on the same folds. 0.2 and 4 folds are
+# the colleague's split: blockCV makes 5 folds of about 20% each, fold 1 is
+# her test set and folds 2-5 a 4-fold cross-validation (the user, 2026-12-16;
+# NOTES 2026-12-16)
+test_fraction: 0.2    # held-out test set; scored once at the very end
+n_folds: 4            # cross-validation folds of what's left (the pool): each validates once
 random_seed: 1984
 
 # Spatial cross-validation (data/blocks.py)

@@ -76,7 +76,11 @@ def hold_out_test_blocks(table, target, test_fraction, seed):
     """
     # StratifiedGroupKFold keeps each group (block) whole and balances the
     # classes over the splits; like blockCV::cv_spatial() with k = 10, keeping
-    # one fold. next() takes the first split only, like [[1]] on an R list
+    # one fold. next() takes the first split only, like [[1]] on an R list.
+    # The seed barely matters: the blocks are sorted by their class counts and
+    # dealt out greedily, the shuffle only breaking ties, so with large blocks
+    # every seed gives the same split. A different split needs shifted blocks
+    # (assign_blocks' offset_km; NOTES 2026-12-16). The same in assign_block_folds
     splitter = StratifiedGroupKFold(n_splits=round(1 / test_fraction), shuffle=True,
                                     random_state=seed)
     pool_positions, test_positions = next(
