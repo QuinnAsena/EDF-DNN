@@ -53,7 +53,7 @@ BOTH_CNNS = [PatchCNN, CentreContextCNN]
 
 
 def make_cnn(patch_size=15, input_channels=26, architecture=PatchCNN):
-    # 26 channels: a small made-up count (the real data have 91: 90 variables + valid)
+    # 26 channels: a small made-up count (the real data have 90: 89 variables + valid)
     torch.manual_seed(1984)
     return architecture(input_channels=input_channels, patch_size=patch_size, hidden_size=128, dropout=0.1)
 

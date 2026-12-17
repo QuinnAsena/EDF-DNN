@@ -8,6 +8,8 @@ The real data (configs/data.yaml):
 - cell_ids_from_xy  : each point's cell number on the grid in data.yaml,
                       from its x/y; refuses points that don't fit the grid.
 - aspect_components : Aspect in degrees -> its east and north components.
+- TRANSFORMED_VARIABLES : variables made on reading by a fixed formula
+                      (a log) from one column of the file.
 
 The grid is fixed in data.yaml rather than worked out from each file, so
 future files in the same format will give every cell the same cell_id.
@@ -24,6 +26,23 @@ import pandas as pd
 ASPECT_COMPONENTS = ["aspect_east", "aspect_north"]
 # terra::terrain() gives flat cells, which face no direction, aspect 90 (east)
 FLAT_ASPECT = 90
+# Variables made on reading from one column of the file by a fixed formula:
+# name -> (the file's column, the function). Min-max scaling is linear, so it
+# keeps a column's shape: where a few extreme pixels set the maximum, it
+# squeezes nearly every other pixel into a corner of 0-1, and the network
+# sees an almost constant column. A log spreads those pixels out again.
+# Fixed formulas, nothing fitted, so no information from validation or test
+# pixels can leak in (NOTES 2026-12-16, the user's choice)
+TRANSFORMED_VARIABLES = {
+    # flow accumulation: 1 to 49 million upstream cells; 98% of pixels filled
+    # 0.05% of the scaled range, after log10 about 57%. log10 needs values > 0
+    "flowacc_log10": ("flowacc", np.log10),
+    # topographic position: -44 to 33, 98% of pixels within -2.8 to 2.8 (7% of
+    # the range). Negative values rule out a log; asinh (the inverse hyperbolic
+    # sine, asinh() in R) is like a log for large values of either sign and
+    # nearly linear near 0: about 40% of the range
+    "tpi_asinh": ("tpi", np.arcsinh),
+}
 
 
 def cell_ids_from_xy(x, y, grid):
@@ -117,7 +136,9 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
     ----------
     table_path  : CSV with columns x and y (the cell centre), and the others
                   by name; Aspect and Slope where the variables ask for
-                  aspect_east and aspect_north
+                  aspect_east and aspect_north, and the source column of
+                  any TRANSFORMED_VARIABLES asked for (flowacc for
+                  flowacc_log10)
     grid        : the `grid` settings of data.yaml (see cell_ids_from_xy)
     target      : name of the label column, e.g. "burned01"
     variables   : names of the predictors, in the order wanted
@@ -131,7 +152,9 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
     the precision networks compute in.
 
     Refuses (ValueError) a name listed twice, columns missing from the file,
-    missing values, and points that don't fit the grid (cell_ids_from_xy).
+    missing values, a transformed variable that isn't a finite number
+    everywhere (a log of 0 or less), and points that don't fit the grid
+    (cell_ids_from_xy).
     """
     # A name listed twice, e.g. the target also listed as a predictor (the
     # network would be handed the answer), fails here rather than giving
@@ -144,10 +167,15 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
 
     # The columns to read. Aspect's components are made from Aspect and
     # Slope, so those two are read in their place (Slope is usually a
-    # variable too, and is read only once)
-    from_file = [name for name in listed if name not in ASPECT_COMPONENTS]
+    # variable too, and is read only once); a transformed variable's source
+    # column is read in its place
+    made_on_reading = [*ASPECT_COMPONENTS, *TRANSFORMED_VARIABLES]
+    from_file = [name for name in listed if name not in made_on_reading]
     if any(name in ASPECT_COMPONENTS for name in variables):
         from_file += [name for name in ["Aspect", "Slope"] if name not in from_file]
+    for name in variables:
+        if name in TRANSFORMED_VARIABLES and TRANSFORMED_VARIABLES[name][0] not in from_file:
+            from_file.append(TRANSFORMED_VARIABLES[name][0])
 
     # All there? nrows=0 reads the header line only, so a typo fails in a
     # fraction of a second instead of after reading 3.6 GB
@@ -175,12 +203,21 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
     if "Aspect" in from_file:
         east, north = aspect_components(table["Aspect"], table["Slope"])
         new_columns["aspect_east"], new_columns["aspect_north"] = east.astype("float32"), north.astype("float32")
+    for name in [name for name in variables if name in TRANSFORMED_VARIABLES]:
+        source, function = TRANSFORMED_VARIABLES[name]
+        # errstate: no numpy warning for log10(0) = -inf; the check below names the column instead
+        with np.errstate(divide="ignore", invalid="ignore"):
+            values = function(table[source].to_numpy(dtype=float))
+        if not np.isfinite(values).all():
+            raise ValueError(f"{name}: {(~np.isfinite(values)).sum()} pixels without a finite value "
+                             f"(from {source} values {table[source][~np.isfinite(values)].unique()[:5]})")
+        new_columns[name] = values.astype("float32")
     # Added in one step, side by side like cbind(): pandas warns that adding
     # columns one at a time to a table this wide is slow
     table = pd.concat([table, pd.DataFrame(new_columns, index=table.index)], axis=1)
 
-    # Keep the listed columns only (this drops Aspect, and Slope when it isn't
-    # a variable), in cell order: the splits then don't depend on the order
+    # Keep the listed columns only (this drops Aspect, Slope when it isn't a
+    # variable, and the source columns of transformed variables), in cell order: the splits then don't depend on the order
     # of the file's rows, should a new export reorder them
     columns = ["cell_id", *listed]
     return table[columns].sort_values("cell_id").reset_index(drop=True)

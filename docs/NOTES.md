@@ -1927,3 +1927,100 @@ per fold. `verify_run.py` passes on it.
   0, 2, 5, 10, 20 km. A bin with one class in a fold has no ROC AUC.
 - The resume check (`data_file.txt`) also compares `test_fraction` and
   `n_folds`. Only one fold's CNN grid (1.9 GB) is kept at a time.
+
+**Logs before scaling, and `forest` dropped** (the user, 2026-12-16).
+- What matters for a network is not a normal shape but that most pixels
+  spread over the scaled range: min-max scaling is linear, so it keeps a
+  column's shape, and a few extreme pixels setting the maximum squeeze the
+  rest into a corner of 0-1. The measure used: the share of the 0-1 range
+  the middle 98% of pixels fills (1st to 99th percentile over min to max).
+  flowacc 0.05%, tpi 7%; then the FFMC maxima 28%, the DSR and ISI maxima
+  31-36%, everything else 40% or more. Two clear cases, then a gap.
+- `flowacc_log10` (log10; flowacc starts at 1) and `tpi_asinh` (asinh, the
+  inverse hyperbolic sine: tpi has negative values; log-like for large
+  values of either sign, nearly linear near 0) replace them, made on
+  reading by `read_pixel_table` from `TRANSFORMED_VARIABLES` in
+  `data/grid.py`, as aspect's components are. On the real data their middle
+  98% now fills 57% and 40%. Fixed formulas, nothing fitted, so nothing
+  leaks from validation or test pixels. A transformed value that isn't
+  finite (a log of 0) is refused. Tests 157 -> 159, each new piece checked
+  by breaking it on purpose (natural log for log10, no finiteness check,
+  source column not read, explore's mapping removed).
+- No squaring of the left-skewed columns: none is squeezed (the FFMC means
+  fill 45% or more; the FFMC maxima are pinched at both ends by a few
+  pixels; ysb's skew is its 100 code).
+- `forest` = decid + evergreen + mixed exactly, in every pixel (checked).
+  Dropped, as the colleague does. Evergreen's step at 20% is the file's
+  forest >= 20% cut: a pixel with 20% evergreen passes on its own, one with
+  less only with enough deciduous and mixed forest (12% of pixels have
+  under 20% evergreen; their median decid + mixed is 51%).
+- 89 variables, 90 CNN channels (PatchCNN 118,625 weights at patch 9 and
+  249,697 at 15; CentreContextCNN 64,609). Everything run before this
+  (`runs/dev_quick`, the figures, the scratch scripts' numbers) used 90.
+- `explore.py`'s histograms now show columns data.yaml doesn't use in red
+  with grey bars (the 35 `_sum` columns, `forest`); orange still means
+  flagged. Its config check maps transformed names to their source columns.
+
+**Overnight: `compare_models_blocked_cv.py` launched 2026-12-16 15:42** on
+these 89 variables, 200 km blocks, test 0.2, 4 folds (log
+`runs/scratch_blocked_cv.log`). Smoke test before (scratchpad copy, 2
+folds, 1-2 epochs, 90 variables): every code path ran, 6.5 minutes, peak
+memory 12.3 GB, about 0.75 minutes per CNN epoch at patch 9. Each half of
+a validation fold holds only 8-19 blocks (123,621-147,692 pixels, burned
+14-20%; counted 2026-12-17 from the saved predictions); in the smoke
+test even the logistic regression scored 0.04 higher on half 2 than half
+1, hence section 3c's comparison with the logistic regression's gap.
+
+## Rungs 2 vs 3 on blocked folds: no CNN beats the per-pixel models (2026-12-17)
+
+`compare_models_blocked_cv.py`, launched 2026-12-16 15:42; 39 of 40
+trainings done by 01:09, the last (`centre_p9_seed1986`, fold 4) after a
+Windows update restarted WSL (resumed 2026-12-17). Real data, 89
+variables, 200 km blocks, test 0.2 (untouched), 4 folds; early stopping on
+half 1 of each validation fold, ROC AUC on half 2. Figure:
+`runs/scratch_blocked_cv/distance_curves.png`.
+
+| Model | Half-2 ROC AUC, mean over folds (seeds 1984 / 1985 / 1986) | Mean over seeds | Best epochs (median) |
+|---|---|---|---|
+| logistic | 0.784 | 0.784 | - |
+| MLP | 0.783 / 0.783 / 0.783 | 0.783 | 10-13 |
+| rung 3, `cnn_p9` (PatchCNN) | 0.771 / 0.759 / 0.750 | 0.760 | 2-6 |
+| rung 2, `centre_p9` (CentreContextCNN) | 0.773 / 0.742 / 0.727 | 0.747 | 2.5-8 |
+
+- **The MLP adds nothing over the logistic regression** on blocks 50 km
+  (median) from training: 0.783 against 0.784, in every fold within
+  0.01. Whatever carries over between 200 km blocks, the linear model
+  already has.
+- **Neither CNN beats them**; both are lower by 0.01-0.04, and much less
+  stable: the spread over seeds (sd within a fold, mean over folds) is
+  0.005 for the MLP, 0.020 for rung 3, 0.033 for rung 2 (rung 2 on fold 1:
+  0.617-0.731).
+- **The distance curve crosses.** Within 5 km of training the CNNs score
+  0.84-0.87 against the MLP's 0.82 and the logistic's 0.80; from 25 km out
+  they fall below both (50-100 km: CNNs 0.71-0.72, MLP 0.76, logistic
+  0.77). Only 4.3% of scored pixels lie within 5 km, 42% at 50-100 km. The
+  CNNs' gain near training is borrowing (a window that overlaps training
+  ground lets the network recognise the place), which is what blocked
+  folds are there to discount; away from it they generalise worse.
+- **Early stopping flatters the CNNs most.** The logistic regression
+  scores 0.036 higher on half 2 than on half 1 (the halves differ by
+  themselves). Beyond that, the half that chose the epoch is flattered by
+  0.015 for the MLP, 0.013-0.043 for rung 3 and 0.019-0.066 for rung 2.
+  On half 1 alone the CNNs (0.747-0.768) looked level with the MLP (0.761):
+  without the split-half scoring they would have seemed as good.
+- The CNNs peak early (median best epoch 2-8, several at epoch 1) and
+  their validation curves are spiky (best epoch above its neighbours by
+  0.016-0.051, MLP 0.006-0.009): fast overfitting to place.
+- Rung 3 against rung 2: 0.760 against 0.747, inside rung 2's seed noise
+  (sd of its mean over seeds 0.023): not separable.
+- At a cutoff d every model loses a little (d = 20 km keeps 82% of pixels:
+  logistic 0.784 -> 0.775, MLP 0.783 -> 0.771, the six CNN trainings
+  0.754 -> 0.734 on average), the CNNs most.
+- Caveats: the network settings come from the development data and the
+  CNN settings were never tuned (learning rate 1e-3, dropout 0.1, hidden
+  128, patience 10); halves of 8-19 blocks are noisy. "As configured", the
+  window does not help; whether a regularised CNN could is untested.
+- Our use is the same pixels under a future climate, not new places. A
+  CNN's near-training gain may partly be place-specific memory of
+  2010-2024 fires, which need not carry over to a different climate; the
+  blocked score is the safer guide (discuss with the team).

@@ -97,13 +97,14 @@ def test_a_constant_column_is_never_a_correlated_pair(table):
 
 def test_config_check_names_missing_and_unused_columns():
     data = {"target": "burned01", "carry_along": ["PointID"],
-            "variables": ["tcc_mean", "aspect_east", "aspect_north", "Slope"]}
-    file_columns = ["PointID", "x", "y", "burned01", "Aspect", "Slope", "extra"]
+            "variables": ["tcc_mean", "aspect_east", "aspect_north", "Slope", "flowacc_log10", "tpi_asinh"]}
+    file_columns = ["PointID", "x", "y", "burned01", "Aspect", "Slope", "flowacc", "extra"]
 
     missing, unused = compare_with_config(file_columns, data)
 
-    # Aspect's components come from Aspect and Slope, so neither is missing or unused
-    assert missing == ["tcc_mean"]
+    # Aspect's components come from Aspect and Slope, and flowacc_log10 from
+    # flowacc, so none of them is missing or unused; tpi_asinh's tpi is missing
+    assert missing == ["tcc_mean", "tpi"]
     assert unused == ["extra"]
 
 

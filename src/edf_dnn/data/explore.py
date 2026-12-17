@@ -38,7 +38,7 @@ import matplotlib.pyplot as plt  # noqa: E402  (must come after matplotlib.use)
 from matplotlib.colors import ListedColormap  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-from edf_dnn.data.grid import ASPECT_COMPONENTS, cell_ids_from_xy  # noqa: E402
+from edf_dnn.data.grid import ASPECT_COMPONENTS, TRANSFORMED_VARIABLES, cell_ids_from_xy  # noqa: E402
 from edf_dnn.data.source import REPO_ROOT, describe_file, historical_table_path, load_data_config  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "runs" / "explore_data"
@@ -129,11 +129,14 @@ def compare_with_config(file_columns, data):
     """Columns data.yaml asks for that the file lacks, and file columns data.yaml doesn't use.
 
     Returns (missing, unused). The names are the file's: as read_pixel_table
-    reads them, Aspect and Slope stand in for aspect_east and aspect_north.
+    reads them, Aspect and Slope stand in for aspect_east and aspect_north,
+    and a transformed variable's source column for it (flowacc for
+    flowacc_log10).
     """
     wanted = ["x", "y", *data["carry_along"], data["target"], *data["variables"]]
     if any(name in ASPECT_COMPONENTS for name in wanted):
         wanted = [name for name in wanted if name not in ASPECT_COMPONENTS] + ["Aspect", "Slope"]
+    wanted = [TRANSFORMED_VARIABLES[name][0] if name in TRANSFORMED_VARIABLES else name for name in wanted]
     missing = [name for name in dict.fromkeys(wanted) if name not in file_columns]
     unused = [name for name in file_columns if name not in wanted]
     return missing, unused
@@ -151,8 +154,14 @@ def pixel_states(table, grid):
 # ---------------------------------------------------------------------------
 # Figures
 # ---------------------------------------------------------------------------
-def plot_histograms(table, summary, output_dir):
-    """One histogram per numeric column, 20 to a page, each titled with its flags. Returns the files."""
+def plot_histograms(table, summary, output_dir, unused=()):
+    """One histogram per numeric column, 20 to a page, each titled with its flags. Returns the files.
+
+    Title colours: black, nothing flagged; orange, flagged (worth a look,
+    see flags_of); red, with grey bars, a column of the file that data.yaml
+    doesn't use (`unused`, from compare_with_config), shown for reference.
+    The title says which in words too, so the colour is never the only cue.
+    """
     flags = summary.set_index("column")["flags"]
     columns = [name for name in table.columns
                if pd.api.types.is_numeric_dtype(table[name]) and name not in NOT_MEASUREMENTS]
@@ -160,14 +169,20 @@ def plot_histograms(table, summary, output_dir):
     for page, start in enumerate(range(0, len(columns), PANELS_PER_PAGE), start=1):
         figure, axes_grid = plt.subplots(5, 4, figsize=(16, 17))
         for axes, name in zip(axes_grid.flat, columns[start:start + PANELS_PER_PAGE]):
-            axes.hist(table[name].dropna(), bins=50, color="#2a78c9")
-            title = name if not flags[name] else f"{name}\n{flags[name]}"
-            axes.set_title(title, fontsize=9, color="#111111" if not flags[name] else "#a33b00")
+            if name in unused:
+                bar_colour, title, title_colour = "#9c9c9c", f"{name}\nnot used by data.yaml", "#c62828"
+            elif flags[name]:
+                bar_colour, title, title_colour = "#2a78c9", f"{name}\n{flags[name]}", "#b35900"
+            else:
+                bar_colour, title, title_colour = "#2a78c9", name, "#111111"
+            axes.hist(table[name].dropna(), bins=50, color=bar_colour)
+            axes.set_title(title, fontsize=9, color=title_colour)
             axes.tick_params(labelsize=7)
             axes.ticklabel_format(axis="y", style="sci", scilimits=(0, 3))
         for axes in axes_grid.flat[len(columns[start:start + PANELS_PER_PAGE]):]:
             axes.set_visible(False)   # empty panels on the last page
-        figure.suptitle(f"Pixels per value, page {page} (flagged columns in orange; columns.csv)",
+        figure.suptitle(f"Pixels per value, page {page} (titles: orange = flagged, see columns.csv; "
+                        f"red with grey bars = not used by data.yaml)",
                         fontsize=12)
         figure.tight_layout()
         path = output_dir / f"histograms_{page}.png"
@@ -260,7 +275,7 @@ def main():
                  f"{len(predictors) * (len(predictors) - 1) // 2}; the strongest: {strongest or '-'}")
 
     print("Histograms ...", flush=True)
-    pages = plot_histograms(table, summary, OUTPUT_DIR)
+    pages = plot_histograms(table, summary, OUTPUT_DIR, unused)
     lines.append(f"Histograms: {len(pages)} pages (histograms_1.png ...)")
 
     report = "\n".join(lines)

@@ -134,7 +134,9 @@ variables:
   - decid
   - evergreen
   - mixed
-  - forest
+  # forest is left out: it is exactly decid + evergreen + mixed in every
+  # pixel, so it adds nothing, and the colleague drops it too (the user,
+  # 2026-12-16). Its 20% floor is the file's forest cut
   - wetland
   - unburnable
   - tcc_max
@@ -156,10 +158,12 @@ variables:
   - aspect_east     # sin(Aspect): 1 east, -1 west
   - aspect_north    # cos(Aspect): 1 north, -1 south
   - Slope
-  - tpi
-  # flowacc runs from 1 to 56 million: min-max scaling squashes almost every
-  # pixel near 0. A log (or not) is decided with the skewness check (TODO)
-  - flowacc
+  # tpi and flowacc are read from the file and replaced on loading by a
+  # fixed formula (TRANSFORMED_VARIABLES in data/grid.py): min-max scaling
+  # would squeeze 98% of their pixels into 7% and 0.05% of the 0-1 range
+  # (the user, 2026-12-16; NOTES 2026-12-16)
+  - tpi_asinh       # asinh(tpi): log-like for large values of either sign
+  - flowacc_log10   # log10(flowacc): 1 to 49 million upstream cells -> 0 to 7.7
   - tci
 
 # Splitting (data/splits.py: random and stratified; data/blocks.py: whole

@@ -36,6 +36,8 @@ def point_table(cells):
         "elevation": (rows * GRID["n_columns"] + columns + 1) * 10.0,
         "Aspect": 0,
         "Slope": 5,
+        "flowacc": 1.0,
+        "tpi": 0.0,
         "unused": -1.0,
     })
 
@@ -149,3 +151,32 @@ def test_aspect_is_replaced_by_its_components_on_reading(tmp_path):
     assert "Aspect" not in table.columns and "Slope" not in table.columns
     assert table["aspect_east"].tolist() == pytest.approx([-1, 0], abs=1e-6)
     assert table["aspect_north"].tolist() == pytest.approx([0, 0], abs=1e-6)
+
+
+def test_transformed_variables_are_made_from_their_columns_on_reading(tmp_path):
+    points = point_table([(0, 0), (0, 1), (0, 2)])
+    points["flowacc"] = [1, 100, 1_000_000]
+    points["tpi"] = [-3.0, 0.0, 3.0]
+    points.to_csv(tmp_path / "points.csv", index=False)
+
+    table = read_points(tmp_path / "points.csv", variables=["elevation", "flowacc_log10", "tpi_asinh"])
+
+    # log10: 1 -> 0, 100 -> 2, a million -> 6
+    assert table["flowacc_log10"].tolist() == pytest.approx([0, 2, 6], abs=1e-6)
+    # asinh: odd like the data (-3 and 3 mirror each other), 0 -> 0, ln(3 + sqrt(10)) for 3
+    assert table["tpi_asinh"].tolist() == pytest.approx([-1.818446, 0, 1.818446], abs=1e-6)
+    # The source columns were read to make them, but only what was asked for is kept
+    assert list(table.columns)[-3:] == ["elevation", "flowacc_log10", "tpi_asinh"]
+    assert "flowacc" not in table.columns and "tpi" not in table.columns
+    assert table["flowacc_log10"].dtype == "float32"
+
+
+def test_a_log_of_zero_is_refused(tmp_path):
+    # log10(0) is minus infinity: no number a network could use
+    points = point_table([(0, 0), (0, 1)])
+    points["flowacc"] = [0, 10]
+    points.to_csv(tmp_path / "points.csv", index=False)
+
+    with pytest.raises(ValueError, match="flowacc_log10"):
+        read_points(tmp_path / "points.csv", variables=["flowacc_log10"])
+

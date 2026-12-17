@@ -384,13 +384,49 @@ for (name, fold), one_training in history.groupby(["model", "fold"]):
                        "spike": roc_auc[best] - around.mean() if len(around) else np.nan})
 print(pd.DataFrame(spike_rows).groupby("model")["spike"].median().reindex(finished).dropna().round(3).to_string())
 
-# 3h. The distance curves on one plot: the two rungs against the MLP and
-# the linear model (edit the list to compare others)
-plot_models = ["logistic", "mlp", "cnn_p9", "centre_p9"]
-plt.figure(figsize=(8, 5))
-for name in [name for name in plot_models if name in curve.index]:
-    plt.plot(curve.columns, curve.loc[name], marker="o", label=name)
-plt.xlabel("km to the nearest training pixel")
-plt.ylabel("ROC AUC on half 2 (mean over the folds)")
-plt.legend()
-plt.tight_layout()
+# 3h. The distance curves on one plot, saved as distance_curves.png. Each
+# network: the mean of its three seeds, with their range as a band. The
+# logistic regression (one fit, no seeds) is the dashed reference line.
+# Below: the share of scored pixels in each bin, so the eye can weigh the
+# bins (the mean score over all pixels is dominated by the far ones)
+SURFACE, INK, INK_SECONDARY, FRAME_LINE = "#191919", "#efefef", "#9c9c9c", "#5a5a5a"
+networks = {"mlp": ("MLP (own pixel)", "#338ced"),
+            "cnn_p9": ("rung 3: window, positions kept", "#e76624"),
+            "centre_p9": ("rung 2: window, averaged", "#00a888")}
+bin_labels = ["0-1.5", "1.5-3", "3-5", "5-10", "10-25", "25-50", "50-100", ">100"]
+positions = np.arange(len(bin_order))
+figure, (top, bottom) = plt.subplots(2, 1, figsize=(9, 6.5), sharex=True, facecolor=SURFACE,
+                                     gridspec_kw={"height_ratios": [3, 1]})
+for axes in (top, bottom):
+    axes.set_facecolor(SURFACE)
+    axes.tick_params(colors=INK_SECONDARY, labelsize=9)
+    for side in ["top", "right"]:
+        axes.spines[side].set_visible(False)
+    for side in ["left", "bottom"]:
+        axes.spines[side].set_color(FRAME_LINE)
+    axes.grid(axis="y", color=FRAME_LINE, linewidth=0.5, alpha=0.5)
+if "logistic" in curve.index:
+    top.plot(positions, curve.loc["logistic"], color=INK_SECONDARY, linestyle="--", linewidth=2,
+             label="logistic regression (own pixel, linear)")
+for base, (label, colour) in networks.items():
+    seeds = [name for name in seed_groups[base] if name in curve.index]
+    if not seeds:
+        continue
+    by_seed = curve.loc[seeds]
+    top.fill_between(positions, by_seed.min(), by_seed.max(), color=colour, alpha=0.2, linewidth=0)
+    top.plot(positions, by_seed.mean(), color=colour, linewidth=2, marker="o", markersize=6,
+             label=f"{label} ({len(seeds)} seeds)")
+top.set_ylabel("ROC AUC on half 2\n(mean over the folds)", color=INK, fontsize=10)
+top.legend(frameon=False, labelcolor=INK, fontsize=9, loc="upper right")
+top.set_title("Validation ROC AUC by distance to the nearest training pixel (200 km blocks)",
+              color=INK, fontsize=12, loc="left")
+pixels_per_bin = (curve_rows[curve_rows["model"] == "logistic"].groupby("distance_km")["pixels"].sum()
+                  .reindex(bin_order))
+bottom.bar(positions, pixels_per_bin / pixels_per_bin.sum() * 100, color=INK_SECONDARY, width=0.6)
+bottom.set_ylabel("% of scored\npixels", color=INK, fontsize=10)
+bottom.set_xticks(positions, bin_labels)
+bottom.set_xlabel("km to the nearest training pixel", color=INK, fontsize=10)
+figure.text(0.01, 0.01, "Networks: line = mean of 3 seeds, band = their range. Scored on half 2 of each "
+            "validation fold, the half that did not choose the epoch.", color=INK_SECONDARY, fontsize=8)
+figure.tight_layout(rect=(0, 0.03, 1, 1))
+figure.savefig(output / "distance_curves.png", dpi=130, facecolor=SURFACE)

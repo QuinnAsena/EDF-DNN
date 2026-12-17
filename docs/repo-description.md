@@ -74,6 +74,9 @@ allowed to see.
   example, "give me a GPU for 2 hours and run `run.py` with this config".
 - **`reports/`**: Quarto `.qmd` files. They only read finished results from
   `runs/` and never train anything, so rendering is fast.
+  `modelling_process.qmd` (draft, 2026-12-17) describes how a model is
+  trained and scored: the blocked split, the rounds, the validation halves,
+  what each model sees, the final model.
 - **`tests/`**: small automated checks on tiny made-up data, run with
   `pixi run test`. If they pass, the code still does what it promised.
 - **`manual_zone/`**: mine. `scratch/` holds scripts for stepping through code

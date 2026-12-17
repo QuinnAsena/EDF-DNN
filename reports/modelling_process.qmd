@@ -1,0 +1,155 @@
+---
+title: "How the models are trained and scored"
+subtitle: "Spatial cross-validation on 200 km blocks"
+date: 2026-12-17
+format:
+  html:
+    toc: true
+---
+
+<!--
+Draft, 2026-12-17. Steps 1-6 describe compare_models_blocked_cv.py, the
+comparison of model types. run.py still uses random folds until its blocked
+folds are in (TODO, run.py (a)); "After cross-validation" is run.py's final
+step. Numbers: the historical table of 2026-12-10, data.yaml of 2026-12-16
+(89 variables, test_fraction 0.2, 4 folds, 200 km blocks).
+-->
+
+## Overview
+
+Every model predicts `burned01`: whether more than half of a 1.2 km cell
+burned between 2010 and 2024. It does so from 89 drivers: fire weather,
+vegetation, time since fire and terrain. The historical table has 1,311,645
+cells with at least 20% forest (pixels), of which 16.6% burned.
+
+To compare models fairly, every model is trained and scored on exactly the
+same pixels, and scored only on places it did not learn from. We use
+**spatial cross-validation**: the map is cut into blocks of 200 × 200 km, and
+whole blocks, not single pixels, go to training or validation. Neighbouring
+pixels are alike. If a pixel's neighbours were in training, a model could
+score well by recognising the place rather than by learning what drives
+fire. With whole blocks, a validation pixel sits a median of 50 km from the
+nearest training pixel.
+
+The split follows our colleague's XGBoost models: 200 km blocks, a test set
+of about 20% of the pixels, and four cross-validation folds of about 20%
+each.
+
+| | Test | Fold 1 | Fold 2 | Fold 3 | Fold 4 |
+|---|---|---|---|---|---|
+| Round 1 | set aside | **validates** | trains | trains | trains |
+| Round 2 | set aside | trains | **validates** | trains | trains |
+| Round 3 | set aside | trains | trains | **validates** | trains |
+| Round 4 | set aside | trains | trains | trains | **validates** |
+| Final model | **scored once** | trains | trains | trains | trains |
+
+Validation pixels are used again and again, to choose when to stop training
+and which settings work best. The test set is used once, at the very end;
+that is what keeps it independent.
+
+## What one training does
+
+1. **Split the map** (the same for every model).
+   - Cut the map into 200 km blocks; 103 of them hold pixels.
+   - Set the test set aside: 14 blocks, 262,251 pixels (20%). Nothing in
+     cross-validation touches it.
+   - Deal the other blocks (the pool) into 4 folds of 17 to 28 blocks and
+     254,839 to 274,655 pixels each. Blocks are dealt so that the folds are
+     similar in size and in burned share (15% to 18%).
+2. **Take each fold in turn** (one round).
+   - That fold validates; the other three train.
+   - The validation fold's blocks are split into half 1 and half 2 (see
+     below).
+3. **Prepare the training pixels.**
+   - Two variables are transformed by a fixed formula first: flow
+     accumulation by log10, topographic position by asinh. Otherwise a few
+     extreme cells would squeeze every other value into a corner of the
+     scale.
+   - Rescale each variable to 0–1 with the minimum and maximum of the
+     training pixels only, so nothing about the validation or test pixels
+     leaks into training.
+   - Downsample to 1:1: every burned training pixel, plus the same number
+     of unburned ones drawn at random. This keeps about a third of the
+     training pixels (264,426 of 793,432 in round 1). The validation pixels
+     keep their real burned share, as the map will.
+4. **Train.**
+   - A neural network learns in epochs, each one pass through the training
+     pixels. After every epoch it predicts half 1, and we note its score.
+     Training stops once that score has not improved for a set number of
+     epochs, and the network goes back to its best epoch (*early
+     stopping*).
+   - The logistic regression has no epochs; it is fitted once.
+5. **Score.**
+   - Predict every validation pixel.
+   - The score that counts is the ROC AUC on half 2, which played no part
+     in choosing the epoch. ROC AUC is the chance that a randomly chosen
+     burned pixel gets a higher predicted probability than a randomly
+     chosen unburned one: 0.5 is guessing, 1 is perfect.
+6. **Repeat.**
+   - Every model on every fold.
+   - Each network is also trained from three different random starts
+     (*seeds*: starting weights, order of the training pixels, dropout) on
+     the same pixels. The spread over seeds shows how much a score moves by
+     chance alone, so we know which differences between models count.
+
+## Why the validation fold is split in two
+
+Early stopping chooses an epoch: the one that scored best on the
+validation pixels. That choice is itself a small fit to those pixels. A
+network's score wobbles from epoch to epoch, partly by chance, and picking
+the highest also picks some of the luck. So the best epoch's score, on the
+pixels that chose it, is a little too good, and more so for a model whose
+score wobbles a lot. Comparing models on such scores would favour the
+noisiest one.
+
+So each validation fold's blocks are dealt into two halves, the same way
+the folds were dealt (whole blocks, similar pixel counts and burned share):
+
+- **Half 1 chooses the epoch.** It is the only part of the validation fold
+  that the network is checked against during training.
+- **Half 2 scores the result.** It plays no part in any choice, so its
+  score is a fair estimate of how the model does on blocks it never
+  learned from.
+
+It is like using one practice exam to decide when a student has studied
+enough, and a different exam for the grade.
+
+Predictions are saved for both halves. The logistic regression has no
+epochs to choose, so the difference between its scores on the two halves
+shows how much the halves differ by themselves: they are different places,
+some easier to predict than others. A network's difference beyond that is
+what early stopping added.
+
+The price is precision. A half holds only 8 to 19 blocks (about 124,000 to
+148,000 pixels, 14% to 20% burned), so a score on one half is noisier than
+a score on a whole fold. The four folds and the three seeds per network
+soften this.
+
+## What each model sees
+
+All models train on the same downsampled pixels, stop on the same half 1
+and are scored on the same half 2. They differ only in how much of each
+pixel's surroundings they see:
+
+| Model | Sees |
+|---|---|
+| Logistic regression | the pixel's own 89 values; a linear model |
+| MLP (multilayer perceptron) | the pixel's own 89 values; non-linear |
+| CNN, rung 2 | a 9 × 9-cell window (10.8 km across) around the pixel, summarised as how much of each learned pattern it holds, plus the pixel's own values |
+| CNN, rung 3 | the same window, with where everything in it sits |
+
+The CNNs (convolutional neural networks) cut each window from a grid of the
+whole map. Near the edge of a block, a window can therefore include driver
+values from cells in other folds or in the test set; their labels (burned
+or not) are never used. A 90th input layer marks the cells of a window that
+are not in the table (less than 20% forest, water, or outside the study
+area), so the network can tell "no data" from a value of 0.
+
+## After cross-validation
+
+- The setting with the best mean score over the four folds is chosen.
+- A final model is trained with that setting on the whole pool (all four
+  folds, downsampled), for the median of the folds' best epochs. There is
+  no early stopping here, so the test set cannot steer training.
+- That model is scored once on the test set. This is the score to report,
+  and the model that is applied to the future climate drivers.
