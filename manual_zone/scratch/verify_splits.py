@@ -1,11 +1,16 @@
 """Interactive walkthrough of edf_dnn.data.splits (hold_out_test, assign_folds, downsample) on the real data.
 
+Since 2026-12-17 run.py splits by whole spatial blocks (data/blocks.py,
+make_splits); of this module it uses only downsample. hold_out_test and
+assign_folds (random, stratified) remain for scratch scripts and for
+comparing random with blocked folds. The blocked split is walked through in
+verify_blocks.py, and run.py's saved split is checked in verify_run.py.
+The counts in the comments below are from 0.1 / 5 folds (before 2026-12-16).
+
 Run it line by line with Shift+Enter (console starts in the repo root), or all
 at once with:  pixi run python manual_zone/scratch/verify_splits.py
 (as a whole script the maps are skipped unless you add plt.show()).
 """
-
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -21,7 +26,7 @@ from edf_dnn.train.run import load_pixel_table
 # ---------------------------------------------------------------------------
 config = load_data_config()                            # loads up configs/data.yaml (the real data)
 target, seed = config["target"], config["random_seed"] # target = burned01 column (burned/unburned)
-print(config["test_fraction"], config["n_folds"], seed)       # 0.1 5 1984
+print(config["test_fraction"], config["n_folds"], seed)       # 0.2 4 1984 (0.1 5 when the counts below were noted)
 
 historical_data = load_pixel_table(config)             # one row per pixel (source check first)
 print(len(historical_data), round(historical_data[target].mean(), 3))  # 1,311,645 pixels, 0.166 burned
@@ -124,11 +129,7 @@ print(set(balanced["cell_id"]) <= set(training["cell_id"]))   # True: only train
 print(round(validation[target].mean(), 3))                 # 0.166
 
 # ---------------------------------------------------------------------------
-# 6. Same seed, same splits: compare with a run folder, if one exists
+# 6. (Retired 2026-12-17) This section compared the split above with
+# runs/dev_quick/splits.csv. run.py now splits by blocks, so the two no
+# longer match by design; verify_run.py checks run.py's own split instead.
 # ---------------------------------------------------------------------------
-splits_file = Path("runs/dev_quick/splits.csv")            # written by run.py, step (a)
-if splits_file.exists():
-    saved = pd.read_csv(splits_file).set_index("cell_id")["split"]
-    ours = pd.concat([pd.Series("test", index=test["cell_id"]),
-                      "fold_" + pool.set_index("cell_id")["fold"].astype(str)])
-    print((saved == ours.loc[saved.index]).all())          # True: identical assignment

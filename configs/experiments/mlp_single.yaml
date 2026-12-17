@@ -15,7 +15,7 @@ training:
   learning_rate: [1.0e-3, 5.0e-4] # 1e-4 dropped on the development data: slowest to learn, likely to hit max_epochs
   batch_size: 4096
   max_epochs: 1000               # a time cap
-  patience: 30                   # stop after 30 epochs without a better validation ROC AUC
+  patience: 30                   # stop after 30 epochs without a better ROC AUC on half 1 of the validation fold
   # Imbalance: every training fold is downsampled to 50/50 burned/unburned.
 
 device: auto                     # auto = GPU if available, else CPU

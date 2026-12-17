@@ -68,6 +68,20 @@ def test_test_set_is_whole_blocks_and_separate():
     assert pool["cell_id"].is_monotonic_increasing and test["cell_id"].is_monotonic_increasing
 
 
+@pytest.mark.parametrize("test_fraction", [0.4, 0.3, 0.15])
+def test_a_test_fraction_that_isnt_one_over_a_whole_number_is_refused(test_fraction):
+    # The blocks are dealt into round(1 / test_fraction) groups: 0.4 would
+    # give 2 groups, a 50% test set
+    with pytest.raises(ValueError, match="one over a whole number"):
+        hold_out_test_blocks(GRID, "burned01", test_fraction, seed=1984)
+
+
+def test_a_quarter_is_a_valid_test_fraction():
+    _, test = hold_out_test_blocks(GRID, "burned01", test_fraction=0.25, seed=1984)
+
+    assert len(test) / len(GRID) == pytest.approx(0.25, abs=0.02)
+
+
 def test_test_blocks_follow_the_seed():
     _, first = hold_out_test_blocks(GRID, "burned01", test_fraction=0.1, seed=1984)
 

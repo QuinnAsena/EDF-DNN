@@ -9,9 +9,9 @@ format:
 
 <!--
 Draft, 2026-12-17. Steps 1-6 describe compare_models_blocked_cv.py, the
-comparison of model types. run.py still uses random folds until its blocked
-folds are in (TODO, run.py (a)); "After cross-validation" is run.py's final
-step. Numbers: the historical table of 2026-12-10, data.yaml of 2026-12-16
+comparison of model types, and run.py, which uses the same blocked folds
+and halves since 2026-12-17, plus the repeats ("Repeating the split");
+"After cross-validation" is run.py's final step. Numbers: the historical table of 2026-12-10, data.yaml of 2026-12-16
 (89 variables, test_fraction 0.2, 4 folds, 200 km blocks).
 -->
 
@@ -145,11 +145,32 @@ or not) are never used. A 90th input layer marks the cells of a window that
 are not in the table (less than 20% forest, water, or outside the study
 area), so the network can tell "no data" from a value of 0.
 
+## Repeating the split
+
+Four folds are one arbitrary way of cutting the map: move the block grid
+and different pixels share a block. To see how much the scores depend on
+that choice, and to average it out, the pool is dealt into folds again on
+block grids shifted by a third and by two thirds of a block (67 and 133 km,
+in both x and y). Each shift gives new blocks, new folds and new halves;
+the test set stays where it is. Every setting is trained on all
+3 × 4 = 12 folds and chosen on its mean over them. The first repeat is the
+plain blocked split; it runs first for every setting, so its result is
+complete early.
+
+The test set stays on the unshifted grid, so near its edges it cuts the
+shifted blocks into smaller pieces. Validation pixels in repeats 2 and 3
+therefore sit somewhat closer to training (median 36 to 46 km, against 46
+to 55 km in repeat 1). That alone would flatter them, yet in a first quick
+run (20 epochs, one setting) they scored lower: ROC AUC 0.757 and 0.749
+against 0.786 in repeat 1. Which blocks end up together matters more than
+the distance, and that is exactly the uncertainty the repeats average out.
+
 ## After cross-validation
 
-- The setting with the best mean score over the four folds is chosen.
+- The setting with the best mean score over the 12 folds (3 repeats × 4
+  folds) is chosen.
 - A final model is trained with that setting on the whole pool (all four
-  folds, downsampled), for the median of the folds' best epochs. There is
+  folds, downsampled), for the median of those 12 best epochs. There is
   no early stopping here, so the test set cannot steer training.
 - That model is scored once on the test set. This is the score to report,
   and the model that is applied to the future climate drivers.

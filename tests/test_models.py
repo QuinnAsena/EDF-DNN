@@ -234,3 +234,13 @@ def test_centre_pixel_goes_straight_to_the_head():
     # cell off, or left out of the head, fails one of the two)
     assert torch.equal(model(one_next_to_it), model(empty))
     assert not torch.equal(model(one_at_centre), model(empty))
+
+
+@pytest.mark.parametrize("architecture", [PatchCNN, CentreContextCNN])
+def test_cnns_refuse_patches_of_the_wrong_size(architecture):
+    # Built for 9 x 9: a 10 x 10 patch would run with its centre one cell off
+    model = make_cnn(patch_size=9, architecture=architecture)
+
+    with pytest.raises(ValueError, match="built for 9 x 9"):
+        model(torch.zeros(2, 26, 10, 10))
+    assert model(torch.zeros(2, 26, 9, 9)).shape == (2, 1)

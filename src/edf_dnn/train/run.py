@@ -3,30 +3,54 @@
 Usage (from the repo root):
     pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml
     pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --final-only
+    pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --resume
 
 Reads the experiment config plus configs/data.yaml, and writes everything to
 runs/<experiment name>/. If that folder already exists, the run stops unless
 the config sets `overwrite: true`. With --final-only, only step (c) runs, on
-the existing run folder, once its cross-validation has finished.
+the existing run folder, once its cross-validation has finished. With
+--resume, an interrupted run continues in its folder: the trainings it
+finished are kept and the rest run, if the configs and the data file are
+unchanged since it started.
 
 Three steps:
-  (a) configs, run folder, pixel table, test set and folds
-  (b) every hyperparameter setting on every fold
+  (a) configs, run folder, pixel table; the test set, folds and halves
+  (b) every hyperparameter setting on every fold of every repeat
   (c) final model: the best setting retrained on the whole pool, scored once on the test set
+
+The split is spatial (data/blocks.py): the test set is whole blocks of the
+grid (block_size_km in data.yaml), and the rest, the pool, is dealt into
+n_folds folds, whole blocks at a time. Each fold's blocks are dealt again
+into two halves. When a fold validates, half 1 chooses the epoch (early
+stopping) and half 2 gives the scores: the scores then come from pixels
+that had no say in the epoch, so they are not flattered by that choice
+(NOTES 2026-12-17; reports/modelling_process.qmd).
+
+With n_repeats > 1 (repeated spatial cross-validation) the pool is dealt
+into folds and halves again on block grids shifted by a fraction of a
+block, while the test set stays put. Every setting is trained on every
+fold of every repeat, and the best setting is the one with the best mean
+over all of them. Repeat 1 runs first for every setting, so the plain
+blocked result is complete early.
 
 Files in runs/<name>/:
   config.yaml, git_commit.txt  (a) what produced the run
   data_file.txt                (a) which version of the historical table it read (size, modified time)
-  splits.csv                   (a) test pixels, and each other pixel's fold
-  cv_folds.csv                 (b) one row per setting and fold: best epoch, minutes, validation metrics
-  cv_results.csv               (b) one row per setting: mean and sd over its folds, best setting first
-  cv_history.csv               (b) every epoch of every setting and fold (learning curves)
-  cv_predictions.parquet       (b) every validation pixel's probability, per setting and fold
+  splits.csv                   (a) every pixel: test or pool, and its block
+  folds.parquet                (a) every pool pixel's fold and half per repeat, and its distance to the nearest
+                                   training pixel when its fold validates (joined to the cv_ files by repeat and cell_id)
+  cv_folds.csv                 (b) one row per setting, repeat and fold: best epoch, minutes, validation metrics
+                                   (on half 2), and stopping_half_roc_auc (on half 1, to compare)
+  cv_results.csv               (b) one row per setting: mean and sd over its repeats x folds, best first
+  cv_history.csv               (b) every epoch of every setting, repeat and fold: training loss, metrics on
+                                   half 1 (the learning curves early stopping watched)
+  cv_predictions.parquet       (b) every validation pixel's probability (both halves), per setting, repeat and fold
   model.pt, scaler.pkl         (c) the final model's weights and its scaler (what predict.py loads)
   final_history.csv            (c) the final model's training loss per epoch
-  test_predictions.parquet     (c) every test pixel's probability
+  test_predictions.parquet     (c) every test pixel's probability, and its distance to the nearest pool pixel
   test_results.csv             (c) one row: the setting, its epochs, the test metrics
-The cv_ files are rewritten after every fold, so a crash loses only the fold in progress.
+The cv_ files are rewritten after every fold, so a crash loses only the fold in progress
+(--resume picks up from there).
 """
 
 import argparse
@@ -35,20 +59,34 @@ import subprocess
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
 import yaml
+from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import ParameterGrid
 from sklearn.preprocessing import MinMaxScaler
 
-from edf_dnn.data.batching import batch_loader, table_to_tensors
+from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid, table_to_tensors
+from edf_dnn.data.blocks import (assign_block_folds, assign_blocks, distance_to_training_km,
+                                 hold_out_test_blocks)
 from edf_dnn.data.grid import read_pixel_table
 from edf_dnn.data.normalise import save_scaler
 from edf_dnn.data.source import REPO_ROOT, describe_file, historical_table_path
-from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
-from edf_dnn.models import get_architecture
+from edf_dnn.data.splits import downsample
+from edf_dnn.models import PATCH_ARCHITECTURES, get_architecture
 from edf_dnn.train.loop import choose_device, fit, predict_probabilities, train_one_epoch
 from edf_dnn.train.metrics import compute_metrics
+
+# The two halves of every validation fold: early stopping watches half 1,
+# the reported scores come from half 2, which had no say in the epoch
+STOPPING_HALF, SCORING_HALF = 1, 2
+
+# Pixels per batch when only predicting: no gradients are kept, so big
+# batches are cheap, and the predictions are the same at any batch size
+# (evaluation mode: dropout off, batch norm on its saved averages)
+PREDICTION_BATCH_SIZE = 4096
+
 
 def load_configs(experiment_path):
     """Read an experiment config and the shared data config, as plain dictionaries."""
@@ -103,52 +141,189 @@ def load_pixel_table(data):
                             data["variables"], data["carry_along"])
 
 
+def data_file_record(data):
+    """What data_file.txt says about the historical table as it is now: path, size, modified time."""
+    path = historical_table_path(data)
+    return f"file: {path}\n{describe_file(path)}\n"
+
+
 def record_data_file(data, run_dir):
     """Write data_file.txt: which version of the historical table the run read."""
-    path = historical_table_path(data)
-    (Path(run_dir) / "data_file.txt").write_text(f"file: {path}\n{describe_file(path)}\n")
+    (Path(run_dir) / "data_file.txt").write_text(data_file_record(data))
 
 
-def save_splits(pool, test, run_dir):
-    """Write splits.csv: which pixels are test pixels, and each other pixel's fold."""
+def check_run_unchanged(run_dir, experiment, data):
+    """Before resuming a run: the same configs and the same data file as when it started.
+
+    Raises ValueError if config.yaml or data_file.txt no longer match, so a
+    run never mixes trainings from two versions of the settings or the data.
+    """
+    with open(Path(run_dir) / "config.yaml") as file:
+        saved_config = yaml.safe_load(file)
+    if saved_config != {"experiment": experiment, "data": data}:
+        raise ValueError(f"The configs changed since {run_dir} started (config.yaml): "
+                         "start a new run instead")
+    if (Path(run_dir) / "data_file.txt").read_text() != data_file_record(data):
+        raise ValueError(f"The historical table changed since {run_dir} started (data_file.txt): "
+                         "start a new run instead")
+
+
+def read_saved_splits(historical_data, run_dir):
+    """The pool and test pixels exactly as the run split them (splits.csv), matched by cell_id.
+
+    Returns (pool, test), each with its block_id
+    """
+    splits = pd.read_csv(Path(run_dir) / "splits.csv")
+    matched = historical_data.merge(splits, on="cell_id")   # like dplyr::inner_join()
+    if len(matched) != len(splits) or len(matched) != len(historical_data):
+        raise ValueError("The pixel table no longer matches splits.csv: the data changed since this run")
+    return matched[matched["split"] == "pool"], matched[matched["split"] == "test"]
+
+
+def deal_folds(pool, data):
+    """Deal the pool's blocks into folds, and each fold's blocks into two halves.
+
+    `pool` needs x, y and block_id columns. Whole blocks at a time and
+    stratified, like the test set: similar sizes and burned shares.
+
+    Returns
+    -------
+    One row per pool pixel (same index as the pool): cell_id, block_id,
+    fold, half, and distance_km, the distance from the pixel to the nearest
+    training pixel when its fold validates (= the nearest pixel of another fold)
+    """
+    target, seed = data["target"], data["random_seed"]
+    folds = pool[["cell_id", "x", "y", "block_id", target]].copy()
+    folds["fold"] = assign_block_folds(folds, target, data["n_folds"], seed)
+    folds["half"] = 0
+    folds["distance_km"] = np.nan
+    for fold in range(1, data["n_folds"] + 1):
+        validating = folds["fold"] == fold
+        # The fold's blocks dealt into two halves, the way the folds were
+        # dealt. .loc[rows] = Series matches rows by index, not by position
+        folds.loc[validating, "half"] = assign_block_folds(folds[validating], target, 2, seed)
+        folds.loc[validating, "distance_km"] = distance_to_training_km(folds[~validating],
+                                                                       folds[validating])
+    return folds[["cell_id", "block_id", "fold", "half", "distance_km"]]
+
+
+def make_splits(historical_data, data):
+    """Step (a): the test set of whole blocks; the rest, the pool, dealt into folds and halves.
+
+    With n_repeats > 1 the pool is dealt again on shifted block grids:
+    repeat r shifts the grid by (r - 1) x block_size_km / n_repeats in x and
+    y, so its blocks, folds and halves are new. Repeat 1 is the unshifted
+    grid, and the test set stays on it in every repeat.
+
+    Returns
+    -------
+    pool  : the pool's pixels, with their block_id (repeat 1's grid)
+    test  : the test pixels, with their block_id
+    folds : one row per pool pixel and repeat: repeat, cell_id, block_id, fold, half, distance_km
+    """
+    target, seed, block_size_km = data["target"], data["random_seed"], data["block_size_km"]
+    with_blocks = historical_data.assign(block_id=assign_blocks(historical_data, block_size_km))
+    pool, test = hold_out_test_blocks(with_blocks, target, data["test_fraction"], seed)
+
+    folds = []
+    for repeat in range(1, data["n_repeats"] + 1):
+        offset_km = (repeat - 1) * block_size_km / data["n_repeats"]
+        # Blocks numbered over the whole table, like the test set's, then
+        # matched to the pool's rows by index; only the columns deal_folds needs
+        blocks = assign_blocks(historical_data, block_size_km, offset_km)
+        shifted_pool = pool[["cell_id", "x", "y", target]].assign(block_id=blocks)
+        folds.append(deal_folds(shifted_pool, data).assign(repeat=repeat))
+    folds = pd.concat(folds, ignore_index=True)   # stack the repeats, like dplyr::bind_rows()
+    return pool, test, folds[["repeat", "cell_id", "block_id", "fold", "half", "distance_km"]]
+
+
+def save_splits(pool, test, folds, run_dir):
+    """Write splits.csv (every pixel: test or pool, and its block) and folds.parquet (the pool's folds)."""
     splits = pd.concat([
-        pd.DataFrame({"cell_id": test["cell_id"], "split": "test"}),
-        pd.DataFrame({"cell_id": pool["cell_id"], "split": "fold_" + pool["fold"].astype(str)}),
+        pd.DataFrame({"cell_id": test["cell_id"], "split": "test", "block_id": test["block_id"]}),
+        pd.DataFrame({"cell_id": pool["cell_id"], "split": "pool", "block_id": pool["block_id"]}),
     ]).sort_values("cell_id")
     splits.to_csv(run_dir / "splits.csv", index=False)
+    folds.sort_values(["repeat", "cell_id"]).to_parquet(run_dir / "folds.parquet", index=False)
+
+
+def fold_split(pool, folds, repeat, fold, data):
+    """One fold's training pixels, and its validation pixels with their half.
+
+    Pixels are matched to their fold and half by cell_id. Only the columns
+    training needs are kept (cell_id, target, variables), so the copies stay small.
+
+    Returns (training, validation); validation has a "half" column
+    """
+    one_repeat = folds[folds["repeat"] == repeat].set_index("cell_id")
+    # map() looks each pool pixel's cell_id up in the repeat's table, like
+    # dplyr::left_join() then pull(); the result lines up with the pool's rows
+    fold_of_pixel = pool["cell_id"].map(one_repeat["fold"])
+    half_of_pixel = pool["cell_id"].map(one_repeat["half"])
+    columns = ["cell_id", data["target"], *data["variables"]]
+    validating = fold_of_pixel == fold
+    training = pool.loc[~validating, columns]
+    validation = pool.loc[validating, columns].assign(half=half_of_pixel[validating])
+    return training, validation
+
+
+def uses_patches(experiment):
+    """True for the CNNs, whose samples are patches cut from the grid; False for the per-pixel MLPs."""
+    return experiment["model"]["architecture"] in PATCH_ARCHITECTURES
 
 
 def grid_settings(experiment):
     """Every combination of the listed hyperparameter values, like expand.grid() in R.
 
+    Always hidden_size, dropout and learning_rate; also patch_size (CNNs,
+    required) and weight_decay where the config lists them.
+
     Returns a list of dicts, e.g. {"dropout": 0.1, "hidden_size": 128, "learning_rate": 0.001}.
     """
-    return list(ParameterGrid({
-        "hidden_size": experiment["model"]["hidden_size"],
-        "dropout": experiment["model"]["dropout"],
-        "learning_rate": experiment["training"]["learning_rate"],
-    }))
+    grid = {"hidden_size": experiment["model"]["hidden_size"],
+            "dropout": experiment["model"]["dropout"],
+            "learning_rate": experiment["training"]["learning_rate"]}
+    if uses_patches(experiment) and "patch_size" not in experiment["model"]:
+        raise ValueError(f"{experiment['model']['architecture']} needs patch_size in the config's model section")
+    if "patch_size" in experiment["model"]:
+        grid["patch_size"] = experiment["model"]["patch_size"]
+    if "weight_decay" in experiment["training"]:
+        grid["weight_decay"] = experiment["training"]["weight_decay"]
+    return list(ParameterGrid(grid))
 
 
-def prepare_loaders(training, evaluation, experiment, data):
-    """Scale, downsample and batch: one recipe for every fold and for the final model.
+def prepare_inputs(training, experiment, data, grid_pixels=None):
+    """The scaler, from the training pixels; for a CNN also the scaled predictor grid.
 
-    `training` is a fold's training pixels (or the whole pool); `evaluation` is
-    its validation fold (or the test set).
+    One recipe for every fold and for the final model. `training` is a
+    fold's training pixels (or the whole pool). `grid_pixels` (CNNs only):
+    every pixel whose predictors a patch may show, i.e. the whole table, test
+    pixels included; only predictors go on the grid, never labels.
 
-    Returns the scaler, the training loader and the evaluation loader.
+    Returns (scaler, grid); grid is None for an MLP
     """
-    target, variables = data["target"], data["variables"]
-    # Scaler from the training pixels only, all of them (before downsampling),
-    # then applied unchanged to the evaluation pixels
-    scaler = MinMaxScaler().fit(training[variables])
-    balanced = downsample(training, target, data["random_seed"])
-    batch_size = experiment["training"]["batch_size"]
-    training_loader = batch_loader(table_to_tensors(balanced, variables, scaler, target),
-                                   batch_size, shuffle=True)
-    evaluation_loader = batch_loader(table_to_tensors(evaluation, variables, scaler, target),
-                                     batch_size, shuffle=False)
-    return scaler, training_loader, evaluation_loader
+    # The scaler from the training pixels only, all of them (before
+    # downsampling), then applied unchanged to everything else
+    scaler = MinMaxScaler().fit(training[data["variables"]])
+    grid = None
+    if uses_patches(experiment):
+        grid_shape = (data["grid"]["n_rows"], data["grid"]["n_columns"])
+        grid = table_to_grid(grid_pixels, data["variables"], scaler, grid_shape)
+    return scaler, grid
+
+
+def make_loader(table, scaler, grid, setting, experiment, data, training=False):
+    """Mini-batches of a table's pixels: rows of scaled predictors (MLP) or patches cut from the grid (CNN).
+
+    training=True: the config's batch_size, in a new random order every
+    epoch. Otherwise PREDICTION_BATCH_SIZE pixels at a time, in order.
+    """
+    if grid is None:
+        dataset = table_to_tensors(table, data["variables"], scaler, data["target"])
+    else:
+        dataset = PatchDataset(grid, table, setting["patch_size"], data["target"])
+    batch_size = experiment["training"]["batch_size"] if training else PREDICTION_BATCH_SIZE
+    return batch_loader(dataset, batch_size, shuffle=training)
 
 
 def new_model(setting, experiment, data, device):
@@ -158,98 +333,190 @@ def new_model(setting, experiment, data, device):
     # whatever order the settings and folds run in, so any one can be rerun alone
     torch.manual_seed(data["random_seed"])
     architecture = get_architecture(experiment["model"]["architecture"])
-    model = architecture(len(data["variables"]), setting["hidden_size"], setting["dropout"]).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=setting["learning_rate"])
+    if uses_patches(experiment):
+        # The variables plus the valid channel (1 where a cell has data)
+        model = architecture(len(data["variables"]) + 1, setting["patch_size"],
+                             setting["hidden_size"], setting["dropout"]).to(device)
+    else:
+        model = architecture(len(data["variables"]), setting["hidden_size"], setting["dropout"]).to(device)
+    # AdamW: Adam with weight decay applied to the weights directly (each
+    # step shrinks them by learning rate x weight decay), the recommended form
+    # (Loshchilov & Hutter 2019, https://arxiv.org/abs/1711.05101). With
+    # weight_decay 0, the default here, it is exactly Adam
+    optimizer = torch.optim.AdamW(model.parameters(), lr=setting["learning_rate"],
+                                  weight_decay=setting.get("weight_decay", 0.0))
     loss_function = torch.nn.BCEWithLogitsLoss()
     return model, optimizer, loss_function
 
 
-def train_one_fold(pool, fold, setting, experiment, data, device):
-    """Train a fresh model on every fold but `fold`, then predict the pixels of `fold`.
+def train_one_fold(training, validation, setting, experiment, data, device, grid_pixels=None):
+    """Train a fresh model on `training`, stopping early on half 1 of `validation`; predict all of `validation`.
 
-    The same steps as manual_zone/scratch/walkthrough_mlp.py, sections 3 to 7.
+    `training` and `validation` come from fold_split; `grid_pixels` is for
+    CNNs (prepare_inputs). The same steps as
+    manual_zone/scratch/walkthrough_mlp.py, sections 3 to 7, with the
+    validation fold split in two.
 
     Returns
     -------
-    history     : one row per epoch (training loss, validation metrics)
+    history     : one row per epoch: training loss, and the metrics on half 1
+                  that early stopping watched (stopping_half_roc_auc, ...)
     best_epoch  : the epoch whose weights the model kept
-    predictions : cell_id, label, probability for every validation pixel
+    predictions : cell_id, label, probability and half for every validation pixel
     """
     training_settings = experiment["training"]
-    training, validation = pool[pool["fold"] != fold], pool[pool["fold"] == fold]
-    # The fold's scaler isn't needed afterwards (_ = ignore it)
-    _, training_loader, validation_loader = prepare_loaders(training, validation, experiment, data)
+    stopping = validation[validation["half"] == STOPPING_HALF]
+    scaler, grid = prepare_inputs(training, experiment, data, grid_pixels)
+    balanced = downsample(training, data["target"], data["random_seed"])
+    training_loader = make_loader(balanced, scaler, grid, setting, experiment, data, training=True)
+    stopping_loader = make_loader(stopping, scaler, grid, setting, experiment, data)
     model, optimizer, loss_function = new_model(setting, experiment, data, device)
 
-    history, best_epoch = fit(model, training_loader, validation_loader, loss_function,
+    history, best_epoch = fit(model, training_loader, stopping_loader, loss_function,
                               optimizer, device, training_settings["max_epochs"],
                               training_settings["patience"])
-    predictions = predict_probabilities(model, validation_loader, device)
+    # fit() calls its metrics validation_...; here they are on half 1 only
+    history = history.rename(columns=lambda name: name.replace("validation_", "stopping_half_"))
+    # A CNN's patch datasets each hold a padded copy of the grid (about 2 GB
+    # on the real data): let them go before the next one is made
+    del training_loader, stopping_loader
+
+    # The whole fold, both halves, with the same scaler: half 2 for the
+    # scores, half 1 to compare. The half is matched by cell_id
+    predictions = predict_probabilities(model, make_loader(validation, scaler, grid, setting, experiment, data),
+                                        device)
+    predictions = predictions.merge(validation[["cell_id", "half"]], on="cell_id")
     return history, best_epoch, predictions
 
 
 def summarise_settings(fold_results, hyperparameters):
-    """One row per setting: mean and sd of each validation metric over its folds, and its best epochs."""
+    """One row per setting: mean and sd of each score over its folds, and its best epochs.
+
+    The scores: the validation metrics (half 2) and stopping_half_roc_auc (half 1).
+    """
     folds = pd.DataFrame(fold_results)
-    metrics = [name for name in folds.columns if name.startswith("validation_")]
+    scores = [name for name in folds.columns if name.startswith(("validation_", "stopping_half_"))]
     by_setting = folds.groupby(["setting", *hyperparameters])   # like dplyr::group_by()
     summary = pd.concat([
         by_setting.size().rename("folds_done"),
         by_setting["best_epoch"].median().rename("best_epoch_median"),
         by_setting["best_epoch"].mean().rename("best_epoch_mean"),
-        by_setting[metrics].mean().add_suffix("_mean"),
-        by_setting[metrics].std().add_suffix("_sd"),   # pandas std = R's sd() (n - 1)
+        by_setting[scores].mean().add_suffix("_mean"),
+        by_setting[scores].std().add_suffix("_sd"),   # pandas std = R's sd() (n - 1)
     ], axis=1)
     return summary.reset_index().sort_values("validation_roc_auc_mean", ascending=False)
 
 
+def write_whole(path, write):
+    """Write a file under a temporary name, then rename it into place.
+
+    A crash mid-write then leaves the previous version whole, never half a
+    file: renaming within one disk is all-or-nothing.
+    """
+    temporary = path.with_name(path.name + ".partial")
+    write(temporary)
+    temporary.replace(path)
+
+
 def save_cross_validation(histories, fold_results, predictions, hyperparameters, run_dir):
-    """Write the cv_ files from everything finished so far; returns the per-setting summary."""
+    """Write the cv_ files from everything finished so far; returns the per-setting summary.
+
+    cv_folds.csv goes last: a training counts as done once it is in
+    cv_folds.csv (finished_trainings goes by it), so a crash between two
+    files can't leave a half-saved training counted as done.
+    """
     summary = summarise_settings(fold_results, hyperparameters)
-    pd.DataFrame(fold_results).to_csv(run_dir / "cv_folds.csv", index=False)
-    summary.to_csv(run_dir / "cv_results.csv", index=False)
-    pd.concat(histories).to_csv(run_dir / "cv_history.csv", index=False)
     # Millions of rows: parquet is smaller and faster than CSV, and keeps the
     # column types (in R: arrow::read_parquet())
-    pd.concat(predictions).to_parquet(run_dir / "cv_predictions.parquet", index=False)
+    write_whole(run_dir / "cv_predictions.parquet",
+                lambda path: pd.concat(predictions).to_parquet(path, index=False))
+    write_whole(run_dir / "cv_history.csv", lambda path: pd.concat(histories).to_csv(path, index=False))
+    write_whole(run_dir / "cv_results.csv", lambda path: summary.to_csv(path, index=False))
+    write_whole(run_dir / "cv_folds.csv", lambda path: pd.DataFrame(fold_results).to_csv(path, index=False))
     return summary
 
 
-def cross_validate(pool, experiment, data, device, run_dir):
+def finished_trainings(run_dir):
+    """What an interrupted cross-validation saved: fold results, histories and predictions.
+
+    A training is finished if it is in cv_folds.csv (written last); rows of
+    any other training in the other files are dropped, and it runs again.
+
+    Returns (fold_results, history, predictions) as tables
+    """
+    fold_results = pd.read_csv(run_dir / "cv_folds.csv")
+    runs = fold_results[["setting", "repeat", "fold"]]
+    # An inner join on the finished trainings keeps only their rows, like dplyr::semi_join()
+    history = pd.read_csv(run_dir / "cv_history.csv").merge(runs, on=list(runs.columns))
+    predictions = pd.read_parquet(run_dir / "cv_predictions.parquet").merge(runs, on=list(runs.columns))
+    return fold_results, history, predictions
+
+
+def cross_validate(pool, folds, experiment, data, device, run_dir, resume=False, grid_pixels=None):
     """Train every hyperparameter setting on every fold, saving the results after each fold.
+
+    `folds` is make_splits' table: each pool pixel's fold and half, per repeat.
+    With resume=True, the trainings already in run_dir's cv_ files are kept
+    and skipped (main checks first that the configs and data are unchanged).
+    grid_pixels: for CNNs, every pixel's predictors (prepare_inputs).
 
     Returns the per-setting summary (as in cv_results.csv), best mean validation ROC AUC first.
     """
     settings = grid_settings(experiment)
     hyperparameters = list(settings[0])   # the setting's names: dropout, hidden_size, learning_rate
     histories, fold_results, predictions = [], [], []
+    done = set()
+    if resume and (run_dir / "cv_folds.csv").exists():
+        saved_folds, saved_history, saved_predictions = finished_trainings(run_dir)
+        fold_results = saved_folds.to_dict("records")   # back to a list of rows, one dict each
+        histories, predictions = [saved_history], [saved_predictions]
+        done = set(zip(saved_folds["setting"], saved_folds["repeat"], saved_folds["fold"]))
+        print(f"Resuming: {len(done)} trainings already done, kept", flush=True)
 
-    for setting_number, setting in enumerate(settings, start=1):
-        for fold in range(1, data["n_folds"] + 1):
-            started = time.perf_counter()
-            history, best_epoch, fold_predictions = train_one_fold(pool, fold, setting,
-                                                                   experiment, data, device)
-            minutes = (time.perf_counter() - started) / 60
-            metrics = compute_metrics(fold_predictions["label"], fold_predictions["probability"])
+    for repeat in sorted(folds["repeat"].unique()):
+        for setting_number, setting in enumerate(settings, start=1):
+            for fold in range(1, data["n_folds"] + 1):
+                if (setting_number, repeat, fold) in done:
+                    continue
+                training, validation = fold_split(pool, folds, repeat, fold, data)
+                started = time.perf_counter()
+                history, best_epoch, fold_predictions = train_one_fold(training, validation, setting,
+                                                                       experiment, data, device, grid_pixels)
+                minutes = (time.perf_counter() - started) / 60
+                # The scores on half 2, which had no say in the epoch; and
+                # the ROC AUC on half 1, which chose it, to see how much the
+                # choice flatters (compare with the logistic regression's gap)
+                scored = fold_predictions[fold_predictions["half"] == SCORING_HALF]
+                chose = fold_predictions[fold_predictions["half"] == STOPPING_HALF]
+                metrics = compute_metrics(scored["label"], scored["probability"])
 
-            # Label every row with its setting and fold, so the runs can be told apart
-            labels = {"setting": setting_number, **setting, "fold": fold}
-            histories.append(history.assign(**labels)[[*labels, *history.columns]])
-            predictions.append(fold_predictions.assign(setting=setting_number, fold=fold)
-                               [["setting", "fold", "cell_id", "label", "probability"]])
-            fold_results.append({**labels, "best_epoch": best_epoch, "epochs_run": len(history),
-                                 "minutes": round(minutes, 2),
-                                 **{f"validation_{name}": value for name, value in metrics.items()}})
+                # Label every row with its setting, repeat and fold, so the runs can be told apart
+                labels = {"setting": setting_number, **setting, "repeat": int(repeat), "fold": fold}
+                histories.append(history.assign(**labels)[[*labels, *history.columns]])
+                # The half and the distance to training are in folds.parquet,
+                # once per pixel, rather than here once per setting. Tens of
+                # millions of rows in a big grid, so the labels are stored as
+                # 16-bit integers (to 32,767), a quarter of the default's memory
+                predictions.append(fold_predictions.assign(setting=setting_number, repeat=int(repeat),
+                                                           fold=fold)
+                                   [["setting", "repeat", "fold", "cell_id", "label", "probability"]]
+                                   .astype({"setting": "int16", "repeat": "int16", "fold": "int16"}))
+                fold_results.append({
+                    **labels, "best_epoch": best_epoch, "epochs_run": len(history),
+                    "minutes": round(minutes, 2),
+                    **{f"validation_{name}": value for name, value in metrics.items()},
+                    "stopping_half_roc_auc": roc_auc_score(chose["label"], chose["probability"])})
 
-            # Rewrite the files now, so a crash (or a laptop restart) mid-grid
-            # loses only the fold in progress
-            summary = save_cross_validation(histories, fold_results, predictions,
-                                            hyperparameters, run_dir)
-            # flush=True: show the line straight away, also when output goes to a log file
-            print(f"setting {setting_number}/{len(settings)} {setting}, fold {fold}: "
-                  f"best epoch {best_epoch} of {len(history)}, "
-                  f"validation ROC AUC {metrics['roc_auc']:.3f}, {minutes:.1f} min", flush=True)
-    return summary
+                # Rewrite the files now, so a crash (or a laptop restart) mid-grid
+                # loses only the fold in progress
+                summary = save_cross_validation(histories, fold_results, predictions,
+                                                hyperparameters, run_dir)
+                # flush=True: show the line straight away, also when output goes to a log file
+                print(f"repeat {repeat}, setting {setting_number}/{len(settings)} {setting}, "
+                      f"fold {fold}: best epoch {best_epoch} of {len(history)}, validation ROC AUC "
+                      f"{metrics['roc_auc']:.3f} (half 1: {fold_results[-1]['stopping_half_roc_auc']:.3f}), "
+                      f"{minutes:.1f} min", flush=True)
+    return summarise_settings(fold_results, hyperparameters)
 
 
 def train_final_model(run_dir, device):
@@ -264,37 +531,40 @@ def train_final_model(run_dir, device):
     with open(run_dir / "config.yaml") as file:
         saved_config = yaml.safe_load(file)
     experiment, data = saved_config["experiment"], saved_config["data"]
+    # The same data file as cross-validation read (size and modified time),
+    # or the final model would train on different pixels or values
+    if (run_dir / "data_file.txt").read_text() != data_file_record(data):
+        raise ValueError(f"The historical table changed since {run_dir} started (data_file.txt)")
 
     # Cross-validation must be complete, or the "best" setting is only the best so far
     folds_done = len(pd.read_csv(run_dir / "cv_folds.csv"))
-    folds_expected = len(grid_settings(experiment)) * data["n_folds"]
+    folds_expected = len(grid_settings(experiment)) * data["n_repeats"] * data["n_folds"]
     if folds_done != folds_expected:
         raise RuntimeError(f"Cross-validation has {folds_done} of {folds_expected} folds; "
                            "finish it before the final model")
 
     # The winner: cv_results.csv is sorted best mean validation ROC AUC first.
-    # Its values come back as decimals (256.0), hence int() and float()
+    # Its values may come back as decimals (256.0): sizes back to whole numbers
     best_row = pd.read_csv(run_dir / "cv_results.csv").iloc[0]
-    setting = {"hidden_size": int(best_row["hidden_size"]), "dropout": float(best_row["dropout"]),
-               "learning_rate": float(best_row["learning_rate"])}
+    setting = {name: int(best_row[name]) if name in ("hidden_size", "patch_size") else float(best_row[name])
+               for name in grid_settings(experiment)[0]}
     # No pixels are left to stop on, so the number of epochs comes from
-    # cross-validation: the median of the folds' best epochs (one odd fold
+    # cross-validation: the median of the best epochs over repeats x folds (one odd fold
     # can't pull it; the mean is saved alongside, to compare)
     epochs = int(round(best_row["best_epoch_median"]))
 
     # Pool and test pixels exactly as in steps (a) and (b), matched by cell_id
-    splits = pd.read_csv(run_dir / "splits.csv")
-    historical_data = load_pixel_table(data).merge(splits, on="cell_id")   # like dplyr::inner_join()
-    if len(historical_data) != len(splits):
-        raise ValueError("The pixel table no longer matches splits.csv: the data changed since this run")
-    pool = historical_data[historical_data["split"] != "test"]
-    test = historical_data[historical_data["split"] == "test"]
+    historical_data = load_pixel_table(data)
+    pool, test = read_saved_splits(historical_data, run_dir)
 
     # The same recipe as one fold: the whole pool takes the place of the
     # training folds, the test set the place of the validation fold
     print(f"Final model: setting {int(best_row['setting'])} {setting}, {epochs} epochs "
           f"on all {len(pool):,} pool pixels (downsampled)", flush=True)
-    scaler, training_loader, test_loader = prepare_loaders(pool, test, experiment, data)
+    # (for a CNN, the grid shows every pixel's predictors, scaled with the pool's scaler)
+    scaler, grid = prepare_inputs(pool, experiment, data, historical_data)
+    balanced = downsample(pool, data["target"], data["random_seed"])
+    training_loader = make_loader(balanced, scaler, grid, setting, experiment, data, training=True)
     model, optimizer, loss_function = new_model(setting, experiment, data, device)
 
     # A fixed number of epochs and no early stopping: the test set must not
@@ -304,14 +574,20 @@ def train_final_model(run_dir, device):
     for epoch in range(epochs):
         training_losses.append(train_one_epoch(model, training_loader, loss_function, optimizer, device))
     minutes = (time.perf_counter() - started) / 60
+    del training_loader
 
     # What predict.py will load: the weights (a state_dict: every layer's
     # numbers, by name, like saveRDS() of the coefficients) and the scaler
     torch.save(model.state_dict(), run_dir / "model.pt")
     save_scaler(scaler, run_dir)
 
-    # The test set, scored once
-    test_predictions = predict_probabilities(model, test_loader, device)
+    # The test set, scored once. Each test pixel keeps its distance to the
+    # nearest pool pixel, the test side's version of folds.parquet's distance_km
+    test_predictions = predict_probabilities(
+        model, make_loader(test, scaler, grid, setting, experiment, data), device)
+    test_distance = pd.DataFrame({"cell_id": test["cell_id"],
+                                  "distance_km": distance_to_training_km(pool, test)})
+    test_predictions = test_predictions.merge(test_distance, on="cell_id")
     test_metrics = compute_metrics(test_predictions["label"], test_predictions["probability"])
 
     pd.DataFrame({"epoch": range(1, epochs + 1), "training_loss": training_losses}).to_csv(
@@ -328,37 +604,53 @@ def train_final_model(run_dir, device):
     return test_results
 
 
-def main(experiment_path, final_only=False):
+def main(experiment_path, final_only=False, resume=False):
     experiment, data = load_configs(experiment_path)
     if final_only:
         # Step (c) alone, on a run folder whose cross-validation has finished
         train_final_model(REPO_ROOT / "runs" / experiment["name"], choose_device(experiment["device"]))
         return
 
-    target, seed = data["target"], data["random_seed"]
+    target = data["target"]
     # The data first, then the run folder: an unmounted network drive, a copy
     # that differs from its source, or a file read_pixel_table refuses stops
     # the run here, before an existing folder is replaced (with overwrite: true
     # the old order deleted the previous run first; NOTES 2026-12-16)
     historical_data = load_pixel_table(data)
-    run_dir = prepare_run_folder(experiment, data)
-    record_data_file(data, run_dir)
-    pool, test = hold_out_test(historical_data, target, data["test_fraction"], seed)
-    pool["fold"] = assign_folds(pool, target, data["n_folds"], seed)
-    save_splits(pool, test, run_dir)
+    if resume:
+        # An interrupted run: its own folder, split and finished trainings,
+        # if the configs and the data file are still the ones it started with
+        run_dir = REPO_ROOT / "runs" / experiment["name"]
+        check_run_unchanged(run_dir, experiment, data)
+        pool, test = read_saved_splits(historical_data, run_dir)
+        folds = pd.read_parquet(run_dir / "folds.parquet")
+    else:
+        run_dir = prepare_run_folder(experiment, data)
+        record_data_file(data, run_dir)
+        pool, test, folds = make_splits(historical_data, data)
+        save_splits(pool, test, folds, run_dir)
+    # A CNN's grid shows every pixel's predictors (test pixels' too, never
+    # labels); an MLP needs only pool and test. Free the rest
+    grid_pixels = historical_data[["cell_id", *data["variables"]]] if uses_patches(experiment) else None
+    del historical_data
 
     print(f"Run folder: {run_dir}")
-    print(f"Pixels: {len(historical_data):,}; test {len(test):,} (burned {test[target].mean():.3f}), "
-          f"cross-validation pool {len(pool):,} (burned {pool[target].mean():.3f})")
-    print(pool.groupby("fold")[target].agg(pixels="size", burned_share="mean").round(3))
+    print(f"Pixels: {len(pool) + len(test):,}; test {len(test):,} in {test['block_id'].nunique()} "
+          f"blocks (burned {test[target].mean():.3f}), cross-validation pool {len(pool):,} "
+          f"(burned {pool[target].mean():.3f})")
+    burned = folds["cell_id"].map(pool.set_index("cell_id")[target])   # each pool pixel's label, by cell_id
+    print(folds.assign(burned=burned).groupby(["repeat", "fold"]).agg(
+        pixels=("cell_id", "size"), blocks=("block_id", "nunique"), burned_share=("burned", "mean"),
+        median_distance_km=("distance_km", "median")).round(3))
 
-    # Step (b): every hyperparameter setting on every fold
+    # Step (b): every hyperparameter setting on every fold of every repeat
     device = choose_device(experiment["device"])
     print(f"Device: {device}", flush=True)
-    summary = cross_validate(pool, experiment, data, device, run_dir)
+    summary = cross_validate(pool, folds, experiment, data, device, run_dir, resume, grid_pixels)
+    del grid_pixels
     # The headline columns only; cv_results.csv has every metric
-    print(summary[["setting", "hidden_size", "dropout", "learning_rate", "best_epoch_median",
-                   "validation_roc_auc_mean", "validation_roc_auc_sd",
+    print(summary[["setting", *grid_settings(experiment)[0], "best_epoch_median",
+                   "validation_roc_auc_mean", "validation_roc_auc_sd", "stopping_half_roc_auc_mean",
                    "validation_average_precision_mean"]].round(4).to_string(index=False))
 
     # Step (c): the best setting retrained on the whole pool, scored once on the test set
@@ -374,5 +666,7 @@ if __name__ == "__main__":
     # an underscore, so --final-only arrives as arguments.final_only
     parser.add_argument("--final-only", action="store_true",
                         help="only step (c), on a run folder whose cross-validation has finished")
+    parser.add_argument("--resume", action="store_true",
+                        help="continue an interrupted run: keep its finished trainings, run the rest")
     arguments = parser.parse_args()
-    main(arguments.config, arguments.final_only)
+    main(arguments.config, arguments.final_only, arguments.resume)

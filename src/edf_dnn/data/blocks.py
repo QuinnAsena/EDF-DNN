@@ -23,10 +23,11 @@ instead each validation or test pixel carries its distance to the nearest
 training pixel, and scoring only pixels at least d km away removes the
 near-neighbour advantage.
 
-The fold map is computed once and saved, and every model uses the same map,
-so results are comparable across MLP, CNN and U-Net. These functions mirror
-hold_out_test and assign_folds in splits.py, so the rest of the pipeline
-still only needs a fold number per pixel.
+The fold map is computed once per run and saved (make_splits in
+train/run.py: splits.csv and folds.parquet), and every model gets the same
+map from the same data.yaml, so results are comparable across MLP, CNN and
+U-Net. These functions mirror hold_out_test and assign_folds in splits.py,
+so the rest of the pipeline only needs a fold number per pixel.
 """
 
 import pandas as pd
@@ -81,8 +82,13 @@ def hold_out_test_blocks(table, target, test_fraction, seed):
     # dealt out greedily, the shuffle only breaking ties, so with large blocks
     # every seed gives the same split. A different split needs shifted blocks
     # (assign_blocks' offset_km; NOTES 2026-12-16). The same in assign_block_folds
-    splitter = StratifiedGroupKFold(n_splits=round(1 / test_fraction), shuffle=True,
-                                    random_state=seed)
+    group_count = round(1 / test_fraction)
+    # 0.4 would give round(2.5) = 2 groups, a 50% test set: refuse fractions
+    # that aren't one over a whole number (0.1, 0.2, 0.25, 0.33, 0.5 are fine)
+    if abs(1 / test_fraction - group_count) > 0.05:
+        raise ValueError(f"test_fraction {test_fraction}: the blocks are dealt into 1 / test_fraction "
+                         "groups, so it must be one over a whole number, e.g. 0.1, 0.2 or 0.25")
+    splitter = StratifiedGroupKFold(n_splits=group_count, shuffle=True, random_state=seed)
     pool_positions, test_positions = next(
         splitter.split(table, table[target], groups=table["block_id"]))
     # split() returns positions in increasing order, so map order is kept

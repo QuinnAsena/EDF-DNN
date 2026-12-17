@@ -55,14 +55,16 @@ and the nearest R or statistics idea. Add a row whenever a new term comes up.
 | Gradient | For each weight: which direction, and how strongly, to change it to reduce the loss | | partial derivatives |
 | Backpropagation, `loss.backward()` | Computes the gradients for all weights at once, layer by layer, using the chain rule | `train/loop.py` | |
 | `optimizer.zero_grad()` | Clears the previous gradients; PyTorch adds them up otherwise | `train/loop.py` | |
-| Optimizer, Adam | Uses the gradients to update the weights (`optimizer.step()`). Adam adapts the step size for each weight | created in `new_model` (`train/run.py`); `optimizer.step()` in `train/loop.py` | `optim()`, but in many small steps on mini-batches |
+| Optimizer, Adam | Uses the gradients to update the weights (`optimizer.step()`). Adam adapts the step size for each weight (we use AdamW, which equals Adam when weight decay is 0; see Weight decay) | created in `new_model` (`train/run.py`); `optimizer.step()` in `train/loop.py` | `optim()`, but in many small steps on mini-batches |
 | Learning rate | Size of each update step. Too big: training jumps around; too small: slow | `learning_rate` | step size |
 | Gradient descent (SGD) | The basic update: weight - learning rate x gradient, for every weight, after every batch. Adam is a refinement of it | `manual_zone/scratch/reprex_cnn_learning.py` (one step by hand) | iteratively reweighted fitting, done in small steps |
 | Weight initialisation (random start) | Weights start as small random numbers (PyTorch: uniform within +-1/sqrt(inputs)). Random, not all 0, so that kernels or neurons that start different can learn different things; identical starts would stay identical. The seed makes the draw repeatable | `reprex_cnn_learning.py` | starting values of an optimiser |
 | Overfitting | The model memorises the training data and does worse on new data. Seen when validation loss rises while training loss keeps falling | | |
 | Early stopping, patience | Stop when the validation score (here ROC AUC) hasn't improved for `patience` epochs, and go back to the best epoch's weights | `fit`, `patience` | |
-| Hyperparameter | A setting we choose rather than the model learning it: hidden size, dropout, learning rate, batch size | `configs/experiments/` | tuning parameter |
+| Hyperparameter | A setting we choose rather than the model learning it. Ours: hidden size (`hidden_size`), dropout, learning rate, batch size, the epoch cap (`max_epochs`), patience; for the CNN also the patch size (`patch_size`) and weight decay. The lists in a config are grid-searched; single values are fixed | `configs/experiments/` | tuning parameter |
 | Grid search | Try every combination of hyperparameter values, each on every fold; the best mean validation ROC AUC wins | lists in experiment configs; `grid_settings` (sklearn `ParameterGrid`) and `cross_validate` in `train/run.py` | `expand.grid()` + a loop |
+| Regularisation | Anything that stops a model fitting the training data too closely, so it does better on new data: dropout, weight decay, a smaller network or patch, a lower learning rate, early stopping, data augmentation (flipped or rotated patches) | dropout, `patience`, `weight_decay` (all in the configs); augmentation not yet | ridge or lasso penalties, `mgcv` smoothing penalties |
+| Weight decay, AdamW | Shrinks every weight a little towards 0 at each update, so large weights must earn their place; the network version of ridge regression's L2 penalty. One number: bigger = stronger pull. AdamW is Adam with the decay applied to the weights directly (each step shrinks them by learning rate x weight decay), the recommended form for Adam; with weight decay 0 it is exactly Adam | `weight_decay` in a config's training section (searched in `cnn_patch.yaml`; 0 when not listed); `torch.optim.AdamW` in `new_model` | `glmnet(alpha = 0, lambda = )` |
 | Seed | Fixed starting point for random numbers, so runs are reproducible. Reset before every model, so each setting and fold can be rerun on its own | `1984`; `torch.manual_seed` in `new_model` | `set.seed()` |
 | Checkpoint, `state_dict` | The saved weights of a trained model (`.pt` file): every layer's numbers, by layer name. Loading them needs the same architecture and hidden size, built first, then `load_state_dict` | `runs/<experiment>/model.pt`, written by `train_final_model` | `saveRDS(coef(model))` |
 | `torch.no_grad()` | Switches off gradient tracking when only predicting: faster, less memory | `train/loop.py` | |
@@ -70,29 +72,35 @@ and the nearest R or statistics idea. Add a row whenever a new term comes up.
 
 ## Validation and evaluation
 
-How the historical pixels are divided up (random stratified folds for now):
+How the historical pixels are divided up (`make_splits` in `run.py`; whole
+200 km blocks, stratified):
 
 ```
-historical_data (all 563,475 pixels)
-├── test (10%)    held out, scored once at the very end
-└── pool (90%)    split into 5 folds; 5 rounds, each fold validates once
-    ├── training (4 folds)    learns the weights (downsampled to 50/50)
-    └── validation (1 fold)   early stopping and choosing settings
+historical_data (all 1,311,645 pixels)
+├── test (20%, whole blocks)    held out, scored once at the very end
+└── pool (80%)                  split into 4 folds; 4 rounds, each fold validates once
+    ├── training (3 folds)      learns the weights (downsampled to 50/50)
+    └── validation (1 fold)     its blocks dealt into two halves:
+        ├── half 1              early stopping (picks the epoch)
+        └── half 2              the scores that choose the setting
 ```
 
-After the 5 rounds, the chosen setting retrains on the whole pool, for the
-median of its folds' best epochs (no validation fold is left to stop on),
-then scores once on test (`train_final_model` in `run.py`).
+The pool is dealt into folds and halves again on 3 shifted block grids
+(repeats, `n_repeats`); the test set stays put. The chosen setting (best
+mean over repeats x folds) retrains on the whole pool, for the median of
+its best epochs (no validation fold is left to stop on), then scores once
+on test (`train_final_model` in `run.py`).
 
 | Term | Plain meaning | In our code | R / stats analogy |
 |---|---|---|---|
-| Training / validation / test set | Fit on training; pick hyperparameters and stop early on validation; report once on test (the held-out 10%). The validation scores helped make those choices, so they run slightly optimistic; the test score is the unbiased one (Hastie, Tibshirani & Friedman 2009, *The Elements of Statistical Learning*, section 7.2, https://doi.org/10.1007/978-0-387-84858-7). Careful: many ecology papers say "validation data" for what ML calls the test set | `hold_out_test`, `assign_folds` in `data/splits.py` | |
+| Training / validation / test set | Fit on training; pick hyperparameters and stop early on validation; report once on test (the held-out 20%, whole blocks). The validation scores helped make those choices, so they run slightly optimistic; the test score is the unbiased one (Hastie, Tibshirani & Friedman 2009, *The Elements of Statistical Learning*, section 7.2, https://doi.org/10.1007/978-0-387-84858-7). Careful: many ecology papers say "validation data" for what ML calls the test set | `hold_out_test_blocks` in `data/blocks.py`; `make_splits` in `train/run.py` (the random `hold_out_test`, `assign_folds` in `data/splits.py` remain for scratch scripts) | |
 | Cross-validation, fold, k | Split the pool (every pixel not in the test set) into k folds. Each fold takes a turn as validation while the other k-1 train a fresh model, so every pool pixel validates exactly once. The final model then retrains on the whole pool | `n_folds` | `rsample::vfold_cv()`, `caret` |
 | Stratified | Every fold (and the test set) keeps the same burned/unburned ratio | `data/splits.py` | `strata =` in `rsample` |
-| Spatial block CV | Folds made of whole geographic blocks, so neighbouring pixels can't leak information across (Roberts et al. 2017). Here 50 km squares, dealt into folds so that each fold gets a similar burned share ("stratified group k-fold": the blocks are the groups) | `assign_blocks`, `hold_out_test_blocks`, `assign_block_folds` in `data/blocks.py`; `block_size_km` | `blockCV::cv_spatial()` |
-| Buffer | Keeping validation or test pixels that sit right next to training pixels out of the score, since their near-copies in training flatter it. Usually done by dropping training pixels within d km of validation. Planned here on the validation side, so no training data are lost: every validation pixel is still predicted, but only those at least d km from training are scored (enter the ROC AUC that early stopping, the grid search and the test result go by). A softer version, considered for later: weight each pixel in the score by its distance instead of a cutoff (NOTES 2026-12-07) | planned (d not chosen yet); the distances come from `distance_to_training_km` in `data/blocks.py` | `blockCV::cv_buffer()`; `auc(label[distance >= d], probability[distance >= d])` |
+| Spatial block CV | Folds made of whole geographic blocks, so neighbouring pixels can't leak information across (Roberts et al. 2017). Here 200 km squares (the colleague's size), dealt into folds so that each fold gets a similar burned share ("stratified group k-fold": the blocks are the groups) | `assign_blocks`, `hold_out_test_blocks`, `assign_block_folds` in `data/blocks.py`; `block_size_km`; used by `make_splits` in `train/run.py` | `blockCV::cv_spatial()` |
+| Validation halves (stopping half, scoring half) | Each validation fold's blocks are dealt into two halves. Early stopping watches half 1 (it picks the epoch); the reported validation scores come from half 2, which had no say in that pick. Picking the best of many epochs on the same pixels flatters the score (a winner's curse); the half-1 minus half-2 gap measures by how much, against the logistic regression's gap, which has no epoch to pick (NOTES 2026-12-17) | `STOPPING_HALF`, `SCORING_HALF`, `fold_split`, `train_one_fold` in `train/run.py`; `half` in `folds.parquet`; `stopping_half_roc_auc` in `cv_folds.csv` | a separate tuning and assessment set, like nested resampling |
+| Buffer | Keeping validation or test pixels that sit right next to training pixels out of the score, since their near-copies in training flatter it. Usually done by dropping training pixels within d km of validation. Here on the validation side, so no training data are lost: every validation pixel is predicted and keeps its distance to training, so the score of the pixels at least d km away can be computed afterwards; d is not chosen yet, and selection uses every half-2 pixel. A softer version, considered for later: weight each pixel in the score by its distance instead of a cutoff (NOTES 2026-12-07) | `distance_km` in `folds.parquet` and `test_predictions.parquet` (from `distance_to_training_km` in `data/blocks.py`); no cutoff in selection yet | `blockCV::cv_buffer()`; `auc(label[distance >= d], probability[distance >= d])` |
 | Nearest neighbour, KD-tree | The closest point in another set; a KD-tree is an index of point locations that makes this lookup fast | `distance_to_training_km` | `FNN::get.knnx()` |
-| Repeated (spatial) cross-validation | Run the whole cross-validation again with a different split (here: the block grid shifted, new fold draws) and compare or average; shows how much the results depend on one arbitrary split (Schratz et al. 2019, https://doi.org/10.1016/j.ecolmodel.2019.06.002) | `offset_km` in `assign_blocks` (planned) | `rsample::vfold_cv(repeats = )` |
+| Repeated (spatial) cross-validation | Run the whole cross-validation again with a different split and average; shows how much the results depend on one arbitrary split (Schratz et al. 2019, https://doi.org/10.1016/j.ecolmodel.2019.06.002). Here each repeat shifts the block grid by a fraction of a block (0, 67, 133 km), giving new blocks, folds and halves; a new seed alone would give the same folds. The test set stays put. Repeat 1 is the plain blocked split | `n_repeats` in `data.yaml`; `offset_km` in `assign_blocks`; `make_splits` in `train/run.py`; `repeat` in `folds.parquet` and the cv_ files | `rsample::vfold_cv(repeats = )` |
 | Threshold | Probability cut-off for calling a pixel burned. 0.5 for models trained on 50/50 data, where it matches the real burned share. Not a training setting: it only changes recall, precision, specificity and TSS (Liu et al. 2005, https://doi.org/10.1111/j.0906-7590.2005.03957.x) | `threshold` in `compute_metrics` | |
 | Confusion matrix | Counts of true/false positives and negatives at a threshold | `train/metrics.py` | `table(observed, predicted)` |
 | Precision | Of the pixels predicted burned, the fraction that actually burned: TP / (TP + FP) | `train/metrics.py` | positive predictive value |
@@ -113,7 +121,7 @@ then scores once on test (`train_final_model` in `run.py`).
 
 | Term | Plain meaning | In our code | R / stats analogy |
 |---|---|---|---|
-| Patch | A square window of pixels (channels x height x width, PyTorch's order) around a location; the input of the CNN. Ours are cut around every labelled pixel, and the label belongs to the centre pixel. The size is odd so the pixel sits in the middle | `PatchDataset`; `manual_zone/scratch/reprex_patches.py` | `terra::focalValues(r, w = 15)`: every cell's window as a row |
+| Patch | A square window of pixels (channels x height x width, PyTorch's order) around a location; the input of the CNN. Ours are cut around every labelled pixel, and the label belongs to the centre pixel. The size is odd so the pixel sits in the middle, and a multiple of 3 for our CNNs (3, 9, 15, 21) | `patch_size`; `PatchDataset`; `manual_zone/scratch/reprex_patches.py` | `terra::focalValues(r, w = 15)`: every cell's window as a row |
 | Shape order (N, C, H, W) | The order of an image tensor's dimensions. PyTorch: channels first, (C, H, W) for one patch and (N, C, H, W) for a batch of N. Many texts, TensorFlow and image files put channels last, (H, W, C): the same numbers, ordered differently. To convert, `.permute(2, 0, 1)` moves the dimensions; `.reshape` would scramble the values | `PatchDataset` gives (26, 15, 15); a batch (256, 26, 15, 15) | `terra::as.array(r)` is rows x columns x layers, (H, W, C) |
 | `unfold` (sliding windows), view | `unfold` gives every window of a tensor along one dimension; done on rows then columns, every patch of the grid. It returns a view: a new way of reading the same memory, so nothing is copied until a batch is cut from it | `PatchDataset` | `terra::focalValues()`, but computed only for the cells asked for |
 | Padding (of the grid) | Extra rows and columns of 0 around the whole grid, half a patch wide, so pixels on the edge get a full window too. Not the same as a convolution layer's own `padding` setting | `PatchDataset` | `terra::extend(r, 7, fill = 0)` |

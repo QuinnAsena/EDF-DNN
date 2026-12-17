@@ -84,6 +84,18 @@ def check_patch_size(patch_size):
                          f"pixel; got {patch_size}")
 
 
+def check_patch_shape(patches, patch_size):
+    """Refuse a batch whose patches aren't patch_size x patch_size.
+
+    Without this, a 10 x 10 patch would run through a model built for 9 x 9
+    (the convolutions and pooling accept any size up to the head) with its
+    centre one cell off, and nothing would say so.
+    """
+    if tuple(patches.shape[-2:]) != (patch_size, patch_size):
+        raise ValueError(f"Patches of {tuple(patches.shape[-2:])} cells, but the model was built "
+                         f"for {patch_size} x {patch_size}")
+
+
 def convolution_blocks(input_channels):
     """The two convolution blocks both CNNs start with, as (block_1, block_2).
 
@@ -134,6 +146,7 @@ class PatchCNN(nn.Module):
     def __init__(self, input_channels, patch_size, hidden_size, dropout):
         super().__init__()   # sets up the PyTorch machinery (weight tracking etc.)
         check_patch_size(patch_size)
+        self.patch_size = patch_size
         self.block_1, self.block_2 = convolution_blocks(input_channels)
 
         # Flatten lines up every value of every pooled map into one vector
@@ -151,6 +164,7 @@ class PatchCNN(nn.Module):
 
     def forward(self, patches):
         # forward() is what model(patches) runs: from the patch to one logit
+        check_patch_shape(patches, self.patch_size)
         feature_maps = self.block_1(patches)        # (batch, 32, P, P)
         feature_maps = self.block_2(feature_maps)   # (batch, 64, P / 3, P / 3)
         return self.head(feature_maps)              # (batch, 1)
@@ -178,6 +192,7 @@ class CentreContextCNN(nn.Module):
     def __init__(self, input_channels, patch_size, hidden_size, dropout):
         super().__init__()
         check_patch_size(patch_size)
+        self.patch_size = patch_size
         self.block_1, self.block_2 = convolution_blocks(input_channels)
 
         # Each feature map -> its mean, like global(r, "mean") on every layer
@@ -196,6 +211,7 @@ class CentreContextCNN(nn.Module):
         )
 
     def forward(self, patches):
+        check_patch_shape(patches, self.patch_size)
         feature_maps = self.block_2(self.block_1(patches))   # (batch, 64, P / 3, P / 3)
         context = self.global_average(feature_maps)           # (batch, 64)
         # The centre pixel's values: every channel at the middle row and

@@ -5,16 +5,18 @@ leave out how it is trained. These figures show this project's models as
 they are:
 
 - pipeline.png : from the CSV to a trained model and its test score: test
-                 set, folds, scaling, downsampling, batches, the epoch loop,
-                 early stopping, the final model (train/run.py, train/loop.py).
+                 set, folds and halves of whole blocks, repeats, scaling,
+                 downsampling, batches, the epoch loop, early stopping on
+                 half 1, scores on half 2, the final model (train/run.py,
+                 train/loop.py).
 - mlps.png     : the three MLPs (models/mlp.py), layer by layer.
 - cnns.png     : CentreContextCNN and PatchCNN (models/cnn.py): the same
                  convolution blocks, then their two different heads.
 
 Nothing is typed in by hand that the code can say. Every layer, its output
 shape and its weight count come from running a batch through the real
-models; the pixel counts come from run.py's own split functions applied to
-the real labels. So after a change to a model or to the data, a rerun
+models; the pixel counts come from run.py's own split (make_splits) applied
+to the real pixels. So after a change to a model or to the data, a rerun
 redraws the figures to match.
 
 Colours (three hues that the dataviz validator passes in any pairing on the
@@ -25,7 +27,7 @@ dark background) and box widths:
 - grey          : data and bookkeeping
 - dashed border : not in run.py yet (planned, or only in scratch scripts)
 
-Run it line by line with Shift+Enter, or all at once (about 25 seconds) with:
+Run it line by line with Shift+Enter, or all at once (about a minute) with:
     pixi run python manual_zone/scratch/figures_models.py
 The figures go to runs/scratch_model_figures/.
 """
@@ -40,11 +42,12 @@ import yaml
 from matplotlib.patches import FancyBboxPatch
 from torch import nn
 
+from edf_dnn.data.grid import read_pixel_table
 from edf_dnn.data.source import historical_table_path, load_data_config
-from edf_dnn.data.splits import assign_folds, downsample, hold_out_test
+from edf_dnn.data.splits import downsample
 from edf_dnn.models.cnn import CentreContextCNN, PatchCNN
 from edf_dnn.models.mlp import FeedforwardSingle, FeedforwardTapered, FeedforwardTwo
-from edf_dnn.train.run import grid_settings
+from edf_dnn.train.run import fold_split, grid_settings, make_splits
 
 # ---------------------------------------------------------------------------
 # 1. Settings: from the configs where they exist
@@ -57,10 +60,10 @@ n_channels = n_variables + 1                   # + the valid channel
 training_settings = experiment["training"]
 mlp_batch_size = training_settings["batch_size"]
 learning_rates = " or ".join(str(rate) for rate in training_settings["learning_rate"])
-# No CNN config yet: 256 is what the CNN comparisons use
-# (compare_models_blocked_cv.py; why 256: NOTES 2026-12-04)
-cnn_batch_size = 256
-patch_size = 15
+# The CNN's from its config: batch size, and the first patch size in its grid
+cnn_experiment = yaml.safe_load(open("configs/experiments/cnn_patch.yaml"))
+cnn_batch_size = cnn_experiment["training"]["batch_size"]
+patch_size = cnn_experiment["model"]["patch_size"][0]
 # One value from each grid, to draw the layers with
 hidden_size, dropout = 128, 0.1
 
@@ -69,21 +72,25 @@ output_dir.mkdir(parents=True, exist_ok=True)
 torch.manual_seed(seed)
 
 # ---------------------------------------------------------------------------
-# 2. The real pixel counts, from run.py's own split functions
+# 2. The real pixel counts, from run.py's own split
 # ---------------------------------------------------------------------------
-# Only the label column is needed to count, so only it is read, from the
-# copy in data/ once checked against the source (historical_table_path).
-# The splits are the same as run.py's: the same functions, the same seed,
-# the same row order
-labels = pd.read_csv(historical_table_path(data), usecols=[target], engine="pyarrow")
-pool, test = hold_out_test(labels, target, data["test_fraction"], seed)
-pool["fold"] = assign_folds(pool, target, data["n_folds"], seed)
-training = pool[pool["fold"] != 1]        # fold 1 as the example: the other folds train
-validation = pool[pool["fold"] == 1]
+# Only the pixels' places and labels are needed to count, so the table is
+# read the way run.py reads it (read_pixel_table: the same pixels, cell_id,
+# x/y and row order, from the copy in data/ checked against the source) but
+# without the predictors. Then run.py's make_splits, with data.yaml's
+# settings: the same test set, folds and halves as every run
+labels = read_pixel_table(historical_table_path(data), data["grid"], target, [], [])
+pool, test, folds = make_splits(labels, data)
+# Fold 1 of repeat 1 as the example: the other folds train
+training, validation = fold_split(pool, folds, 1, 1, {**data, "variables": []})
 balanced = downsample(training, target, seed)
+repeat_offsets_km = [round((repeat - 1) * data["block_size_km"] / data["n_repeats"])
+                     for repeat in range(1, data["n_repeats"] + 1)]
 counts = {
     "pixels": len(labels), "burned_share": labels[target].mean(),
-    "test": len(test), "pool": len(pool), "validation": len(validation),
+    "test": len(test), "test_blocks": test["block_id"].nunique(), "pool": len(pool),
+    "validation": len(validation), "validation_blocks": folds.query("repeat == 1 and fold == 1")["block_id"].nunique(),
+    "half_1": int((validation["half"] == 1).sum()), "half_2": int((validation["half"] == 2).sum()),
     "training": len(training), "training_burned": int(training[target].sum()),
     "balanced": len(balanced),
     "mlp_batches": math.ceil(len(balanced) / mlp_batch_size),   # ceiling: the last batch is smaller
@@ -473,7 +480,7 @@ width, height = 40, 90
 figure, axes = new_canvas(
     width, height, "The training pipeline: from the CSV to a scored model",
     f"train/run.py and train/loop.py, as configs/experiments/mlp_two_layer.yaml runs them, with the real "
-    f"pixel counts (fold 1 as the example).\nThe model inside is either family: mlps.png and cnns.png show "
+    f"pixel counts (fold 1 of repeat 1 as the example).\nThe model inside is either family: mlps.png and cnns.png show "
     "what happens inside \"the network\".", dashed_key=True)
 # x positions, left to right: the three loops' frames and their go-round-again
 # lines nest on the left; the main column; the test set's boxes and lane on the right
@@ -498,9 +505,10 @@ top = draw_box(axes, main_x, top, main_width, "read_pixel_table (data/grid.py)",
                f"{n_variables} variables + {target} ({counts['burned_share']:.1%} burned)")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 split_top = top
-top = draw_box(axes, main_x, top, main_width, "hold_out_test (data/splits.py)",
-               f"{data['test_fraction']:.0%} at random, stratified: the test set keeps the "
-               f"{counts['burned_share']:.1%} burned share")
+top = draw_box(axes, main_x, top, main_width, "hold_out_test_blocks (data/blocks.py)",
+               f"whole {data['block_size_km']} km blocks, about {data['test_fraction']:.0%}: "
+               f"{counts['test_blocks']} blocks, stratified\n(the test set keeps about the "
+               f"{counts['burned_share']:.1%} burned share)")
 # The test set goes to the side, and stays there until the very end
 test_bottom = draw_box(axes, side_x, split_top, side_width, f"Test set: {counts['test']:,} pixels",
                        "set aside, not seen\nagain until the end")
@@ -508,12 +516,13 @@ axes.annotate("", xy=(side_x - side_width / 2, split_top - 0.6), xytext=(main_ri
               arrowprops=ARROW)
 top = draw_arrow(axes, main_x, top, top - 0.9, f"pool: {counts['pool']:,} pixels")
 folds_top = top
-top = draw_box(axes, main_x, top, main_width, "assign_folds (data/splits.py)",
-               f"{data['n_folds']} folds of about {counts['validation']:,} pixels, at random, stratified")
-planned_bottom = draw_box(axes, side_x, test_bottom - 0.5, side_width, "Planned: spatial blocks",
-                          f"whole {data['block_size_km']} km blocks to the test\nset and the folds "
-                          "(blocks.py):\nrandom pixels let a model 'see'\nvalidation pixels through\n"
-                          "their neighbours", dashed=True)
+top = draw_box(axes, main_x, top, main_width, "deal_folds (train/run.py, data/blocks.py)",
+               f"{data['n_folds']} folds of whole blocks, about {counts['validation']:,} pixels each, "
+               "stratified;\nand each fold's blocks into two halves, the same way (folds.parquet)")
+planned_bottom = draw_box(axes, side_x, test_bottom - 0.5, side_width, f"{data['n_repeats']} repeats",
+                          "the pool dealt again on\nblock grids shifted by\n"
+                          f"{', '.join(str(offset) for offset in repeat_offsets_km)} km: new blocks,\n"
+                          "folds and halves; the\ntest set stays put")
 
 # Cross-validation: settings x folds. Its frame is drawn last, once its bottom is known
 frame_top = min(top, planned_bottom) - 0.8
@@ -524,8 +533,9 @@ settings_text = " × ".join(f"{name.replace('_', ' ')} {' or '.join(str(value) f
 axes.annotate("", xy=(main_x, frame_top - 1.7), xytext=(main_x, top), arrowprops=ARROW)
 top = frame_top - 1.7
 fold_box_top = top
-top = draw_box(axes, main_x, top, main_width, "One fold (fold 1 here)",
-               f"validation: fold 1, {counts['validation']:,} pixels\n"
+top = draw_box(axes, main_x, top, main_width, "One fold (fold 1 of repeat 1 here)",
+               f"validation: fold 1, {counts['validation']:,} pixels in {counts['validation_blocks']} blocks: "
+               f"half 1 {counts['half_1']:,}, half 2 {counts['half_2']:,}\n"
                f"training: folds 2-{data['n_folds']}, {counts['training']:,} pixels")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 top = draw_box(axes, main_x, top, main_width, "MinMaxScaler, fitted on the training pixels only",
@@ -547,7 +557,7 @@ mlp_bottom = draw_box(axes, mlp_x, branch_top, branch_width, "MLP: table_to_tens
 cnn_bottom = draw_box(axes, cnn_x, branch_top, branch_width, "CNN: table_to_grid + PatchDataset",
                       f"all pixels on the {data['grid']['n_rows']:,} × {data['grid']['n_columns']:,}\n"
                       f"grid, {n_channels} channels, 0 where no pixel;\n"
-                      f"a sample = the {patch_size} × {patch_size} window\naround one pixel", dashed=True)
+                      f"a sample = the {patch_size} × {patch_size} window\naround one pixel")
 top = min(mlp_bottom, cnn_bottom) - 0.9
 for x, bottom in ((mlp_x, mlp_bottom), (cnn_x, cnn_bottom)):
     axes.annotate("", xy=(main_x, top), xytext=(x, bottom), arrowprops=ARROW)
@@ -564,7 +574,7 @@ axes.annotate("", xy=(main_x, batch_frame_top), xytext=(main_x, top), arrowprops
 steps = [("model(batch) → logits", "the network (mlps.png,\ncnns.png), dropout on", WEIGHTS),
          ("BCEWithLogitsLoss", "how wrong, against\nthe batch's labels", TRAINING_ONLY),
          ("loss.backward()", "the gradient of\nevery weight", TRAINING_ONLY),
-         ("optimizer.step()", "Adam: every weight\nmoves a little", TRAINING_ONLY)]
+         ("optimizer.step()", "AdamW: every weight\nmoves a little", TRAINING_ONLY)]
 step_centres = [row_left + step_width / 2 + number * (step_width + step_gap) for number in range(len(steps))]
 for number, ((title, detail, fill), x) in enumerate(zip(steps, step_centres)):
     step_bottom = draw_box(axes, x, step_top, step_width, title, detail, fill)
@@ -583,13 +593,13 @@ batch_frame_bottom = under_row - 0.8
 draw_frame(axes, batch_left, batch_frame_top, row_right + 0.8, batch_frame_bottom,
            "train_one_epoch: every batch in turn (model.train())")
 top = draw_arrow(axes, main_x, batch_frame_bottom, batch_frame_bottom - 0.8)
-top = draw_box(axes, main_x, top, main_width, "predict_probabilities: the validation fold",
-               f"model.eval(): dropout off; sigmoid(logit) = P(burn) for all {counts['validation']:,}\n"
-               "validation pixels → validation ROC AUC (and average precision, ...)")
+top = draw_box(axes, main_x, top, main_width, "predict_probabilities: half 1 of the validation fold",
+               f"model.eval(): dropout off; sigmoid(logit) = P(burn) for its {counts['half_1']:,} pixels\n"
+               "→ ROC AUC on half 1, the score early stopping watches")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 stop_top = top
 top = draw_box(axes, main_x, top, main_width, "Early stopping",
-               "a better ROC AUC than every epoch before? keep a copy of the weights\n"
+               "a better half-1 ROC AUC than every epoch before? keep a copy of the weights\n"
                f"{training_settings['patience']} epochs without one → stop, and go back to the "
                "best epoch's weights")
 epoch_frame_bottom = top - 0.6
@@ -599,26 +609,28 @@ draw_loop_back(axes, epoch_loop_x, stop_top - 0.6, (batch_frame_top + batch_fram
                main_left, batch_left, "next epoch")
 top = draw_arrow(axes, main_x, epoch_frame_bottom, epoch_frame_bottom - 0.8)
 record_top = top
-top = draw_box(axes, main_x, top, main_width, "Record the fold",
-               "best epoch, validation ROC AUC, average precision, ... (cv_folds.csv);\n"
-               "every epoch (cv_history.csv); every validation pixel's probability "
-               "(cv_predictions.parquet)")
+top = draw_box(axes, main_x, top, main_width, "Score and record the fold",
+               "the best epoch's model predicts the whole validation fold; ROC AUC, average precision, ...\n"
+               "on half 2, which had no say in the epoch (cv_folds.csv; half 1's ROC AUC beside it);\n"
+               "every epoch (cv_history.csv); every validation pixel's probability (cv_predictions.parquet)")
 cv_frame_bottom = top - 0.6
 draw_frame(axes, cv_left, frame_top, row_right + 2.4, cv_frame_bottom,
-           f"Cross-validation (run.py step b): every setting on every fold, {counts['settings']} × "
-           f"{data['n_folds']} = {counts['settings'] * data['n_folds']} models, each from fresh weights "
+           f"Cross-validation (run.py step b): every setting on every fold of every repeat, "
+           f"{counts['settings']} × {data['n_folds']} × {data['n_repeats']} = "
+           f"{counts['settings'] * data['n_folds'] * data['n_repeats']} models, each from fresh weights "
            f"(seed {seed})\nsettings: {settings_text}")
 draw_loop_back(axes, cv_loop_x, record_top - 0.6, fold_box_top - 0.6, main_left, main_left,
-               "next fold, next setting")
+               "next fold, next setting, next repeat")
 top = draw_arrow(axes, main_x, cv_frame_bottom, cv_frame_bottom - 0.8)
 
 # After cross-validation
 top = draw_box(axes, main_x, top, main_width, "Pick the setting",
-               f"the highest mean validation ROC AUC over its {data['n_folds']} folds (cv_results.csv)")
+               f"the highest mean half-2 ROC AUC over its {data['n_repeats']} repeats × {data['n_folds']} folds "
+               "(cv_results.csv)")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 top = draw_box(axes, main_x, top, main_width, "Final model (run.py step c)",
                f"the same recipe on the whole pool: scaler fitted on all {counts['pool']:,} pool pixels,\n"
-               f"downsampled, trained for the median of the {data['n_folds']} folds' best epochs;\n"
+               f"downsampled, trained for the median of its {data['n_repeats'] * data['n_folds']} best epochs;\n"
                "no early stopping: the test set must not steer training")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 saved_top = top

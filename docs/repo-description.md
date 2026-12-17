@@ -13,7 +13,7 @@ EDF-DNN/
 ├── configs/                settings, not code
 │   ├── data.yaml           the data: file, grid, variables, fold settings (shared by all runs)
 │   └── experiments/        one YAML per experiment: model and hyperparameters
-│                           (mlp_single, mlp_two_layer, mlp_tapered; dev_quick for building code only)
+│                           (mlp_single, mlp_two_layer, mlp_tapered, cnn_patch; dev_quick for building code only)
 ├── src/edf_dnn/            all the real code
 │   ├── data/               point table -> pixels or patches -> tensors
 │   ├── models/             network architectures
@@ -42,8 +42,8 @@ says what will go there.
 | `data/source.py` | The historical table's source (the colleague's file on the network drive) and the copy in `data/` that runs read: every read checks the copy's size and modified time against the source, and stops if they differ (`pixi run check-data`) |
 | `data/explore.py` | Explores the historical table as the file has it: per-column summaries and flags, columns checked against `data.yaml`, correlated predictor pairs, histograms, a map of the cells with a row; into `runs/explore_data/` (`pixi run explore`, after every update of the source) |
 | `data/grid.py` | Reads the point table (`read_pixel_table`): only the configured columns, `cell_id` from x/y on the grid fixed in `data.yaml`, aspect as east and north components; refuses points that don't fit the grid and missing values. |
-| `data/splits.py` | Which pixels are used for what: held-out test set, cross-validation folds (random, stratified), downsampling |
-| `data/blocks.py` | Spatial blocks: test blocks, block folds and distance to training (not yet used by `run.py`) |
+| `data/splits.py` | Downsampling of the training pixels (used by `run.py`); the random, stratified test set and folds, kept for scratch scripts (`run.py` uses `data/blocks.py`) |
+| `data/blocks.py` | Spatial blocks (shifted for repeats), the test set and folds of whole blocks, distance to training; `run.py`'s split (`make_splits`) |
 | `data/normalise.py` | Save and load the `MinMaxScaler` fitted on training pixels (`scaler.pkl` in each run) |
 | `data/batching.py` | Pixels to tensors (`table_to_tensors`); scaled predictors back on the grid (`table_to_grid`) and one patch per pixel for the CNN (`PatchDataset`); mini-batches (`batch_loader`); later tiles for the U-Net |
 | `models/mlp.py` | The MLPs from geocomp-2025 (single, two-layer, tapered) |
@@ -51,7 +51,7 @@ says what will go there.
 | `models/unet.py` | U-Net (planned) |
 | `train/loop.py` | `choose_device`, `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |
-| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs only for now: the CNN path is next (TODO phase 4) |
+| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs and the patch CNNs; blocked folds with validation halves and repeats, `--resume` after a stop, `--final-only` |
 | `predict.py` | Applies a trained run to the future grid and writes a GeoTIFF |
 
 Folds and scaling sit in `data/` because they decide what the model is
@@ -91,14 +91,15 @@ configs/experiments/x.yaml
         ▼
 train/run.py ── data/source.py ───── the copy in data/, checked against the source
         │       data/grid.py         the historical table -> pixels with cell_id
-        │       data/splits.py       test set, folds, downsampling
+        │       data/blocks.py       test set, folds and halves of whole blocks, per repeat
+        │       data/splits.py       downsampling
         │       data/normalise.py    scaling from training pixels only
         │       data/batching.py     pixels or patches as tensors, in mini-batches
         │       models/...           the network
         │       train/loop.py        fit, validate, early stopping
         │       train/metrics.py     scores
         ▼
-runs/x/  (config, git commit, splits, metrics, predictions, weights, scaler)
+runs/x/  (config, git commit, splits and folds, metrics, predictions, weights, scaler)
         │
         ├──► reports/*.qmd          plots and tables
         └──► predict.py             future burn-probability GeoTIFF

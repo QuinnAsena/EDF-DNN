@@ -2024,3 +2024,91 @@ half 1 of each validation fold, ROC AUC on half 2. Figure:
   CNN's near-training gain may partly be place-specific memory of
   2010-2024 fires, which need not carry over to a different climate; the
   blocked score is the safer guide (discuss with the team).
+
+## run.py on blocked folds, halves and repeats; resume; the CNN path (2026-12-17)
+
+Decided by the user after the rung comparison: blocked folds replace random
+folds in `run.py` entirely, with repeated spatial cross-validation; the MLP
+grids and a regularised CNN grid run full-scale in the background; then the
+U-Net decision.
+
+**What `run.py` does now** (`make_splits`, `deal_folds`, `fold_split`):
+- Test set: whole 200 km blocks (`hold_out_test_blocks`), as in the
+  comparison: 262,251 pixels in 14 blocks. The pool's blocks are dealt into
+  4 folds, each fold's blocks into two halves the same way.
+- Early stopping watches half 1; the validation scores (`validation_*` in
+  `cv_folds.csv`) are on half 2, with `stopping_half_roc_auc` (half 1)
+  beside them for the gap. `cv_history.csv`'s per-epoch scores are half 1's
+  (`stopping_half_*`).
+- Repeats (`n_repeats: 3` in `data.yaml`): the pool dealt again on block
+  grids shifted by 0, 67 and 133 km in x and y; the test set stays on the
+  unshifted grid. Repeat 1 runs first for every setting (the plain blocked
+  result is complete early). A setting is chosen on its mean over repeats x
+  folds; the final model trains for the median of those best epochs.
+- New files: `folds.parquet` (per repeat and pool pixel: block, fold, half,
+  distance to the nearest training pixel); `splits.csv` is now cell_id,
+  split (test / pool), block_id; `test_predictions.parquet` gains each test
+  pixel's distance to the nearest pool pixel (median 33.6 km).
+  `cv_predictions.parquet` stays lean (setting, repeat, fold as 16-bit
+  integers); halves and distances join from `folds.parquet` by repeat and
+  cell_id.
+- `--resume`: an interrupted run continues in its folder, keeping the
+  trainings in `cv_folds.csv`; it refuses if `config.yaml` or
+  `data_file.txt` changed. The cv_ files are written under a temporary name
+  and renamed, `cv_folds.csv` last, so a crash never leaves half a file or
+  a half-saved training counted as done. `--final-only` now refuses a
+  changed data file too.
+- `hold_out_test_blocks` refuses a test_fraction that isn't one over a
+  whole number (0.4 gave a 50% test set).
+- Random folds (`hold_out_test`, `assign_folds`) stay in `splits.py` for
+  scratch scripts only.
+
+**The CNN path**: `prepare_inputs` (the scaler from the training pixels;
+for a CNN also the scaled grid of every pixel's predictors, test pixels'
+included, never labels) and `make_loader` (rows for an MLP, patches for a
+CNN). `patch_size` and `weight_decay` join the grid where a config lists
+them. The optimizer is now AdamW, Adam with decoupled weight decay
+(Loshchilov & Hutter 2019); at weight decay 0 it gave bitwise the same
+weights as Adam after 50 steps, so MLP runs are unchanged. Both CNNs now
+refuse patches of the wrong size.
+
+**Checks**: tests 159 -> 180, each new behaviour broken on purpose to see a
+test fail (27 mutations, all caught). On the real data:
+- `dev_quick` (1 setting, 20 epochs; undertrained, not a result): repeat 1
+  folds as in the comparison (17-28 blocks, 45.6-55.3 km median distance);
+  half-2 ROC AUC 0.769 / 0.812 / 0.797 / 0.766, half 1 0.733-0.780.
+- Stopped on purpose mid-way through the second training, then `--resume`:
+  it kept the first, ran the other 11 and the final model; `verify_run.py`
+  (rewritten for the new files, with a step (c) section) passes throughout.
+- `walkthrough_mlp.py` (now blocks and halves by hand) reproduces
+  `dev_quick`'s repeat 1, fold 1 exactly: best epoch 11, 0.769 / 0.733, the
+  same probability for each pixel.
+- CNN smoke test (one training, 1 epoch, the real data): 1.2 min per epoch
+  at patch 9, 3.1 min at 15; peak memory 8.4 and 9.1 GB.
+
+**Repeats on the real data**:
+
+| Repeat | Shift | Pixels per fold | Blocks per fold | Median distance to training | `dev_quick` half-2 ROC AUC (mean of 4 folds) |
+|---|---|---|---|---|---|
+| 1 | 0 km | 254,839-274,655 | 17-28 | 45.6-55.3 km | 0.786 |
+| 2 | 67 km | 256,935-269,065 | 19-34 | 40.8-45.6 km | 0.757 |
+| 3 | 133 km | 254,140-272,521 | 21-27 | 36.0-39.6 km | 0.749 |
+
+- Each repeat re-deals the pool: 77% (repeat 2) and 71% (repeat 3) of the
+  pool pixels change fold against repeat 1 (75% at random with 4 folds).
+- The shifted grids' validation pixels sit closer to training (the
+  unshifted test blocks cut the shifted blocks into smaller pieces), which
+  alone would flatter them; yet they scored lower. Which blocks fall
+  together matters more than the distance: the split's own luck is worth
+  ~0.03 of ROC AUC here, the size of the gaps between models in the rung
+  comparison. Hence the mean over repeats.
+
+**The grids** (one run at a time, from a clean commit):
+- `mlp_two_layer`: dropout widened to [0.1, 0.3, 0.5] (more regularisation
+  may carry better to new places); 12 settings, 144 trainings, ~7 h.
+  `mlp_single`, `mlp_tapered` unchanged: 96 trainings each, ~4 h each.
+- `cnn_patch` (new): PatchCNN at patch 9, dropout [0.3, 0.5] x weight decay
+  [0.01, 0.1] x learning rate [1e-3, 1e-4], hidden 128, batch 256,
+  patience 10: 8 settings, 96 trainings, ~1.7 days (repeat 1 after ~13 h).
+  Patch 15 would triple the cost per epoch (about a week for [9, 15]): it
+  is rung 4a, once regularisation at 9 is known (the user can add it).

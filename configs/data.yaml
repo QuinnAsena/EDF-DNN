@@ -166,8 +166,8 @@ variables:
   - flowacc_log10   # log10(flowacc): 1 to 49 million upstream cells -> 0 to 7.7
   - tci
 
-# Splitting (data/splits.py: random and stratified; data/blocks.py: whole
-# spatial blocks). Shared by every experiment, so all of them are tested on
+# Splitting: whole spatial blocks (data/blocks.py, used by make_splits in
+# train/run.py). Shared by every experiment, so all of them are tested on
 # the same pixels and cross-validated on the same folds. 0.2 and 4 folds are
 # the colleague's split: blockCV makes 5 folds of about 20% each, fold 1 is
 # her test set and folds 2-5 a 4-fold cross-validation (the user, 2026-12-16;
@@ -178,3 +178,11 @@ random_seed: 1984
 
 # Spatial cross-validation (data/blocks.py)
 block_size_km: 200    # the colleague's size, so our folds are comparable with her models (the user, 2026-12-16; NOTES 2026-12-16)
+# Repeated spatial cross-validation: the pool is dealt into folds again on
+# shifted block grids, repeat r shifted by (r - 1) x block_size_km / n_repeats
+# in x and y (0, 67, 133 km), evenly spread over one block width. Repeat 1 is
+# the plain blocked split; the test set always stays on repeat 1's grid. A
+# setting is chosen on its mean over repeats x folds. A new seed alone gives
+# the same folds (NOTES 2026-12-16), hence the shift. 3 = cost (3x the
+# trainings) against a steadier mean (the user, 2026-12-17)
+n_repeats: 3

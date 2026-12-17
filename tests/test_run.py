@@ -12,19 +12,22 @@ import pandas as pd
 import pytest
 import torch
 import yaml
+from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import MinMaxScaler
 
 import edf_dnn.train.run as run
 from edf_dnn.data.batching import batch_loader, table_to_tensors
+from edf_dnn.data.blocks import assign_blocks
 from edf_dnn.data.normalise import load_scaler
-from edf_dnn.data.splits import assign_folds, hold_out_test
 from edf_dnn.models import ARCHITECTURES, get_architecture
 from edf_dnn.train.loop import predict_probabilities
 from edf_dnn.train.run import (
     REPO_ROOT,
     cross_validate,
+    fold_split,
     grid_settings,
     load_pixel_table,
+    make_splits,
     prepare_run_folder,
     record_data_file,
     save_splits,
@@ -157,41 +160,124 @@ def test_run_records_which_version_of_the_data_it_read(tmp_path):
     assert recorded.startswith(f"file: {tmp_path / 'data' / 'points.csv'}\n{size:,} bytes, modified ")
 
 
-def test_splits_file_lists_every_pixel_once(tmp_path):
-    pool = pd.DataFrame({"cell_id": [1, 2, 4, 5], "fold": [1, 2, 1, 2]})
-    test = pd.DataFrame({"cell_id": [3]})
-
-    save_splits(pool, test, tmp_path)
-
-    splits = pd.read_csv(tmp_path / "splits.csv")
-    assert splits["cell_id"].tolist() == [1, 2, 3, 4, 5]
-    assert splits["split"].tolist() == ["fold_1", "fold_2", "test", "fold_1", "fold_2"]
-
-
 # ---------------------------------------------------------------------------
-# Step (b): every setting on every fold, on 300 made-up pixels
+# Steps (a) and (b) on 400 made-up pixels: a 20 x 20 km square of 1 km
+# pixels, in 2 km blocks (100 blocks of 4 pixels); two repeats, the second
+# on blocks shifted by 1 km
 # ---------------------------------------------------------------------------
-FOLD_DATA = {"target": "burned01", "variables": ["first", "second"],
-             "random_seed": 1984, "n_folds": 3}
+FOLD_DATA = {"target": "burned01", "variables": ["first", "second"], "random_seed": 1984,
+             "test_fraction": 0.2, "n_folds": 3, "block_size_km": 2, "n_repeats": 2,
+             "grid": {"n_rows": 20, "n_columns": 20}}
 EXPERIMENT = {
     "model": {"architecture": "FeedforwardSingle", "hidden_size": [8], "dropout": [0.0]},
     "training": {"learning_rate": [0.01], "batch_size": 64, "max_epochs": 5, "patience": 3},
 }
 
 
-def make_pool(pixel_count=300):
-    """Pixels with two random predictors; 'burned' when the first is above 0.6 (about 40%)."""
+def make_pixels(side=20):
+    """side x side pixels of 1 km in cell order, two random predictors; 'burned' when the first is above 0.6."""
     generator = np.random.default_rng(1984)
-    pool = pd.DataFrame({"cell_id": np.arange(1, pixel_count + 1),
-                         "first": generator.random(pixel_count),
-                         "second": generator.random(pixel_count)})
-    pool["burned01"] = (pool["first"] > 0.6).astype(float)
-    pool["fold"] = assign_folds(pool, "burned01", FOLD_DATA["n_folds"], seed=1984)
-    return pool
+    row, column = np.divmod(np.arange(side * side), side)
+    pixels = pd.DataFrame({"cell_id": np.arange(1, side * side + 1),
+                           "x": 500.0 + 1000 * column, "y": 500.0 + 1000 * (side - 1 - row),
+                           "first": generator.random(side * side),
+                           "second": generator.random(side * side)})
+    pixels["burned01"] = (pixels["first"] > 0.6).astype(float)   # about 40% burned
+    return pixels
+
+
+def make_pool():
+    """The made-up pixels' pool and its folds table, as make_splits gives them."""
+    pool, _, folds = make_splits(make_pixels(), FOLD_DATA)
+    return pool, folds
+
+
+def test_splits_are_whole_blocks_in_test_folds_and_halves():
+    pixels = make_pixels()
+
+    pool, test, folds = make_splits(pixels, FOLD_DATA)
+
+    # Every pixel in the pool or the test set, none in both, and no block in both
+    assert sorted([*pool["cell_id"], *test["cell_id"]]) == pixels["cell_id"].tolist()
+    assert set(pool["block_id"]).isdisjoint(test["block_id"])
+    assert len(test) == pytest.approx(0.2 * len(pixels), abs=8)   # whole blocks of 4: close, not exact
+    # Per repeat: one row per pool pixel, three folds, each with both halves
+    assert folds["repeat"].unique().tolist() == [1, 2]
+    for _, one_repeat in folds.groupby("repeat"):
+        assert sorted(one_repeat["cell_id"]) == sorted(pool["cell_id"])
+        assert sorted(one_repeat["fold"].unique()) == [1, 2, 3]
+        assert set(one_repeat["half"]) == {1, 2}
+        assert (one_repeat.groupby("fold")["half"].nunique() == 2).all()
+        # Each block whole: in one fold and one half
+        assert (one_repeat.groupby("block_id")[["fold", "half"]].nunique() == 1).all().all()
+
+
+def test_repeats_deal_shifted_blocks_and_keep_the_test_set():
+    pixels = make_pixels()
+
+    pool, test, folds = make_splits(pixels, FOLD_DATA)
+
+    first, second = folds[folds["repeat"] == 1], folds[folds["repeat"] == 2]
+    # Repeat 1 is the test set's grid: the same blocks as splits.csv's
+    assert first.set_index("cell_id")["block_id"].sort_index().equals(
+        pool.set_index("cell_id")["block_id"].sort_index())
+    # Repeat 2: blocks shifted by 2 km / 2 repeats = 1 km in x and y, the
+    # same pixel groups as assign_blocks with that offset gives
+    shifted = assign_blocks(pixels, block_size_km=2, offset_km=1).set_axis(pixels["cell_id"])
+    pairs = second.assign(expected=second["cell_id"].map(shifted))[["block_id", "expected"]]
+    assert len(pairs.drop_duplicates()) == pairs["block_id"].nunique() == pairs["expected"].nunique()
+    # ... which cut across repeat 1's blocks, so the folds are new
+    assert (second.groupby("block_id")["cell_id"].apply(
+        lambda cells: first.set_index("cell_id").loc[cells, "block_id"].nunique()) > 1).any()
+    compared = first.merge(second, on="cell_id", suffixes=("_first", "_second"))
+    assert (compared["fold_first"] != compared["fold_second"]).any()
+
+
+def test_distance_is_to_the_nearest_pixel_of_another_fold():
+    pool, folds = make_pool()
+    located = folds.merge(pool[["cell_id", "x", "y"]], on="cell_id")
+
+    # Every pool pixel in every repeat, the slow way: its distance to each
+    # pixel of another fold in the same repeat
+    for _, pixel in located.iterrows():
+        others = located[(located["repeat"] == pixel["repeat"]) & (located["fold"] != pixel["fold"])]
+        nearest_km = np.hypot(others["x"] - pixel["x"], others["y"] - pixel["y"]).min() / 1000
+        assert pixel["distance_km"] == pytest.approx(nearest_km)
+
+
+def test_splits_files_list_every_pixel_once(tmp_path):
+    pixels = make_pixels()
+    pool, test, folds = make_splits(pixels, FOLD_DATA)
+
+    save_splits(pool, test, folds, tmp_path)
+
+    splits = pd.read_csv(tmp_path / "splits.csv")
+    assert splits["cell_id"].tolist() == pixels["cell_id"].tolist()
+    assert sorted(splits.loc[splits["split"] == "test", "cell_id"]) == sorted(test["cell_id"])
+    assert sorted(splits.loc[splits["split"] == "pool", "cell_id"]) == sorted(pool["cell_id"])
+    saved_folds = pd.read_parquet(tmp_path / "folds.parquet")
+    pd.testing.assert_frame_equal(saved_folds,
+                                  folds.sort_values(["repeat", "cell_id"]).reset_index(drop=True))
+
+
+def test_fold_split_matches_pixels_to_their_fold_and_half_by_cell_id():
+    pool, folds = make_pool()
+    shuffled = folds.sample(frac=1, random_state=1984)   # the folds table's row order must not matter
+
+    training, validation = fold_split(pool, shuffled, repeat=2, fold=2, data=FOLD_DATA)
+
+    second_repeat = folds[folds["repeat"] == 2]
+    in_fold_2 = second_repeat[second_repeat["fold"] == 2]
+    assert sorted(training["cell_id"]) == sorted(second_repeat.loc[second_repeat["fold"] != 2, "cell_id"])
+    compared = validation.merge(in_fold_2, on="cell_id", suffixes=("", "_expected"))
+    assert len(compared) == len(validation) == len(in_fold_2)
+    assert (compared["half"] == compared["half_expected"]).all()
+    # Only what training needs
+    assert list(training.columns) == ["cell_id", "burned01", "first", "second"]
 
 
 def test_grid_has_every_combination():
-    experiment = {"model": {"hidden_size": [128, 256], "dropout": [0.1, 0.2]},
+    experiment = {"model": {"architecture": "FeedforwardTwo", "hidden_size": [128, 256], "dropout": [0.1, 0.2]},
                   "training": {"learning_rate": [1e-3, 5e-4, 1e-4]}}
 
     settings = grid_settings(experiment)
@@ -201,21 +287,37 @@ def test_grid_has_every_combination():
     assert len({tuple(sorted(setting.items())) for setting in settings}) == 12   # no repeats
 
 
-def test_one_fold_predicts_exactly_its_validation_pixels():
-    pool = make_pool()
-    setting = grid_settings(EXPERIMENT)[0]
+def test_early_stopping_sees_only_half_1_and_the_whole_fold_is_predicted(monkeypatch):
+    pool, folds = make_pool()
+    training, validation = fold_split(pool, folds, 1, 2, FOLD_DATA)
+    watched = []
+    real_fit = run.fit
 
-    history, best_epoch, predictions = train_one_fold(pool, 2, setting, EXPERIMENT, FOLD_DATA, CPU)
+    def recording_fit(model, training_loader, validation_loader, *arguments):
+        """fit() that notes which pixels early stopping watches (the loader's cell_ids)."""
+        watched.extend(validation_loader.dataset.tensors[2].tolist())
+        return real_fit(model, training_loader, validation_loader, *arguments)
 
-    assert sorted(predictions["cell_id"]) == sorted(pool.loc[pool["fold"] == 2, "cell_id"])
+    monkeypatch.setattr(run, "fit", recording_fit)   # swap in the recording version
+    history, best_epoch, predictions = train_one_fold(training, validation, grid_settings(EXPERIMENT)[0],
+                                                      EXPERIMENT, FOLD_DATA, CPU)
+
+    assert sorted(watched) == sorted(validation.loc[validation["half"] == 1, "cell_id"])
+    # Every validation pixel predicted once, with its own half
+    compared = predictions.merge(validation, on="cell_id", suffixes=("", "_expected"))
+    assert len(compared) == len(predictions) == len(validation)
+    assert (compared["half"] == compared["half_expected"]).all()
     assert predictions["probability"].between(0, 1).all()
     assert 1 <= len(history) <= 5                   # never more than max_epochs
     assert 1 <= best_epoch <= len(history)
+    assert "stopping_half_roc_auc" in history.columns
+    assert not any(name.startswith("validation_") for name in history.columns)
 
 
 def test_scaler_is_fitted_on_all_training_pixels_and_nothing_else(monkeypatch):
     # Not on validation pixels (leakage), and not on the downsampled pixels only
-    pool = make_pool()
+    pool, folds = make_pool()
+    training, validation = fold_split(pool, folds, 1, 2, FOLD_DATA)
     fitted_on = []
 
     class RecordingScaler(MinMaxScaler):
@@ -225,41 +327,77 @@ def test_scaler_is_fitted_on_all_training_pixels_and_nothing_else(monkeypatch):
             return super().fit(features, *arguments, **keywords)
 
     monkeypatch.setattr(run, "MinMaxScaler", RecordingScaler)   # swap in the recording version
-    train_one_fold(pool, 2, grid_settings(EXPERIMENT)[0], EXPERIMENT, FOLD_DATA, CPU)
+    train_one_fold(training, validation, grid_settings(EXPERIMENT)[0], EXPERIMENT, FOLD_DATA, CPU)
 
-    assert fitted_on[0].equals(pool.index[pool["fold"] != 2])
+    assert len(fitted_on) == 1                       # one scaler, used for both halves
+    assert fitted_on[0].equals(training.index)
 
 
 def test_one_fold_gives_the_same_result_when_rerun():
     # The seed is reset inside train_one_fold, so earlier random numbers don't matter
-    pool = make_pool()
+    pool, folds = make_pool()
+    training, validation = fold_split(pool, folds, 1, 1, FOLD_DATA)
     setting = grid_settings(EXPERIMENT)[0]
 
-    _, _, first_run = train_one_fold(pool, 1, setting, EXPERIMENT, FOLD_DATA, CPU)
+    _, _, first_run = train_one_fold(training, validation, setting, EXPERIMENT, FOLD_DATA, CPU)
     torch.rand(100)                                  # use up some random numbers in between
-    _, _, second_run = train_one_fold(pool, 1, setting, EXPERIMENT, FOLD_DATA, CPU)
+    _, _, second_run = train_one_fold(training, validation, setting, EXPERIMENT, FOLD_DATA, CPU)
 
     assert first_run.equals(second_run)
 
 
 def test_cross_validation_files_cover_every_setting_and_fold(tmp_path):
-    pool = make_pool()
+    pool, folds = make_pool()
     experiment = {**EXPERIMENT, "model": {**EXPERIMENT["model"], "hidden_size": [4, 8]}}   # 2 settings
 
-    summary = cross_validate(pool, experiment, FOLD_DATA, CPU, tmp_path)
+    summary = cross_validate(pool, folds, experiment, FOLD_DATA, CPU, tmp_path)
 
-    folds = pd.read_csv(tmp_path / "cv_folds.csv")
-    assert len(folds) == 2 * 3                                   # 2 settings x 3 folds
+    cv_folds = pd.read_csv(tmp_path / "cv_folds.csv")
+    assert len(cv_folds) == 2 * 2 * 3                            # 2 settings x 2 repeats x 3 folds
     results = pd.read_csv(tmp_path / "cv_results.csv")
-    assert results["folds_done"].tolist() == [3, 3]
+    assert results["folds_done"].tolist() == [6, 6]              # the mean is over repeats x folds
     assert results["validation_roc_auc_mean"].is_monotonic_decreasing   # best setting first
+    assert "stopping_half_roc_auc_mean" in results.columns
     assert summary["setting"].tolist() == results["setting"].tolist()
     history = pd.read_csv(tmp_path / "cv_history.csv")
-    assert set(zip(history["setting"], history["fold"])) == set(zip(folds["setting"], folds["fold"]))
-    # Every pool pixel is predicted exactly once per setting (by the model that didn't train on it)
+    runs = ["setting", "repeat", "fold"]
+    assert set(map(tuple, history[runs].to_numpy())) == set(map(tuple, cv_folds[runs].to_numpy()))
+    # Every pool pixel is predicted exactly once per setting and repeat (by
+    # the model that didn't train on it)
     predictions = pd.read_parquet(tmp_path / "cv_predictions.parquet")
-    for _, one_setting in predictions.groupby("setting"):
-        assert sorted(one_setting["cell_id"]) == pool["cell_id"].tolist()
+    for _, one_run in predictions.groupby(["setting", "repeat"]):
+        assert sorted(one_run["cell_id"]) == sorted(pool["cell_id"])
+    # Repeat 1 first, for every setting: the plain blocked result is complete early
+    assert cv_folds["repeat"].tolist() == [1] * 6 + [2] * 6
+
+
+def test_validation_scores_are_on_half_2_and_the_stopping_score_on_half_1(tmp_path):
+    pool, folds = make_pool()
+
+    cross_validate(pool, folds, EXPERIMENT, FOLD_DATA, CPU, tmp_path)
+
+    cv_folds = pd.read_csv(tmp_path / "cv_folds.csv")
+    # Each prediction with its half, from the folds table, matched by repeat and cell_id
+    predictions = pd.read_parquet(tmp_path / "cv_predictions.parquet").merge(
+        folds[["repeat", "cell_id", "half"]], on=["repeat", "cell_id"])
+    for _, row in cv_folds.iterrows():
+        one_fold = predictions[(predictions["setting"] == row["setting"])
+                               & (predictions["repeat"] == row["repeat"])
+                               & (predictions["fold"] == row["fold"])]
+        half_1, half_2 = one_fold[one_fold["half"] == 1], one_fold[one_fold["half"] == 2]
+        assert row["validation_roc_auc"] == pytest.approx(
+            roc_auc_score(half_2["label"], half_2["probability"]))
+        assert row["stopping_half_roc_auc"] == pytest.approx(
+            roc_auc_score(half_1["label"], half_1["probability"]))
+    # The model kept its best epoch on half 1: the history's half-1 score at
+    # that epoch is the stopping score
+    history = pd.read_csv(tmp_path / "cv_history.csv")
+    best_epochs = cv_folds.merge(history, left_on=["setting", "repeat", "fold", "best_epoch"],
+                                 right_on=["setting", "repeat", "fold", "epoch"],
+                                 suffixes=("", "_history"))
+    assert len(best_epochs) == len(cv_folds)
+    assert best_epochs["stopping_half_roc_auc"].to_numpy() == pytest.approx(
+        best_epochs["stopping_half_roc_auc_history"].to_numpy())
 
 
 def test_results_are_saved_after_every_fold(tmp_path, monkeypatch):
@@ -274,33 +412,41 @@ def test_results_are_saved_after_every_fold(tmp_path, monkeypatch):
         return real_train_one_fold(*arguments)
 
     monkeypatch.setattr(run, "train_one_fold", crash_on_second_fold)   # swap in the crashing version
+    pool, folds = make_pool()
     with pytest.raises(RuntimeError, match="simulated crash"):
-        cross_validate(make_pool(), EXPERIMENT, FOLD_DATA, CPU, tmp_path)
+        cross_validate(pool, folds, EXPERIMENT, FOLD_DATA, CPU, tmp_path)
 
     assert len(pd.read_csv(tmp_path / "cv_folds.csv")) == 1
 
 
 # ---------------------------------------------------------------------------
-# Step (c): the final model, on a finished run folder of 360 made-up pixels
+# Step (c): the final model, on a finished run folder of the 400 made-up pixels
 # ---------------------------------------------------------------------------
-TWO_SETTINGS = {**EXPERIMENT, "model": {**EXPERIMENT["model"], "hidden_size": [4, 8]}}
+TWO_SETTINGS = {"name": "finished_run", "device": "cpu", **EXPERIMENT,
+                "model": {**EXPERIMENT["model"], "hidden_size": [4, 8]}}
 
 
-def make_finished_run(run_dir, monkeypatch):
+DATA_FILE_RECORD = "file: points.csv\n1,234 bytes, modified 2026-12-10 09:00\n"
+
+
+def make_finished_run(run_dir, monkeypatch, experiment=TWO_SETTINGS):
     """A run folder after steps (a) and (b), as train_final_model expects to find it.
 
-    load_pixel_table is swapped for one that returns the made-up pixels.
+    load_pixel_table is swapped for one that returns the made-up pixels, and
+    data_file_record for one that describes an unchanged data file.
     Returns the pool and test pixels.
     """
-    historical_data = make_pool(360).drop(columns="fold")
-    pool, test = hold_out_test(historical_data, "burned01", 0.2, seed=1984)
-    pool["fold"] = assign_folds(pool, "burned01", FOLD_DATA["n_folds"], seed=1984)
+    historical_data = make_pixels()
+    pool, test, folds = make_splits(historical_data, FOLD_DATA)
     run_dir.mkdir()
     with open(run_dir / "config.yaml", "w") as file:
-        yaml.safe_dump({"experiment": TWO_SETTINGS, "data": FOLD_DATA}, file)
-    save_splits(pool, test, run_dir)
-    cross_validate(pool, TWO_SETTINGS, FOLD_DATA, CPU, run_dir)
+        yaml.safe_dump({"experiment": experiment, "data": FOLD_DATA}, file)
+    (run_dir / "data_file.txt").write_text(DATA_FILE_RECORD)
+    save_splits(pool, test, folds, run_dir)
+    grid_pixels = historical_data if run.uses_patches(experiment) else None
+    cross_validate(pool, folds, experiment, FOLD_DATA, CPU, run_dir, grid_pixels=grid_pixels)
     monkeypatch.setattr(run, "load_pixel_table", lambda data: historical_data)
+    monkeypatch.setattr(run, "data_file_record", lambda data: DATA_FILE_RECORD)
     return pool, test
 
 
@@ -316,6 +462,12 @@ def test_final_model_trains_the_best_setting_and_scores_only_test_pixels(tmp_pat
     assert len(pd.read_csv(run_dir / "final_history.csv")) == test_results["epochs"]
     test_predictions = pd.read_parquet(run_dir / "test_predictions.parquet")
     assert sorted(test_predictions["cell_id"]) == sorted(test["cell_id"])
+    # Each test pixel's distance to the nearest pool pixel, checked the slow way
+    pool = run.load_pixel_table(None).query("cell_id not in @test.cell_id")
+    located = test_predictions.merge(test[["cell_id", "x", "y"]], on="cell_id")
+    for _, pixel in located.iterrows():
+        nearest_km = np.hypot(pool["x"] - pixel["x"], pool["y"] - pixel["y"]).min() / 1000
+        assert pixel["distance_km"] == pytest.approx(nearest_km)
     saved_results = pd.read_csv(run_dir / "test_results.csv")
     assert saved_results.loc[0, "test_roc_auc"] == pytest.approx(test_results["test_roc_auc"])
 
@@ -371,6 +523,18 @@ def test_final_model_waits_for_cross_validation_to_finish(tmp_path, monkeypatch)
     assert not (run_dir / "model.pt").exists()
 
 
+def test_final_model_refuses_a_data_file_that_changed_since_the_run(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+    # The colleague updated the file: a new size and modified time
+    monkeypatch.setattr(run, "data_file_record",
+                        lambda data: "file: points.csv\n1,240 bytes, modified 2026-12-18 10:00\n")
+
+    with pytest.raises(ValueError, match="changed since"):
+        train_final_model(run_dir, CPU)
+    assert not (run_dir / "model.pt").exists()
+
+
 def test_final_model_refuses_data_that_changed_since_the_run(tmp_path, monkeypatch):
     run_dir = tmp_path / "finished_run"
     make_finished_run(run_dir, monkeypatch)
@@ -379,3 +543,199 @@ def test_final_model_refuses_data_that_changed_since_the_run(tmp_path, monkeypat
 
     with pytest.raises(ValueError, match="no longer matches"):
         train_final_model(run_dir, CPU)
+
+
+# ---------------------------------------------------------------------------
+# Resuming an interrupted run
+# ---------------------------------------------------------------------------
+def crash_on_training(number, monkeypatch):
+    """Swap train_one_fold for a version that crashes on its `number`-th call."""
+    real_train_one_fold = run.train_one_fold
+    calls = []
+
+    def crashing(*arguments):
+        calls.append(1)
+        if len(calls) == number:
+            raise RuntimeError("simulated crash")
+        return real_train_one_fold(*arguments)
+
+    monkeypatch.setattr(run, "train_one_fold", crashing)
+
+
+def test_resume_finishes_a_crashed_cross_validation_as_if_it_never_stopped(tmp_path, monkeypatch):
+    pool, folds = make_pool()
+    (tmp_path / "uninterrupted").mkdir()
+    cross_validate(pool, folds, TWO_SETTINGS, FOLD_DATA, CPU, tmp_path / "uninterrupted")
+    crashed = tmp_path / "crashed"
+    crashed.mkdir()
+    crash_on_training(5, monkeypatch)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        cross_validate(pool, folds, TWO_SETTINGS, FOLD_DATA, CPU, crashed)
+    monkeypatch.undo()                               # the real train_one_fold again
+    trained = []
+    real_train_one_fold = run.train_one_fold
+    monkeypatch.setattr(run, "train_one_fold",
+                        lambda *arguments: trained.append(1) or real_train_one_fold(*arguments))
+
+    cross_validate(pool, folds, TWO_SETTINGS, FOLD_DATA, CPU, crashed, resume=True)
+
+    assert len(trained) == 2 * 2 * 3 - 4             # only the trainings not finished before the crash
+    for name in ["cv_folds.csv", "cv_results.csv", "cv_history.csv"]:
+        expected = pd.read_csv(tmp_path / "uninterrupted" / name).drop(columns="minutes", errors="ignore")
+        resumed = pd.read_csv(crashed / name).drop(columns="minutes", errors="ignore")
+        if name == "cv_results.csv":                 # minutes aren't in it, but the order of equal rows may be
+            expected, resumed = expected.sort_values("setting"), resumed.sort_values("setting")
+        pd.testing.assert_frame_equal(resumed.reset_index(drop=True), expected.reset_index(drop=True))
+    pd.testing.assert_frame_equal(pd.read_parquet(crashed / "cv_predictions.parquet"),
+                                  pd.read_parquet(tmp_path / "uninterrupted" / "cv_predictions.parquet"))
+
+
+def test_resume_reruns_a_training_saved_only_in_part(tmp_path, monkeypatch):
+    # As if the crash came after the predictions were written but before
+    # cv_folds.csv: the last training's rows are in two files but not the third
+    pool, folds = make_pool()
+    crash_on_training(3, monkeypatch)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        cross_validate(pool, folds, EXPERIMENT, FOLD_DATA, CPU, tmp_path)
+    monkeypatch.undo()
+    cv_folds = pd.read_csv(tmp_path / "cv_folds.csv")
+    cv_folds.iloc[:-1].to_csv(tmp_path / "cv_folds.csv", index=False)
+
+    cross_validate(pool, folds, EXPERIMENT, FOLD_DATA, CPU, tmp_path, resume=True)
+
+    runs = ["setting", "repeat", "fold"]
+    resumed_folds = pd.read_csv(tmp_path / "cv_folds.csv")
+    assert not resumed_folds.duplicated(runs).any() and len(resumed_folds) == 2 * 3
+    predictions = pd.read_parquet(tmp_path / "cv_predictions.parquet")
+    assert not predictions.duplicated([*runs, "cell_id"]).any()
+    history = pd.read_csv(tmp_path / "cv_history.csv")
+    assert not history.duplicated([*runs, "epoch"]).any()
+
+
+def test_a_run_resumes_only_with_the_configs_and_data_it_started_with(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+    run.check_run_unchanged(run_dir, TWO_SETTINGS, FOLD_DATA)   # unchanged: no error
+
+    with pytest.raises(ValueError, match="configs changed"):
+        run.check_run_unchanged(run_dir, TWO_SETTINGS, {**FOLD_DATA, "n_folds": 4})
+    monkeypatch.setattr(run, "data_file_record", lambda data: "file: points.csv\nanother version\n")
+    with pytest.raises(ValueError, match="historical table changed"):
+        run.check_run_unchanged(run_dir, TWO_SETTINGS, FOLD_DATA)
+
+
+def test_no_partial_files_are_left_behind(tmp_path):
+    pool, folds = make_pool()
+
+    cross_validate(pool, folds, EXPERIMENT, FOLD_DATA, CPU, tmp_path)
+
+    assert not list(tmp_path.glob("*.partial"))
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "cv_folds.csv", "cv_history.csv", "cv_predictions.parquet", "cv_results.csv"]
+
+
+def test_main_resumes_an_interrupted_run_in_its_own_folder(tmp_path, monkeypatch):
+    # A run whose last training never finished: main --resume runs only that
+    # one, on the split saved in the folder, then the final model
+    run_dir = tmp_path / "runs" / "finished_run"
+    run_dir.parent.mkdir()
+    make_finished_run(run_dir, monkeypatch)
+    cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
+    cv_folds.iloc[:-1].to_csv(run_dir / "cv_folds.csv", index=False)
+    monkeypatch.setattr(run, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(run, "load_configs", lambda path: (TWO_SETTINGS, FOLD_DATA))
+    monkeypatch.setattr(run, "make_splits", lambda *arguments: pytest.fail("the saved split must be reused"))
+    trained = []
+    real_train_one_fold = run.train_one_fold
+    monkeypatch.setattr(run, "train_one_fold",
+                        lambda *arguments: trained.append(1) or real_train_one_fold(*arguments))
+
+    run.main("any.yaml", resume=True)
+
+    assert len(trained) == 1
+    pd.testing.assert_frame_equal(pd.read_csv(run_dir / "cv_folds.csv").drop(columns="minutes"),
+                                  cv_folds.drop(columns="minutes"))
+    assert (run_dir / "model.pt").exists()
+
+
+# ---------------------------------------------------------------------------
+# CNNs: patches cut from the grid of the 400 made-up pixels (20 x 20 cells)
+# ---------------------------------------------------------------------------
+CNN_EXPERIMENT = {
+    "name": "cnn_run", "device": "cpu",
+    "model": {"architecture": "PatchCNN", "hidden_size": [8], "dropout": [0.0], "patch_size": [3]},
+    "training": {"learning_rate": [0.01], "weight_decay": [0.0, 0.1], "batch_size": 64,
+                 "max_epochs": 3, "patience": 2},
+}
+
+
+def test_grid_searches_patch_size_and_weight_decay_where_listed():
+    settings = grid_settings(CNN_EXPERIMENT)
+
+    assert len(settings) == 2                        # 1 x 1 x 1 x 1 patch size x 2 weight decays
+    assert {setting["weight_decay"] for setting in settings} == {0.0, 0.1}
+    assert all(setting["patch_size"] == 3 for setting in settings)
+    assert set(grid_settings(EXPERIMENT)[0]) == {"hidden_size", "dropout", "learning_rate"}   # MLP: neither
+    no_patch_size = {**CNN_EXPERIMENT, "model": {**CNN_EXPERIMENT["model"]}}
+    del no_patch_size["model"]["patch_size"]
+    with pytest.raises(ValueError, match="needs patch_size"):
+        grid_settings(no_patch_size)
+
+
+def test_a_cnn_gets_the_valid_channel_and_its_weight_decay():
+    cnn, cnn_optimizer, _ = run.new_model(grid_settings(CNN_EXPERIMENT)[1], CNN_EXPERIMENT, FOLD_DATA, CPU)
+    mlp, mlp_optimizer, _ = run.new_model(grid_settings(EXPERIMENT)[0], EXPERIMENT, FOLD_DATA, CPU)
+
+    first_convolution = next(layer for layer in cnn.modules() if isinstance(layer, torch.nn.Conv2d))
+    assert first_convolution.in_channels == 2 + 1     # two variables + valid
+    assert cnn.patch_size == 3
+    assert cnn_optimizer.param_groups[0]["weight_decay"] == 0.1
+    assert mlp_optimizer.param_groups[0]["weight_decay"] == 0.0   # none unless the config searches it
+
+
+def test_a_cnn_fold_cuts_patches_from_every_pixel_and_stops_on_half_1(monkeypatch):
+    pixels = make_pixels()
+    pool, _, folds = make_splits(pixels, FOLD_DATA)
+    training, validation = fold_split(pool, folds, 1, 2, FOLD_DATA)
+    on_grid, watched, patch_shapes = [], [], []
+    real_table_to_grid, real_fit = run.table_to_grid, run.fit
+
+    def recording_table_to_grid(table, *arguments):
+        on_grid.append(sorted(table["cell_id"]))
+        return real_table_to_grid(table, *arguments)
+
+    def recording_fit(model, training_loader, validation_loader, *arguments):
+        patch_shapes.append(tuple(next(iter(training_loader))[0].shape))
+        watched.extend(validation_loader.dataset.cell_ids.tolist())
+        return real_fit(model, training_loader, validation_loader, *arguments)
+
+    monkeypatch.setattr(run, "table_to_grid", recording_table_to_grid)
+    monkeypatch.setattr(run, "fit", recording_fit)
+    _, best_epoch, predictions = train_one_fold(training, validation, grid_settings(CNN_EXPERIMENT)[0],
+                                                CNN_EXPERIMENT, FOLD_DATA, CPU, grid_pixels=pixels)
+
+    assert on_grid == [pixels["cell_id"].tolist()]   # one grid, of every pixel (test pixels' predictors too)
+    assert patch_shapes == [(64, 3, 3, 3)]           # batch x (2 variables + valid) x 3 x 3
+    assert sorted(watched) == sorted(validation.loc[validation["half"] == 1, "cell_id"])
+    assert sorted(predictions["cell_id"]) == sorted(validation["cell_id"])
+    assert 1 <= best_epoch <= 3
+
+
+def test_a_cnn_run_trains_and_scores_its_final_model(tmp_path, monkeypatch):
+    run_dir = tmp_path / "cnn_run"
+    _, test = make_finished_run(run_dir, monkeypatch, experiment=CNN_EXPERIMENT)
+    on_grid = []
+    real_table_to_grid = run.table_to_grid
+    monkeypatch.setattr(run, "table_to_grid",
+                        lambda table, *arguments: on_grid.append(len(table)) or real_table_to_grid(table, *arguments))
+
+    test_results = train_final_model(run_dir, CPU)
+
+    assert on_grid == [len(make_pixels())]           # the test pixels' predictors are on the grid too
+
+    best_row = pd.read_csv(run_dir / "cv_results.csv").iloc[0]
+    assert test_results["patch_size"] == 3
+    assert test_results["weight_decay"] == best_row["weight_decay"]
+    test_predictions = pd.read_parquet(run_dir / "test_predictions.parquet")
+    assert sorted(test_predictions["cell_id"]) == sorted(test["cell_id"])
+    assert test_predictions["probability"].between(0, 1).all()

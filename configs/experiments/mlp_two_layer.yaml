@@ -9,13 +9,13 @@ overwrite: false                 # a rerun stops rather than delete a finished r
 model:
   architecture: FeedforwardTwo   # class name in edf_dnn.models
   hidden_size: [128, 256]        # lists = values to grid-search over (geocomp-2025's grid)
-  dropout: [0.1, 0.2]
+  dropout: [0.1, 0.3, 0.5]       # widened from [0.1, 0.2] for blocked folds: more regularisation may carry better to new places (2026-12-17)
 
 training:
   learning_rate: [1.0e-3, 5.0e-4] # 1e-4 dropped on the development data: slowest to learn, likely to hit max_epochs
   batch_size: 4096
-  max_epochs: 1000               # a time cap: ~1 s per epoch on the laptop CPU (downsampled, hidden 128)
-  patience: 30                   # stop after 30 epochs without a better validation ROC AUC
+  max_epochs: 1000               # a time cap: ~3 s per epoch on the laptop CPU, real data (hidden 256); ~40 epochs per training
+  patience: 30                   # stop after 30 epochs without a better ROC AUC on half 1 of the validation fold
   # Imbalance: every training fold is downsampled to 50/50 burned/unburned.
   # (pos_weight was dropped: same AUC in geocomp-2025, see NOTES.md)
 

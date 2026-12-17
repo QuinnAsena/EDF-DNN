@@ -1,0 +1,29 @@
+# configs/experiments/cnn_patch.yaml
+# The patch CNN (rung 3 of the ladder, NOTES 2026-12-08), regularised. On
+# blocked folds with dropout 0.1, no weight decay and learning rate 1e-3 it
+# peaked within 2-8 epochs and lost to the MLP away from training (0.760
+# against 0.783; NOTES 2026-12-17). This grid tries stronger dropout,
+# weight decay and a lower learning rate (the user, 2026-12-17: the CNN on
+# the full hyperparameter set). 8 settings x 3 repeats x 4 folds = 96
+# trainings, about 1.7 days on the laptop; repeat 1 (32) finishes first,
+# after about 13 hours.
+
+name: cnn_patch                  # = the run folder name; keep equal to this file's name
+overwrite: false                 # a rerun stops rather than delete a finished run (runs/cnn_patch/)
+
+model:
+  architecture: PatchCNN         # rung 3; rung 2 (CentreContextCNN) was not separable from it, and noisier over seeds
+  hidden_size: [128]             # as in the comparison; capacity is reined in by dropout and weight decay instead
+  dropout: [0.3, 0.5]            # 0.1 overfitted within a few epochs
+  patch_size: [9]                # 9 cells = 10.8 km across. 15 (18 km) costs ~3x per epoch (3.1 against
+                                 # 1.2 min, smoke test 2026-12-17): [9, 15] would take about a week.
+                                 # Widening is rung 4a, once regularisation at 9 is known
+
+training:
+  learning_rate: [1.0e-3, 1.0e-4]  # 1e-3 peaked by epoch 2-8: a tenth of it learns slower, maybe less by heart
+  weight_decay: [1.0e-2, 1.0e-1]   # AdamW: every step shrinks each weight by learning rate x weight decay
+  batch_size: 256                # as in the comparison (NOTES 2026-12-04: smaller batches, more updates per epoch)
+  max_epochs: 100                # a time cap; at patience 10 the comparison's CNNs stopped by epoch 45
+  patience: 10                   # ~1 min per epoch at patch 9: 30 would add half an hour per training
+
+device: auto                     # auto = GPU if available, else CPU

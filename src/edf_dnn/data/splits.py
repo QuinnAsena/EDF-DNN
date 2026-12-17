@@ -6,9 +6,11 @@ Contents
 - assign_folds  : give every remaining pixel a fold number (random, stratified).
 - downsample    : all burned pixels plus as many randomly chosen unburned ones.
 
-Random stratified folds, as in geocomp-2025, so the old AUCs are a fair
-check. Spatial block folds (blocks.py) will later replace assign_folds; the
-rest of the pipeline only needs a fold number per pixel either way.
+run.py uses only downsample from here: its test set and folds are whole
+spatial blocks (blocks.py, since 2026-12-17). hold_out_test and
+assign_folds, random and stratified as in geocomp-2025, remain for the
+scratch scripts that need a quick split to check other steps on, and for
+comparing random with blocked folds.
 """
 
 import pandas as pd

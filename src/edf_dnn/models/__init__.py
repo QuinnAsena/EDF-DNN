@@ -14,6 +14,11 @@ ARCHITECTURES = {model.__name__: model
                                PatchCNN, CentreContextCNN]}
 
 
+# The architectures whose samples are patches cut from the grid, not rows of
+# the table: run.py builds their inputs and their first layer differently
+PATCH_ARCHITECTURES = {PatchCNN.__name__, CentreContextCNN.__name__}
+
+
 def get_architecture(name):
     """The model class called `name`, e.g. "FeedforwardTwo" -> FeedforwardTwo."""
     if name not in ARCHITECTURES:

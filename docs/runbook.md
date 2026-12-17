@@ -121,11 +121,41 @@ ps aux | grep "[e]df_dnn.train.run"       # is it still running?
 
 The MLP configs say `overwrite: false`: if the run folder exists, the run
 stops before touching it. To redo a run on purpose, rename or delete its
-folder first (there is no resume yet). `dev_quick` says `true`: it is meant
-to be rerun. `--final-only` (below) doesn't delete anything.
+folder first. `dev_quick` says `true`: it is meant to be rerun.
+`--final-only` and `--resume` (below) don't delete anything.
+
+If a run stops (a Windows update, a crash, `kill`), continue it with
+`--resume`: it keeps the trainings in `cv_folds.csv`, reruns the one that
+was in progress, then the rest. It refuses if `config.yaml` or
+`data_file.txt` no longer match the configs and the data file (start a new
+run then). Log to a second file, so the first stays:
+
+```bash
+nohup setsid pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --resume > runs/mlp_two_layer_resumed.log 2>&1 < /dev/null &
+```
 
 Each run records the data file it read (size, modified time) in
 `data_file.txt`, beside `config.yaml` and `git_commit.txt`.
+
+The split is spatial: 200 km blocks, the test set fixed, the pool dealt
+into folds and halves `n_repeats` times on shifted block grids (`data.yaml`).
+Repeat 1 runs first for every setting, so `cv_folds.csv` filtered to
+`repeat == 1` is the plain blocked result while the later repeats run. The
+cv_ files score half 2 of each validation fold; `folds.parquet` holds each
+pool pixel's fold, half and distance to training per repeat (join by
+`repeat` and `cell_id`).
+
+Several experiments, one after another (one real-data job at a time: the
+table takes several GB per run), as one detached queue. Each writes its own
+log; if one stops, the next still starts, and the stopped one can be resumed
+afterwards:
+
+```bash
+nohup setsid bash -c 'for name in mlp_two_layer cnn_patch mlp_single mlp_tapered; do
+  pixi run python -m edf_dnn.train.run configs/experiments/$name.yaml > runs/$name.log 2>&1
+done' > /dev/null 2>&1 < /dev/null &
+grep -h "^repeat" runs/*.log | tail -3        # the latest finished trainings
+```
 
 `nohup` and `setsid` detach the run from the terminal, so closing the
 terminal (or VS Code) doesn't stop it. The cv_ files in the run folder are
@@ -153,9 +183,9 @@ WSL (NOTES 2026-12-16). Times are on the laptop's CPU.
 3. `verify_normalise.py`: scaling (each variable on its own 0-1 scale; about 30 seconds)
 4. Batching: `reprex_batches.py` (mini-batches, on ten made-up pixels); `reprex_patches.py` (cutting CNN patches by hand, on a made-up 5 x 6 grid); `verify_batching.py` (patches on the real data: grid round trip, patches on the map, every validation patch centre against the MLP's features, epoch timing; about 2.5 minutes, up to 11 GB)
 5. `reprex_cnn_layers.py`: the CNN's building blocks on made-up numbers (a convolution checked by hand, padding and stride, pooling, where the centre pixel goes; a second); `reprex_cnn_learning.py`: the big picture (the patch is the predictors, the label is the centre pixel's), then a one-kernel CNN learning a hidden neighbourhood rule: random start, one learning step by hand, the learned kernel equals a logistic regression (about 15 seconds)
-6. One fold, top to bottom: `walkthrough_mlp.py` (the whole MLP: `run.py`'s fold 1 by hand, the same numbers as `runs/dev_quick`; about 2 minutes); `walkthrough_cnn.py` (the same for the patch CNN, 5 epochs, timed, with what a grid search would cost on the laptop; about 13 minutes, 134 s per epoch at patch 15); `check_neighbour_labels.py` (why random folds flatter the CNN: training labels around each validation pixel; about a minute). Not rerun in full on the real data yet (hours each; their loading and setup checked): `compare_cnn_batch_size.py` (CNN learning curves at batch size 256 and 4096); `compare_mlp_cnn_blocked.py` (MLP and CNN on one fold of whole blocks, with ROC AUC by distance to the nearest training pixel); `compare_models_blocked_cv.py` (CNN rung 2 against rung 3 at patch 9 on all blocked folds, with the logistic regression and the MLP, each network from three seeds; early stopping on half of each validation fold's blocks, scores on the other half; distance curve and scores at a cutoff d from the saved predictions in `runs/scratch_blocked_cv/`; resumes where it stopped, and refuses to resume if the data file, block size, split or variables changed; overnight). `compare_mlp_cnn_blocked.py`'s distance bins were chosen for 50 km blocks: revisit at 200 km
+6. One fold, top to bottom: `walkthrough_mlp.py` (the whole MLP: `run.py`'s repeat 1, fold 1 by hand, blocks and halves, the same numbers as `runs/dev_quick`; about 2 minutes); `walkthrough_cnn.py` (the same for the patch CNN, 5 epochs, timed, with what a grid search would cost on the laptop; about 13 minutes, 134 s per epoch at patch 15); `check_neighbour_labels.py` (why random folds flatter the CNN: training labels around each validation pixel; about a minute). Not rerun in full on the real data yet (hours each; their loading and setup checked): `compare_cnn_batch_size.py` (CNN learning curves at batch size 256 and 4096); `compare_mlp_cnn_blocked.py` (MLP and CNN on one fold of whole blocks, with ROC AUC by distance to the nearest training pixel); `compare_models_blocked_cv.py` (CNN rung 2 against rung 3 at patch 9 on all blocked folds, with the logistic regression and the MLP, each network from three seeds; early stopping on half of each validation fold's blocks, scores on the other half; distance curve and scores at a cutoff d from the saved predictions in `runs/scratch_blocked_cv/`; resumes where it stopped, and refuses to resume if the data file, block size, split or variables changed; overnight). `compare_mlp_cnn_blocked.py`'s distance bins were chosen for 50 km blocks: revisit at 200 km
 7. `verify_training.py`: training numbers against known answers (loss at start, memorising 64 pixels, logistic-regression baseline, early stopping; about 4 minutes)
-8. `verify_run.py`: a finished run folder's files against each other and the data (`runs/dev_quick/` by default; about 30 seconds)
+8. `verify_run.py`: a finished run folder's files against each other and the data: split, blocks and repeats, labels, metrics on half 2 and half 1, summary, history, distances, the final model (`runs/dev_quick/` by default; about 2 minutes)
 9. `verify_blocks.py`: spatial cross-validation with the package's `data/blocks.py`: blocks, test blocks and folds with maps, distance to the nearest training pixel, block sizes of 50, 100 and 200 km compared, and `test_fraction` 0.1 against 0.2 over shifted block grids (about 2 minutes)
 10. `figures_folds.py`: the folds at 200 km as figures, in `runs/scratch_fold_figures/`: where one round's pixels go (test, validation, training kept and dropped by balancing) for `test_fraction` 0.1 and 0.2 with 5 or 4 folds; a map of every round; one round on a block grid shifted 100 km (under a minute)
 
