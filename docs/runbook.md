@@ -188,6 +188,7 @@ WSL (NOTES 2026-12-16). Times are on the laptop's CPU.
 8. `verify_run.py`: a finished run folder's files against each other and the data: split, blocks and repeats, labels, metrics on half 2 and half 1, summary, history, distances, the final model (`runs/dev_quick/` by default; about 2 minutes)
 9. `verify_blocks.py`: spatial cross-validation with the package's `data/blocks.py`: blocks, test blocks and folds with maps, distance to the nearest training pixel, block sizes of 50, 100 and 200 km compared, and `test_fraction` 0.1 against 0.2 over shifted block grids (about 2 minutes)
 10. `figures_folds.py`: the folds at 200 km as figures, in `runs/scratch_fold_figures/`: where one round's pixels go (test, validation, training kept and dropped by balancing) for `test_fraction` 0.1 and 0.2 with 5 or 4 folds; a map of every round; one round on a block grid shifted 100 km (under a minute)
+11. `time_cnn_epoch.py`: one CNN epoch on this machine's device (`cnn_patch.yaml`, repeat 1, fold 1, trained for 1 epoch and then 2: one epoch, the fixed cost per training, an estimate for the whole grid, peak memory). For choosing where `cnn_patch` runs; written for hansenws2's GPU (`pixi run -e cuda python manual_zone/scratch/time_cnn_epoch.py`), not run yet (about 5 minutes on the laptop CPU)
 
 The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 
