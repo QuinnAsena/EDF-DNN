@@ -97,3 +97,32 @@ def test_fit_runs_to_max_epochs_while_improving():
     assert len(history) == 4
     # Every validation metric is logged, with a validation_ prefix
     assert {"training_loss", "validation_roc_auc", "validation_log_loss"} <= set(history.columns)
+
+
+def test_every_training_batch_runs_with_dropout_on():
+    # fit predicts after every epoch, and predicting switches the model to
+    # evaluation mode (dropout off). train_one_epoch must switch it back
+    # (model.train()); without that, every epoch after the first would train
+    # with dropout off, and the dropout values in a grid would all train
+    # alike. Nothing else would show it: no error, just quietly wrong numbers
+    features, burned, cell_ids = make_pixels()
+    training = batch_loader(TensorDataset(features, burned, cell_ids), batch_size=50, shuffle=True)
+    validation = batch_loader(TensorDataset(features, burned, cell_ids), batch_size=50,
+                              shuffle=False)
+    model, optimizer = make_model(dropout=0.5)
+    # A forward pre-hook: a function PyTorch calls just before every forward
+    # pass, like trace() on a function in R. It notes the model's mode, and
+    # whether gradients are on: they are for training batches only
+    # (predict_probabilities turns them off)
+    passes = []
+    model.register_forward_pre_hook(
+        lambda module, inputs: passes.append((module.training, torch.is_grad_enabled())))
+
+    fit(model, training, validation, torch.nn.BCEWithLogitsLoss(), optimizer, CPU,
+        max_epochs=3, patience=100)
+
+    training_batches = [in_training_mode for in_training_mode, with_gradients in passes if with_gradients]
+    assert len(training_batches) == 3 * 4      # 3 epochs x 4 batches of 50 pixels
+    assert all(training_batches)               # dropout on in every one, epochs 2 and 3 included
+    predicting_batches = [in_training_mode for in_training_mode, with_gradients in passes if not with_gradients]
+    assert len(predicting_batches) == 3 * 4 and not any(predicting_batches)   # and off when predicting

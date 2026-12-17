@@ -39,12 +39,13 @@ and the nearest R or statistics idea. Add a row whenever a new term comes up.
 | Weights and biases (parameters) | The numbers the network learns | | regression coefficients |
 | Activation function, ReLU | A bend applied after each layer. ReLU = max(0, x). Without it, stacked layers collapse into one linear model | `nn.ReLU` in `models/mlp.py` | `pmax(0, x)` |
 | MLP (multilayer perceptron) | Stacked linear layers with activations between them. An MLP with no hidden layer is logistic regression | `models/mlp.py` | `glm(family = binomial)` plus learned non-linear transforms of the predictors |
-| Logit | The raw model output, from minus to plus infinity: the log-odds | every model returns logits | `predict(type = "link")` |
+| Logit | The raw model output, from minus to plus infinity: the log-odds. Our models end without a sigmoid because `BCEWithLogitsLoss` applies it inside the loss (numerically safer); a model with its own sigmoid would have it applied twice | every model returns logits (a comment on each `return`) | `predict(type = "link")` |
 | Sigmoid | Turns a logit into a probability between 0 and 1 | `predict_probabilities` | `plogis()` |
 | Shape, `.squeeze(1)` | A tensor's size along each dimension. The model returns one logit per pixel as a one-column matrix, shape (batch, 1); `.squeeze(1)` drops that size-1 second dimension, giving shape (batch,) like the labels. The loss refuses mismatched shapes. A bare `.squeeze()` (old code) drops every size-1 dimension, including the batch dimension of a 1-pixel batch | `train/loop.py` | `dim()`; `m[, 1]` |
 | Dropout | During training, randomly switch off a fraction of neurons on each pass, so the network can't rely on any single one. Reduces overfitting. Off at prediction time | `dropout` | |
 | Bagging | Train many separate models on resamples of the data and average them. Dropout is often described as a cheap version of bagging many thinned networks inside one network | planned: the downsampling ensemble ("EasyEnsemble", TODO.md) | random forest = bagged trees |
-| `model.train()` / `model.eval()` | Switch the model into training mode (dropout on) or evaluation mode (dropout off) | `train/loop.py` | |
+| `model.train()` / `model.eval()` | Switch the model into training mode (dropout on) or evaluation mode (dropout off). Predicting switches to evaluation mode, so `train_one_epoch` switches back at the start of every epoch; without it, every epoch after the first would train with dropout off, with no error | `train/loop.py`; tested in `tests/test_loop.py` | |
+| Forward hook (pre-hook) | A function PyTorch calls just before (pre-hook) or after every forward pass of a model, to look at its inputs or outputs without changing the model's code | `register_forward_pre_hook` in `tests/test_loop.py` (notes the mode of every batch) | `trace()` on a function |
 
 ## Training
 

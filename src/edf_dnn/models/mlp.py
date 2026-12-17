@@ -37,7 +37,9 @@ class FeedforwardSingle(nn.Module):
         # forward() is what model(features) runs: the path from inputs to logit
         hidden = self.relu(self.hidden_layer(features))   # weighted sums, then the bend
         hidden = self.dropout(hidden)                      # thin out during training
-        return self.output_layer(hidden)                   # raw logit
+        # A raw logit, no sigmoid: BCEWithLogitsLoss applies the sigmoid inside the
+        # loss, and predict_probabilities when probabilities are needed
+        return self.output_layer(hidden)
 
 
 class FeedforwardTwo(nn.Module):
@@ -62,6 +64,8 @@ class FeedforwardTwo(nn.Module):
         hidden = self.dropout(hidden)
         hidden = self.relu(self.second_hidden_layer(hidden))   # features of features
         hidden = self.dropout(hidden)
+        # A raw logit, no sigmoid: BCEWithLogitsLoss applies the sigmoid inside the
+        # loss, and predict_probabilities when probabilities are needed
         return self.output_layer(hidden)
 
 
@@ -88,4 +92,6 @@ class FeedforwardTapered(nn.Module):
         hidden = self.dropout(hidden)
         hidden = self.relu(self.second_hidden_layer(hidden))   # half as many neurons
         hidden = self.dropout(hidden)
+        # A raw logit, no sigmoid: BCEWithLogitsLoss applies the sigmoid inside the
+        # loss, and predict_probabilities when probabilities are needed
         return self.output_layer(hidden)

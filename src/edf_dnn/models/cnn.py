@@ -167,6 +167,8 @@ class PatchCNN(nn.Module):
         check_patch_shape(patches, self.patch_size)
         feature_maps = self.block_1(patches)        # (batch, 32, P, P)
         feature_maps = self.block_2(feature_maps)   # (batch, 64, P / 3, P / 3)
+        # A raw logit, no sigmoid: BCEWithLogitsLoss applies the sigmoid inside the
+        # loss, and predict_probabilities when probabilities are needed
         return self.head(feature_maps)              # (batch, 1)
 
 
@@ -220,4 +222,6 @@ class CentreContextCNN(nn.Module):
         middle = patches.shape[-1] // 2
         centre = patches[:, :, middle, middle]                # (batch, channels)
         # Side by side, like cbind(context, centre) in R: (batch, 64 + channels)
+        # A raw logit, no sigmoid: BCEWithLogitsLoss applies the sigmoid inside the
+        # loss, and predict_probabilities when probabilities are needed
         return self.head(torch.cat([context, centre], dim=1))   # (batch, 1)

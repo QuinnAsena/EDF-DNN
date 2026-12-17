@@ -400,6 +400,73 @@ def test_validation_scores_are_on_half_2_and_the_stopping_score_on_half_1(tmp_pa
         best_epochs["stopping_half_roc_auc_history"].to_numpy())
 
 
+def test_every_training_gets_the_learning_rate_and_dropout_of_its_setting(tmp_path, monkeypatch):
+    # A grid that varies learning rate and dropout. If either never reached
+    # the model (or every training got the first setting), the grid search
+    # would compare identical models, and its files would still look right
+    real_new_model = run.new_model
+    built = []
+
+    def recording_new_model(setting, *arguments):
+        """new_model() that notes what the optimizer and the dropout layers were given."""
+        model, optimizer, loss_function = real_new_model(setting, *arguments)
+        built.append({"learning_rate": optimizer.param_groups[0]["lr"],
+                      "dropouts": {layer.p for layer in model.modules() if isinstance(layer, torch.nn.Dropout)}})
+        return model, optimizer, loss_function
+
+    monkeypatch.setattr(run, "new_model", recording_new_model)   # swap in the recording version
+    experiment = {"model": {**EXPERIMENT["model"], "dropout": [0.0, 0.3]},
+                  "training": {**EXPERIMENT["training"], "learning_rate": [0.01, 0.001]}}
+    pool, folds = make_pool()
+    cross_validate(pool, folds, experiment, FOLD_DATA, CPU, tmp_path)
+
+    # One model per row of cv_folds.csv, in the order they were trained: each
+    # got the values its row says it was trained with
+    cv_folds = pd.read_csv(tmp_path / "cv_folds.csv")
+    assert len(built) == len(cv_folds) == 4 * 2 * 3                 # 4 settings x 2 repeats x 3 folds
+    for model_built, row in zip(built, cv_folds.to_dict("records")):
+        assert model_built["learning_rate"] == row["learning_rate"]
+        assert model_built["dropouts"] == {row["dropout"]}
+    # and every setting was trained on every fold of every repeat
+    trained = cv_folds.groupby(["learning_rate", "dropout"]).size()
+    assert trained.to_dict() == {(0.001, 0.0): 6, (0.001, 0.3): 6, (0.01, 0.0): 6, (0.01, 0.3): 6}
+
+
+def recording_training_tables(monkeypatch):
+    """Swap run.make_loader for one that notes every table a model trains on; returns that list."""
+    real_make_loader = run.make_loader
+    trained_on = []
+
+    def recording_make_loader(table, *arguments, **keywords):
+        if keywords.get("training"):
+            trained_on.append(table)
+        return real_make_loader(table, *arguments, **keywords)
+
+    monkeypatch.setattr(run, "make_loader", recording_make_loader)
+    return trained_on
+
+
+def assert_downsampled(trained_on, pixels):
+    """All of `pixels`' burned pixels, as many of its unburned ones, and nothing else."""
+    burned = pixels.loc[pixels["burned01"] == 1, "cell_id"]
+    assert sorted(trained_on.loc[trained_on["burned01"] == 1, "cell_id"]) == sorted(burned)
+    assert (trained_on["burned01"] == 0).sum() == len(burned)
+    assert set(trained_on["cell_id"]) <= set(pixels["cell_id"])
+
+
+def test_a_fold_trains_on_every_burned_pixel_and_as_many_unburned(monkeypatch):
+    # The made-up pixels are about 40% burned: without downsampling, a model
+    # would train on more unburned pixels than burned ones
+    trained_on = recording_training_tables(monkeypatch)
+    pool, folds = make_pool()
+    training, validation = fold_split(pool, folds, 1, 2, FOLD_DATA)
+
+    train_one_fold(training, validation, grid_settings(EXPERIMENT)[0], EXPERIMENT, FOLD_DATA, CPU)
+
+    assert len(trained_on) == 1
+    assert_downsampled(trained_on[0], training)
+
+
 def test_results_are_saved_after_every_fold(tmp_path, monkeypatch):
     # Simulate a crash in the second fold: the first fold must already be on disk
     real_train_one_fold = run.train_one_fold
@@ -470,6 +537,58 @@ def test_final_model_trains_the_best_setting_and_scores_only_test_pixels(tmp_pat
         assert pixel["distance_km"] == pytest.approx(nearest_km)
     saved_results = pd.read_csv(run_dir / "test_results.csv")
     assert saved_results.loc[0, "test_roc_auc"] == pytest.approx(test_results["test_roc_auc"])
+
+
+def test_final_model_trains_the_winning_setting_for_the_median_best_epoch(tmp_path, monkeypatch):
+    # Six trainings (1 setting x 2 repeats x 3 folds) whose best epochs are
+    # set here: 1, 1, 2, 2, 5, 5. Median 2, mean 2.7 (rounds to 3), maximum 5,
+    # so a final model trained for the mean or the maximum would show.
+    # Elsewhere the best epochs fall wherever training puts them, which
+    # needn't tell the three apart
+    real_fit = run.fit
+    best_epochs = iter([1, 1, 2, 2, 5, 5])
+
+    def fit_with_known_best_epochs(*arguments):
+        """The real fit (5 epochs: patience 100 never stops it), reporting the next best epoch from the list."""
+        history, _ = real_fit(*arguments)
+        return history, next(best_epochs)
+
+    monkeypatch.setattr(run, "fit", fit_with_known_best_epochs)
+    # One setting, with a dropout and learning rate that aren't the defaults
+    experiment = {"name": "finished_run", "device": "cpu",
+                  "model": {**EXPERIMENT["model"], "dropout": [0.3]},
+                  "training": {**EXPERIMENT["training"], "learning_rate": [0.005], "patience": 100}}
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch, experiment)
+    real_new_model = run.new_model
+    built = []
+
+    def recording_new_model(*arguments):
+        model, optimizer, loss_function = real_new_model(*arguments)
+        built.append((optimizer.param_groups[0]["lr"],
+                      {layer.p for layer in model.modules() if isinstance(layer, torch.nn.Dropout)}))
+        return model, optimizer, loss_function
+
+    monkeypatch.setattr(run, "new_model", recording_new_model)
+    test_results = train_final_model(run_dir, CPU)
+
+    results = pd.read_csv(run_dir / "cv_results.csv")
+    assert results.loc[0, "best_epoch_median"] == 2
+    assert results.loc[0, "best_epoch_mean"] == pytest.approx(16 / 6)
+    assert test_results["epochs"] == 2
+    assert len(pd.read_csv(run_dir / "final_history.csv")) == 2
+    assert built == [(0.005, {0.3})]                  # the final model got the winner's values
+
+
+def test_the_final_model_trains_on_every_burned_pool_pixel_and_as_many_unburned(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    pool, _ = make_finished_run(run_dir, monkeypatch)
+    trained_on = recording_training_tables(monkeypatch)   # from here on: the final model only
+
+    train_final_model(run_dir, CPU)
+
+    assert len(trained_on) == 1
+    assert_downsampled(trained_on[0], pool)
 
 
 def test_final_scaler_is_fitted_on_the_whole_pool_and_nothing_else(tmp_path, monkeypatch):

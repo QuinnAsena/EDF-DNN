@@ -2140,3 +2140,44 @@ cap is only a cap, so set it high and let early stopping decide.
   GPU should speed up the CNN (the `cuda` pixi environment). Neither is
   measured yet: set up, time the CNN there, then decide. hansenws1 (2 x
   Xeon Gold 5218R, 384 GB) is the second choice: older, slower per core.
+
+## Quiet mistakes the tests now catch (2026-12-17)
+
+From the audit's list (TODO, run.py fixes): mistakes that would give
+quietly wrong numbers, with no error and every test passing. None was in
+the code: checked first on the code `mlp_two_layer` is running (each
+setting's learning rate, dropout and width reach its optimizer and model;
+both trainings downsample; the final model uses the median best epoch),
+and `walkthrough_mlp.py` and `verify_run.py` had checked the pipeline by
+hand. They guard the code from here on.
+
+- `test_every_training_batch_runs_with_dropout_on` (`test_loop.py`):
+  predicting switches the model to evaluation mode after every epoch;
+  without `model.train()` at the start of `train_one_epoch`, epochs 2 on
+  would train with dropout off. A forward pre-hook notes the mode of every
+  batch.
+- `test_run.py`: every training's optimizer and dropout layers get the
+  values its row in `cv_folds.csv` names (a grid varying learning rate and
+  dropout); the final model trains for the median best epoch (best epochs
+  set by the test: median 2, mean 2.7, maximum 5) with the winner's
+  learning rate and dropout; a fold and the final model train on every
+  burned pixel and as many unburned ones.
+- No test for logits (the user): a comment on each model's `return` that it
+  returns a logit, the sigmoid being applied inside `BCEWithLogitsLoss`.
+
+**Checks**: tests 180 -> 185. Each of 8 mistakes made on purpose, in a
+throwaway copy of the code (never the folder the queued runs load), fails
+a test: no `model.train()`; final epochs from the mean, or from a "median"
+that is the maximum; learning rate or dropout ignored; every training
+given setting 1; no downsampling in a fold, or in the final model. The
+mean was in fact already caught by an older test; the other seven only by
+the new ones.
+
+**Found on the way** (TODO): `--resume`, like `--final-only`, doesn't
+record the commit it runs on. The user: an edge case; meanwhile no code
+changes in the main folder while a run is going.
+
+**The running MLP grid so far** (`mlp_two_layer`, 41 trainings): learning
+rate 1e-4 is far from the 1000-epoch cap (best epoch 62 on average, at most
+204 epochs run, 3.7 min per training; 1e-3 2.3 min, 5e-4 1.9 min), so the
+grid should take about 10 hours rather than 14.
