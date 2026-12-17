@@ -615,7 +615,8 @@ top = draw_box(axes, main_x, top, main_width, "Score and record the fold",
                "every epoch (cv_history.csv); every validation pixel's probability (cv_predictions.parquet)")
 cv_frame_bottom = top - 0.6
 draw_frame(axes, cv_left, frame_top, row_right + 2.4, cv_frame_bottom,
-           f"Cross-validation (run.py step b): every setting on every fold of every repeat, "
+           # Short lines: the arrow into the frame runs down its middle
+           f"Cross-validation (run.py step b): every setting on every fold of every repeat,\n"
            f"{counts['settings']} × {data['n_folds']} × {data['n_repeats']} = "
            f"{counts['settings'] * data['n_folds'] * data['n_repeats']} models, each from fresh weights "
            f"(seed {seed})\nsettings: {settings_text}")

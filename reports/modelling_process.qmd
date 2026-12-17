@@ -94,6 +94,8 @@ that is what keeps it independent.
 
 ## Why the validation fold is split in two
 
+**What early stopping does, in every version:** after each epoch, the network predicts the validation pixels and gets a ROC AUC. When that score hasn't improved for patience epochs, training stops and the network goes back to the epoch that scored best.
+
 Early stopping chooses an epoch: the one that scored best on the
 validation pixels. That choice is itself a small fit to those pixels. A
 network's score wobbles from epoch to epoch, partly by chance, and picking
@@ -102,8 +104,13 @@ pixels that chose it, is a little too good, and more so for a model whose
 score wobbles a lot. Comparing models on such scores would favour the
 noisiest one.
 
+**The problem isn't stopping too early. It's the score we report.** Imagine a network whose true skill is 0.77 from epoch 3 to epoch 8, with each epoch's score wobbling ±0.01 by chance. Early stopping keeps whichever epoch happened to wobble highest, say 0.78. If we then report that same 0.78, we credit the model with its lucky wobble. Scored on pixels that played no part in the choice, the same weights would come in at about 0.77.
+
 So each validation fold's blocks are dealt into two halves, the same way
-the folds were dealt (whole blocks, similar pixel counts and burned share):
+the folds were dealt (whole blocks, similar pixel counts and burned share).
+
+**With halves:** during training, the per-epoch score is computed on half 1 only. Half 1 decides the best epoch and when to stop, exactly as before.
+After stopping, the kept weights predict half 2, and that's the score reported. In short:
 
 - **Half 1 chooses the epoch.** It is the only part of the validation fold
   that the network is checked against during training.
@@ -120,10 +127,12 @@ shows how much the halves differ by themselves: they are different places,
 some easier to predict than others. A network's difference beyond that is
 what early stopping added.
 
-The price is precision. A half holds only 8 to 19 blocks (about 124,000 to
-148,000 pixels, 14% to 20% burned), so a score on one half is noisier than
-a score on a whole fold. The four folds and the three seeds per network
-soften this.
+**What's lost and what isn't:**
+
+- Not lost: training data. Training uses the same three folds either way, and every validation pixel is still predicted.
+- Lost: precision. Each score rests on half the validation blocks (8 to 19 blocks, about 124,000 to 148,000 pixels, 14% to 20% burned), so it's noisier than a score on a whole fold. Choosing the epoch from about 125,000 pixels is still well determined.
+- Why it's worth it: noise shrinks when we average over folds, repeats and seeds, but bias doesn't. The bias we measured, about 0.015 for the MLP and up to 0.066 for the CNNs, is as large as the differences we're trying to detect, and it's largest for the noisiest models, so it would push setting choices towards them.
+- To lose nothing: train twice per fold, once stopping on half 1 and scoring half 2, then the other way round. That doubles the cost. Worth considering if the scores turn out too noisy.
 
 ## What each model sees
 

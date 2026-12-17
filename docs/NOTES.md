@@ -2112,3 +2112,31 @@ test fail (27 mutations, all caught). On the real data:
   patience 10: 8 settings, 96 trainings, ~1.7 days (repeat 1 after ~13 h).
   Patch 15 would triple the cost per epoch (about a week for [9, 15]): it
   is rung 4a, once regularisation at 9 is known (the user can add it).
+
+## One grid for every model; a faster machine (2026-12-17)
+
+The user: every model searches the same three learning rates and three
+dropouts, so no model wins by being tuned more than another; and the epoch
+cap is only a cap, so set it high and let early stopping decide.
+
+- **Every grid**: learning rate [1e-3, 5e-4, 1e-4] (the original spread;
+  1e-4 was dropped only to save time on the development data) x dropout
+  [0.1, 0.3, 0.5]. MLPs x hidden size [128, 256]; `cnn_patch` x weight
+  decay [0.01, 0.1] at hidden 128 and patch 9. 18 settings, 216 trainings
+  per config, 864 in all. `max_epochs` 1000 everywhere (`cnn_patch` had
+  100).
+- **Still model-specific**: hidden size; weight decay, on the CNN only (on
+  the MLPs it would double their grids; worth adding if it helps the CNN);
+  batch size (4096 pixels, 256 patches) and patience (30, 10), fixed.
+- **Cost on the laptop, one run at a time**: an MLP training takes ~2.3 min
+  at 1e-3 and 5e-4; at 1e-4 probably 5-10 min (50 at the cap), so ~14 h per
+  MLP grid. A CNN training ~25 min (1.2 min per epoch, ~20 epochs; in the
+  comparison the CNN peaked by epoch 8 at 1e-4 too), so ~3.8 days. About
+  5.5 days in all. Check `epochs_run` for trainings at the cap, at 1e-4
+  above all.
+- **hansenws2** (network workstation: AMD Threadripper 7970X, 32 cores,
+  256 GB RAM, NVIDIA RTX 4060 Ti; WSL 2 with Ubuntu already installed):
+  256 GB lets runs go side by side (the laptop's 29 GB does not), and the
+  GPU should speed up the CNN (the `cuda` pixi environment). Neither is
+  measured yet: set up, time the CNN there, then decide. hansenws1 (2 x
+  Xeon Gold 5218R, 384 GB) is the second choice: older, slower per core.
