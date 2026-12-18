@@ -40,12 +40,13 @@ experiments and reference code.
 | `src/edf_dnn/data/` | the data copy checked against its source, exploring the table, reading the point table onto the grid, test set and folds, scaling, batching (Datasets and loaders) |
 | `src/edf_dnn/models/` | architectures; all return raw logits |
 | `src/edf_dnn/train/` | training loop, metrics, `run.py` entry point |
+| `src/edf_dnn/report/` | tables and figures for the reports, read from `runs/` |
 | `src/edf_dnn/predict.py` | trained run -> future burn-probability GeoTIFF |
 | `configs/` | `data.yaml` (the data, shared by every run) and one YAML per experiment |
 | `tests/` | pytest on tiny synthetic data |
 | `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints (its log beside it); `scratch_*` folders hold scratch-script results |
 | `cluster_jobs/` | PBS scripts for Casper/Derecho |
-| `reports/` | Quarto output; reads only from `runs/` |
+| `reports/` | Quarto output; reads only from `runs/`, through `src/edf_dnn/report/` |
 | `data/` | gitignored; input data: a copy of the historical table `model_ds_2010_2024.csv`, made from Windows. The definitive file is the colleague's on the network drive (`source_dir` in `data.yaml`); every read checks the copy against it |
 | `docs/` | NOTES, TODO, plan snapshot, runbook, repo description, ML glossary |
 | `manual_zone/` | the user's area: `scratch/` (learning and verification scripts, on the real data), `artifacts/` (reference diagrams), `lora/` (the colleague's model report) |

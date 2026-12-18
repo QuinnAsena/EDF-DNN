@@ -18,6 +18,7 @@ EDF-DNN/
 │   ├── data/               point table -> pixels or patches -> tensors
 │   ├── models/             network architectures
 │   ├── train/              training loop, validation, metrics, run.py
+│   ├── report/             tables and figures for the reports, read from runs/
 │   └── predict.py          trained model -> future burn-probability GeoTIFF
 ├── tests/                  automated checks (`pixi run test`)
 ├── runs/        (gitignored)  outputs: one folder per experiment, its .log beside it;
@@ -52,6 +53,9 @@ says what will go there.
 | `train/loop.py` | `choose_device`, `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |
 | `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs and the patch CNNs; blocked folds with validation halves and repeats, `--resume` after a stop, `--final-only` |
+| `report/runs.py` | What a run folder holds, as numbers: progress, ranked settings, the fold table, and the metric calculations behind the report's figures (confusion counts, threshold sweep, calibration bins, no-skill scores), on `compute_metrics`' definitions |
+| `report/figures.py` | The reports' figures (fold maps, learning curves, ROC and precision-recall curves, confusion matrix, threshold and calibration plots), in the scratch figures' dark colours |
+| `report/sections.py` | Blocks of markdown that a report's `output: asis` chunks print: one line in the `.qmd` per table or set of tabs |
 | `predict.py` | Applies a trained run to the future grid and writes a GeoTIFF |
 
 Folds and scaling sit in `data/` because they decide what the model is
@@ -76,7 +80,10 @@ allowed to see.
   `runs/` and never train anything, so rendering is fast.
   `modelling_process.qmd` (draft, 2026-12-17) describes how a model is
   trained and scored: the blocked split, the rounds, the validation halves,
-  what each model sees, the final model.
+  what each model sees, the final model. `training_results.qmd` (draft,
+  2026-12-18) shows the runs: models, folds, each grid's results and every
+  metric; its tables and figures come from `src/edf_dnn/report/`, so
+  rendering it again updates them.
 - **`tests/`**: small automated checks on tiny made-up data, run with
   `pixi run test`. If they pass, the code still does what it promised.
 - **`manual_zone/`**: mine. `scratch/` holds scripts for stepping through code
@@ -101,7 +108,7 @@ train/run.py ── data/source.py ───── the copy in data/, checked ag
         ▼
 runs/x/  (config, git commit, splits and folds, metrics, predictions, weights, scaler)
         │
-        ├──► reports/*.qmd          plots and tables
+        ├──► report/ ──► reports/*.qmd   plots and tables
         └──► predict.py             future burn-probability GeoTIFF
 ```
 

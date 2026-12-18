@@ -1,0 +1,314 @@
+"""The reports' figures: each function takes numbers (edf_dnn.report.runs) and returns a matplotlib figure.
+
+The colours are the scratch figures' (manual_zone/scratch/figures_folds.py):
+a dark surface and one colour per role, checked there for colour-blind
+readers. Each figure uses its role's colour: training blue, validation
+orange, test green; everything else in greys. Call use_report_style() once
+before drawing, as a report's setup chunk does.
+"""
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.colors import ListedColormap
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch, Rectangle
+from sklearn.metrics import precision_recall_curve, roc_curve
+
+from edf_dnn.report.runs import METRIC_LABELS, confusion_counts, describe_setting, repeat_offsets_km
+
+SURFACE, INK, INK_SECONDARY, FRAME_LINE = "#191919", "#efefef", "#9c9c9c", "#5a5a5a"
+TRAINING, VALIDATION, TEST = "#338ced", "#e76624", "#00a888"
+
+STYLE = {
+    "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
+    "text.color": INK, "axes.labelcolor": INK, "axes.titlecolor": INK, "axes.edgecolor": FRAME_LINE,
+    "xtick.color": INK_SECONDARY, "ytick.color": INK_SECONDARY,
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.grid": True, "grid.color": "#2e2e2e", "grid.linewidth": 0.6,
+    "legend.frameon": False, "font.size": 9, "figure.dpi": 110,
+}
+
+
+def use_report_style():
+    """The dark style for every figure drawn after this (like theme_set() in ggplot2)."""
+    plt.rcParams.update(STYLE)
+
+
+# ---------------------------------------------------------------------------
+# The split
+# ---------------------------------------------------------------------------
+
+def _draw_block_lines(axis, grid, block_size_km, offset_km):
+    """The edges of one repeat's blocks: multiples of the block size shifted by offset_km in x and y (assign_blocks)."""
+    size_m, offset_m, cell_size_m = block_size_km * 1000, offset_km * 1000, grid["cell_size_m"]
+    x_low = grid["x_first_column"] - cell_size_m / 2
+    x_high = x_low + grid["n_columns"] * cell_size_m
+    y_high = grid["y_top_row"] + cell_size_m / 2
+    y_low = y_high - grid["n_rows"] * cell_size_m
+    # In the image, an x or y in metres sits at (x - x_first_column) / cell
+    # size and (y_top_row - y) / cell size
+    for edge in np.arange((x_low - offset_m) // size_m, (x_high - offset_m) // size_m + 1) * size_m + offset_m:
+        axis.axvline((edge - grid["x_first_column"]) / cell_size_m, color=FRAME_LINE, linewidth=0.3)
+    for edge in np.arange((y_low - offset_m) // size_m, (y_high - offset_m) // size_m + 1) * size_m + offset_m:
+        axis.axhline((grid["y_top_row"] - edge) / cell_size_m, color=FRAME_LINE, linewidth=0.3)
+
+
+def fold_maps(splits, folds, data, repeat):
+    """One repeat's rounds as maps: which pixels train, validate and wait as the test set.
+
+    splits : a run's splits.csv (cell_id, split = pool/test); folds: its folds.parquet.
+    Each cell is painted at its place on the grid: cell_id - 1 is its position
+    in the grid read row by row from the top left (data.yaml's numbering).
+    """
+    grid, n_folds = data["grid"], data["n_folds"]
+    n_rows, n_columns = grid["n_rows"], grid["n_columns"]
+    offset_km = repeat_offsets_km(data)[repeat - 1]
+    test_positions = splits.loc[splits["split"] == "test", "cell_id"].to_numpy() - 1
+    # Zoom to the pixels, with a margin of a few cells
+    positions = splits["cell_id"].to_numpy() - 1
+    rows, columns = positions // n_columns, positions % n_columns
+    pool = folds[folds["repeat"] == repeat]
+    role_colours = ListedColormap([SURFACE, TRAINING, VALIDATION, TEST])    # 0 = no pixel
+
+    figure, axes = plt.subplots(1, n_folds, figsize=(10, 3.2))
+    for axis, fold in zip(np.atleast_1d(axes), range(1, n_folds + 1)):
+        codes = np.zeros(n_rows * n_columns, dtype=np.int8)
+        codes[pool["cell_id"].to_numpy() - 1] = np.where(pool["fold"].to_numpy() == fold, 2, 1)
+        codes[test_positions] = 3
+        axis.imshow(codes.reshape(n_rows, n_columns), cmap=role_colours, vmin=0, vmax=3, interpolation="nearest")
+        _draw_block_lines(axis, grid, data["block_size_km"], offset_km)
+        axis.set_xlim(columns.min() - 10, columns.max() + 10)
+        axis.set_ylim(rows.max() + 10, rows.min() - 10)     # row 0 at the top, like plot() of a SpatRaster
+        axis.set_axis_off()
+        validation = pool[pool["fold"] == fold]
+        axis.set_title(f"Round {fold}: fold {fold} validates", fontsize=9)
+        axis.text(0.5, -0.02, f"{len(validation):,} pixels, {validation['block_id'].nunique()} blocks",
+                  transform=axis.transAxes, ha="center", va="top", color=INK_SECONDARY, fontsize=8)
+    figure.legend(handles=[Patch(color=TRAINING, label="training"), Patch(color=VALIDATION, label="validation"),
+                           Patch(color=TEST, label="test (held out, the same in every repeat)")],
+                  loc="lower center", ncols=3)
+    figure.subplots_adjust(bottom=0.08)
+    return figure
+
+
+# ---------------------------------------------------------------------------
+# Cross-validation
+# ---------------------------------------------------------------------------
+
+def settings_vs_places(cv_folds, ranked):
+    """Every training's half-2 ROC AUC, the settings in rank order: one grey line per fold of each repeat.
+
+    If the lines run roughly parallel, where a model is scored matters more
+    than its setting. cv_folds: a run's cv_folds.csv; ranked: ranked_settings().
+    """
+    rank_of_setting = dict(zip(ranked["setting"], ranked["rank"]))
+    figure, axis = plt.subplots(figsize=(8, 3.4))
+    for _, rows in cv_folds.groupby(["repeat", "fold"]):
+        rows = rows.assign(rank=rows["setting"].map(rank_of_setting)).sort_values("rank")
+        axis.plot(rows["rank"], rows["validation_roc_auc"], color=INK_SECONDARY, linewidth=0.8, alpha=0.6)
+    axis.plot(ranked["rank"], ranked["validation_roc_auc_mean"], "o", color=VALIDATION, markersize=6, zorder=3)
+    axis.set_xticks(ranked["rank"])
+    axis.set(xlabel="setting, by rank (table above)", ylabel="ROC AUC on half 2")
+    axis.set_title("Every training's score on half 2 of its validation fold", loc="left")
+    axis.legend(handles=[Line2D([], [], color=INK_SECONDARY, linewidth=0.8, label="one fold of one repeat"),
+                         Line2D([], [], color=VALIDATION, marker="o", linestyle="", label="setting mean")],
+                loc="lower left", ncols=2)
+    return figure
+
+
+def learning_curves(cv_history, cv_folds, setting, hyperparameters):
+    """One setting's learning curves, every fold of every repeat: training loss, and half 1's ROC AUC.
+
+    setting: a row of ranked_settings(); the dots mark each training's best
+    epoch, whose weights the model kept.
+    """
+    history = cv_history[cv_history["setting"] == setting["setting"]]
+    best = (cv_folds[cv_folds["setting"] == setting["setting"]][["repeat", "fold", "best_epoch"]]
+            .merge(history[["repeat", "fold", "epoch", "stopping_half_roc_auc"]],
+                   left_on=["repeat", "fold", "best_epoch"], right_on=["repeat", "fold", "epoch"]))
+    figure, (loss_axis, auc_axis) = plt.subplots(1, 2, figsize=(9, 3.4))
+    for _, rows in history.groupby(["repeat", "fold"]):
+        loss_axis.plot(rows["epoch"], rows["training_loss"], color=TRAINING, linewidth=1, alpha=0.7)
+        auc_axis.plot(rows["epoch"], rows["stopping_half_roc_auc"], color=VALIDATION, linewidth=1, alpha=0.7)
+    auc_axis.plot(best["epoch"], best["stopping_half_roc_auc"], "o", color=INK, markersize=4,
+                  label="best epoch (the weights kept)")
+    loss_axis.set(xlabel="epoch", ylabel="loss", title="Training loss (on the 1:1 training pixels)")
+    auc_axis.set(xlabel="epoch", ylabel="ROC AUC", title="ROC AUC on half 1 (what early stopping watches)")
+    auc_axis.legend(loc="lower right")
+    figure.suptitle(f"Learning curves of setting {int(setting['setting'])} ({describe_setting(setting, hyperparameters)}), "
+                    f"{len(best)} trainings", x=0.01, ha="left", fontsize=10)
+    figure.tight_layout()
+    return figure
+
+
+def learning_curves_by_rate(cv_history, cv_folds, ranked, hyperparameters):
+    """Half 1's ROC AUC by epoch, one panel per learning rate: that rate's best setting, every training.
+
+    Smaller learning rates take smaller steps, so they need more epochs to
+    reach their best; the dotted line is the median best epoch.
+    """
+    rates = sorted(ranked["learning_rate"].unique(), reverse=True)
+    others = [name for name in hyperparameters if name != "learning_rate"]
+    figure, axes = plt.subplots(1, len(rates), figsize=(10, 3.4), sharey=True)
+    for axis, rate in zip(np.atleast_1d(axes), rates):
+        best = ranked[ranked["learning_rate"] == rate].iloc[0]    # this rate's best-ranked setting
+        history = cv_history[cv_history["setting"] == best["setting"]]
+        for _, rows in history.groupby(["repeat", "fold"]):
+            axis.plot(rows["epoch"], rows["stopping_half_roc_auc"], color=VALIDATION, linewidth=1, alpha=0.6)
+        median_best = cv_folds.loc[cv_folds["setting"] == best["setting"], "best_epoch"].median()
+        axis.axvline(median_best, color=INK, linestyle=":", linewidth=1.2)
+        axis.set_title(f"learning rate {rate:g}: median best epoch {median_best:g}\n"
+                       f"(setting {int(best['setting'])}: {describe_setting(best, others)})", fontsize=8.5)
+        axis.set_xlabel("epoch")
+    np.atleast_1d(axes)[0].set_ylabel("ROC AUC on half 1")
+    figure.tight_layout()
+    return figure
+
+
+# ---------------------------------------------------------------------------
+# Metrics on the test set
+# ---------------------------------------------------------------------------
+
+def confusion_matrix_figure(counts):
+    """The 2 x 2 confusion matrix: counts and shares of all pixels; rows = what happened, columns = predicted.
+
+    counts: confusion_counts(). The correct cells (true positives and
+    negatives) are filled in the test colour, the mistakes left dark.
+    """
+    total = sum(counts.values())
+    cells = [  # (row, column, name, what it means, count, correct?)
+        (0, 0, "true positives", "burned, predicted burned", counts["true_positives"], True),
+        (0, 1, "false negatives", "burned, missed", counts["false_negatives"], False),
+        (1, 0, "false positives", "unburned, predicted burned", counts["false_positives"], False),
+        (1, 1, "true negatives", "unburned, predicted unburned", counts["true_negatives"], True),
+    ]
+    figure, axis = plt.subplots(figsize=(6, 3.6))
+    for row, column, name, meaning, count, correct in cells:
+        axis.add_patch(Rectangle((column, 1 - row), 1, 1, facecolor=TEST if correct else SURFACE,
+                                 alpha=0.35 if correct else 1, edgecolor=FRAME_LINE, linewidth=1.5))
+        axis.text(column + 0.5, 1.5 - row, f"{name}\n{meaning}\n{count:,} ({count / total:.1%})",
+                  ha="center", va="center", color=INK, fontsize=9)
+    axis.set_xlim(0, 2)
+    axis.set_ylim(0, 2)
+    axis.set_xticks([0.5, 1.5], ["predicted burned", "predicted unburned"])
+    axis.set_yticks([1.5, 0.5], ["burned", "unburned"])
+    axis.tick_params(length=0)
+    axis.grid(False)
+    for side in ["left", "bottom"]:
+        axis.spines[side].set_visible(False)
+    axis.set_title(f"Confusion matrix, {total:,} pixels", loc="left")
+    return figure
+
+
+def roc_figure(labels, probabilities, threshold=0.5):
+    """The ROC curve: true positive rate (recall) against false positive rate at every threshold; one marked."""
+    false_positive_rate, true_positive_rate, _ = roc_curve(labels, probabilities)
+    counts = confusion_counts(labels, probabilities, threshold)
+    figure, axis = plt.subplots(figsize=(4.6, 4.2))
+    axis.plot(false_positive_rate, true_positive_rate, color=TEST, linewidth=2)
+    axis.plot([0, 1], [0, 1], color=FRAME_LINE, linestyle="--", linewidth=1, label="no skill (coin toss)")
+    axis.plot(counts["false_positives"] / (counts["false_positives"] + counts["true_negatives"]),
+              counts["true_positives"] / (counts["true_positives"] + counts["false_negatives"]),
+              "o", color=INK, markersize=6, label=f"threshold {threshold:g}")
+    axis.set(xlabel="false positive rate (1 − specificity)", ylabel="true positive rate (recall)",
+             title="ROC curve", xlim=(0, 1), ylim=(0, 1))
+    axis.legend(loc="lower right")
+    return figure
+
+
+def precision_recall_figure(labels, probabilities, threshold=0.5):
+    """The precision-recall curve at every threshold, with one threshold marked and the no-skill line."""
+    precision, recall, _ = precision_recall_curve(labels, probabilities)
+    # scikit-learn ends the curve with a point no threshold gives (recall 0,
+    # precision 1), drawn as a false vertical line: leave it out
+    precision, recall = precision[:-1], recall[:-1]
+    counts = confusion_counts(labels, probabilities, threshold)
+    figure, axis = plt.subplots(figsize=(4.6, 4.2))
+    axis.plot(recall, precision, color=TEST, linewidth=2)
+    axis.axhline(np.mean(np.asarray(labels) == 1), color=FRAME_LINE, linestyle="--", linewidth=1,
+                 label="no skill (the burned share)")
+    axis.plot(counts["true_positives"] / (counts["true_positives"] + counts["false_negatives"]),
+              counts["true_positives"] / (counts["true_positives"] + counts["false_positives"]),
+              "o", color=INK, markersize=6, label=f"threshold {threshold:g}")
+    axis.set(xlabel="recall", ylabel="precision", title="Precision-recall curve", xlim=(0, 1), ylim=(0, 1))
+    axis.legend(loc="upper right")
+    return figure
+
+
+def threshold_figure(sweep, highlight, threshold=0.5):
+    """Recall, specificity, precision and TSS against the threshold, one of them highlighted.
+
+    sweep: threshold_sweep(); highlight: one of its metric columns. The other
+    three stay in grey, named at their right ends; the dotted line is the
+    threshold the metrics are reported at.
+    """
+    figure, axis = plt.subplots(figsize=(7, 3.6))
+    for metric in ["recall", "specificity", "precision", "true_skill_statistic"]:
+        is_highlight = metric == highlight
+        axis.plot(sweep["threshold"], sweep[metric], color=TEST if is_highlight else INK_SECONDARY,
+                  linewidth=2.5 if is_highlight else 1, zorder=3 if is_highlight else 2)
+        # Name the line where it is farthest from the other three, between
+        # thresholds 0.1 and 0.9, so the names don't collide
+        inner = sweep[(sweep["threshold"] >= 0.1) & (sweep["threshold"] <= 0.9)].dropna()
+        others = [name for name in ["recall", "specificity", "precision", "true_skill_statistic"] if name != metric]
+        gap = inner[others].sub(inner[metric], axis=0).abs().min(axis=1)
+        place = inner.loc[gap.idxmax()]
+        axis.annotate(METRIC_LABELS[metric], (place["threshold"], place[metric]), xytext=(0, 5),
+                      textcoords="offset points", ha="center", fontsize=8,
+                      color=INK if is_highlight else INK_SECONDARY)
+    at_threshold = sweep.loc[np.isclose(sweep["threshold"], threshold), highlight]
+    if len(at_threshold):
+        axis.plot(threshold, at_threshold.iloc[0], "o", color=INK, markersize=6, zorder=4)
+        axis.annotate(f"{at_threshold.iloc[0]:.2f}", (threshold, at_threshold.iloc[0]), xytext=(6, 6),
+                      textcoords="offset points", color=INK)
+    axis.axvline(threshold, color=INK, linestyle=":", linewidth=1)
+    axis.set(xlabel="threshold (a pixel counts as predicted burned above it)", ylabel="score",
+             xlim=(0, 1), ylim=(-0.05, 1.08))
+    axis.set_xticks(np.linspace(0, 1, 6))
+    axis.set_title(f"{METRIC_LABELS[highlight].capitalize()} at every threshold", loc="left")
+    return figure
+
+
+def calibration_figure(table, labels, probabilities):
+    """Calibration: observed against predicted burned share by bin, beside the spread of the predictions.
+
+    table: calibration_table(). On the diagonal, a predicted 0.3 burns 30% of
+    the time; below it, the probabilities are too high.
+    """
+    burned_share = np.mean(np.asarray(labels) == 1)
+    figure, (reliability_axis, spread_axis) = plt.subplots(1, 2, figsize=(9, 3.8))
+    reliability_axis.plot([0, 1], [0, 1], color=FRAME_LINE, linestyle="--", linewidth=1, label="perfectly calibrated")
+    reliability_axis.plot(table["predicted"], table["observed"], "o-", color=TEST, linewidth=2, markersize=5)
+    reliability_axis.set(xlabel="mean predicted probability (bins of 0.1)", ylabel="share that burned",
+                         title="Reliability diagram", xlim=(0, 1), ylim=(0, 1))
+    reliability_axis.legend(loc="upper left")
+    spread_axis.hist(probabilities, bins=np.linspace(0, 1, 41), color=TEST, alpha=0.8)
+    spread_axis.axvline(np.mean(probabilities), color=INK, linewidth=1.2,
+                        label=f"mean predicted probability {np.mean(probabilities):.2f}")
+    spread_axis.axvline(burned_share, color=INK, linestyle=":", linewidth=1.2,
+                        label=f"share that burned {burned_share:.2f}")
+    spread_axis.set(xlabel="predicted probability", ylabel="pixels", title="The predicted probabilities", xlim=(0, 1))
+    spread_axis.legend(loc="upper right")
+    figure.tight_layout()
+    return figure
+
+
+def log_loss_figure(model_log_loss, no_skill_log_loss):
+    """What one prediction costs in log loss: -ln(p) for a burned pixel, -ln(1 - p) for an unburned one.
+
+    The horizontal lines are the model's mean over the test set and a
+    no-skill model's (the burned share predicted everywhere).
+    """
+    probability = np.linspace(0.001, 0.999, 500)
+    figure, axis = plt.subplots(figsize=(7, 3.6))
+    axis.plot(probability, -np.log(probability), color=INK, linewidth=1.5)
+    axis.plot(probability, -np.log(1 - probability), color=INK_SECONDARY, linewidth=1.5, linestyle="--")
+    axis.text(0.03, 4.2, "a burned pixel:\n−ln(p)", color=INK, fontsize=8, va="top")
+    axis.text(0.97, 4.2, "an unburned pixel:\n−ln(1 − p)", color=INK_SECONDARY, fontsize=8, va="top", ha="right")
+    axis.axhline(model_log_loss, color=TEST, linewidth=2, label=f"the model's mean: {model_log_loss:.3f}")
+    axis.axhline(no_skill_log_loss, color=FRAME_LINE, linewidth=1.2, linestyle=":",
+                 label=f"no skill: {no_skill_log_loss:.3f}")
+    axis.set(xlabel="predicted probability p", ylabel="log loss of one pixel", ylim=(0, 4.5), xlim=(0, 1))
+    axis.set_title("The cost of one prediction", loc="left")
+    axis.legend(loc="upper center")
+    return figure

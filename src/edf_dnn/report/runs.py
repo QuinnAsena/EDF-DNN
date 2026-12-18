@@ -1,0 +1,257 @@
+"""What a run folder holds, as numbers and data frames for the reports.
+
+Every function reads runs/<experiment>/ as run.py leaves it, finished or
+still running, and returns plain numbers or data frames; nothing here draws.
+The metric functions use compute_metrics' definitions (train/metrics.py), so
+the report and the run folders never disagree on what "recall" means.
+"""
+
+import re
+
+import numpy as np
+import pandas as pd
+from sklearn.calibration import calibration_curve
+
+from edf_dnn.data.source import REPO_ROOT
+from edf_dnn.train.run import grid_settings, load_configs
+
+RUNS = REPO_ROOT / "runs"
+EXPLORE = RUNS / "explore_data"          # `pixi run explore`'s summary of the data table
+EXPERIMENTS = REPO_ROOT / "configs" / "experiments"
+GLOSSARY = REPO_ROOT / "docs" / "glossary.md"
+
+# compute_metrics' names for the metrics, and how the report writes them
+METRIC_LABELS = {
+    "roc_auc": "ROC AUC",
+    "average_precision": "average precision",
+    "brier_skill_score": "Brier skill score",
+    "log_loss": "log loss",
+    "recall": "recall",
+    "specificity": "specificity",
+    "precision": "precision",
+    "true_skill_statistic": "true skill statistic",
+}
+
+# The value of a perfect model for each metric (lower is better for log loss)
+PERFECT_SCORES = {"roc_auc": 1.0, "average_precision": 1.0, "brier_skill_score": 1.0, "log_loss": 0.0,
+                  "recall": 1.0, "specificity": 1.0, "precision": 1.0, "true_skill_statistic": 1.0}
+
+
+# ---------------------------------------------------------------------------
+# A run folder
+# ---------------------------------------------------------------------------
+
+def load_experiment(name, experiments_dir=EXPERIMENTS):
+    """An experiment's config and the shared data config, by name (e.g. "mlp_single"): (experiment, data)."""
+    return load_configs(experiments_dir / f"{name}.yaml")
+
+
+def hyperparameter_names(experiment):
+    """The hyperparameters an experiment searches, e.g. ["dropout", "hidden_size", "learning_rate"]."""
+    return list(grid_settings(experiment)[0])
+
+
+def expected_trainings(experiment, data):
+    """Settings x folds x repeats: how many trainings cross-validation runs."""
+    return len(grid_settings(experiment)) * data["n_folds"] * data["n_repeats"]
+
+
+def run_status(run_dir):
+    """'done' (test set scored), 'running' (cross-validation under way) or 'not started'."""
+    if (run_dir / "test_results.csv").exists():
+        return "done"
+    if (run_dir / "cv_folds.csv").exists():
+        return "running"
+    return "not started"
+
+
+def run_record(run_dir):
+    """git_commit.txt as a dict: {"commit": "4e1927b...", "uncommitted changes": "no"}."""
+    lines = (run_dir / "git_commit.txt").read_text().splitlines()
+    return dict(line.split(": ", 1) for line in lines if ": " in line)
+
+
+def ranked_settings(run_dir):
+    """cv_results.csv with the best mean half-2 ROC AUC first, and a rank column (1 = best)."""
+    ranked = (pd.read_csv(run_dir / "cv_results.csv")
+              .sort_values("validation_roc_auc_mean", ascending=False)
+              .reset_index(drop=True))
+    ranked.insert(0, "rank", np.arange(1, len(ranked) + 1))
+    return ranked
+
+
+def chosen_setting(run_dir):
+    """The final model's setting, once the run is done: (its test_results.csv row, its cv_results.csv row)."""
+    test_results = pd.read_csv(run_dir / "test_results.csv").iloc[0]
+    ranked = ranked_settings(run_dir)
+    return test_results, ranked[ranked["setting"] == test_results["setting"]].iloc[0]
+
+
+def describe_setting(row, hyperparameters):
+    """'dropout 0.5, hidden size 256, learning rate 0.001' from a row holding those columns."""
+    return ", ".join(f"{name.replace('_', ' ')} {row[name]:g}" for name in hyperparameters)
+
+
+def best_finished_run(names, runs_dir=RUNS):
+    """Of the finished runs, the one whose chosen setting scored best in cross-validation; None if none is done.
+
+    Picked on cross-validation, not on the test set, so the test set only
+    ever scores (it is the run the metric figures illustrate).
+    """
+    best_name, best_score = None, -np.inf
+    for name in names:
+        if run_status(runs_dir / name) == "done":
+            score = chosen_setting(runs_dir / name)[1]["validation_roc_auc_mean"]
+            if score > best_score:
+                best_name, best_score = name, score
+    return best_name
+
+
+# ---------------------------------------------------------------------------
+# The split
+# ---------------------------------------------------------------------------
+
+def repeat_offsets_km(data):
+    """How far each repeat shifts the block grid in x and y: (r - 1) x block size / repeats (make_splits in run.py)."""
+    return [(repeat - 1) * data["block_size_km"] / data["n_repeats"] for repeat in range(1, data["n_repeats"] + 1)]
+
+
+def fold_table(folds, cv_folds):
+    """One row per validation fold of each repeat: blocks, pixels, its two halves, half 2's burned share, distance.
+
+    folds    : a run's folds.parquet (each pool pixel's block, fold, half and
+               distance to training, per repeat)
+    cv_folds : the same run's cv_folds.csv, for half 2's burned share (the
+               same pixels for every setting, so any setting's row gives it)
+    """
+    table = (folds.groupby(["repeat", "fold"])
+             .agg(blocks=("block_id", "nunique"),
+                  pixels=("cell_id", "size"),
+                  half_1_pixels=("half", lambda half: int((half == 1).sum())),
+                  half_2_pixels=("half", lambda half: int((half == 2).sum())),
+                  median_distance_km=("distance_km", "median"))
+             .reset_index())
+    burned_share = (cv_folds.groupby(["repeat", "fold"])["validation_burned_share"].first()
+                    .rename("half_2_burned_share").reset_index())
+    return table.merge(burned_share, on=["repeat", "fold"], how="left")
+
+
+def same_split(names, reference_folds, runs_dir=RUNS):
+    """For each run that has started: did it use exactly these folds (an identical folds.parquet)?"""
+    return {name: pd.read_parquet(runs_dir / name / "folds.parquet").equals(reference_folds)
+            for name in names if (runs_dir / name / "folds.parquet").exists()}
+
+
+def explored_burned_percent(explore_dir=EXPLORE):
+    """The burned share of the whole table in %, from `pixi run explore`'s summary.txt."""
+    summary = (explore_dir / "summary.txt").read_text()
+    return float(re.search(r"burned01 = 1 in ([\d.]+)% of pixels", summary).group(1))
+
+
+def same_data_file(run_dir, explore_dir=EXPLORE):
+    """Did the run read the data file the explore summary describes (identical data_file.txt records)?"""
+    return (run_dir / "data_file.txt").read_text() == (explore_dir / "data_file.txt").read_text()
+
+
+def read_glossary(path=GLOSSARY):
+    """docs/glossary.md's table rows: {term: [term, plain meaning, in our code, R / stats analogy]}."""
+    rows = {}
+    for line in path.read_text().splitlines():
+        if line.startswith("| ") and not line.startswith("| Term "):
+            # Split on | but not on \| (an escaped pipe inside a cell, like R's \|>)
+            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+            rows[cells[0]] = cells
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Metrics on a set of predictions
+# ---------------------------------------------------------------------------
+
+def confusion_counts(labels, probabilities, threshold=0.5):
+    """The confusion matrix at one threshold, counted as compute_metrics counts it.
+
+    A pixel is predicted burned when its probability is above the threshold.
+    Returns a dict of true_positives (burned, caught), false_positives (false
+    alarms), false_negatives (burned, missed) and true_negatives.
+    Like table(observed, predicted) in R.
+    """
+    burned = np.asarray(labels).ravel() == 1
+    predicted_burned = np.asarray(probabilities, dtype=float).ravel() > threshold
+    return {"true_positives": int(np.sum(predicted_burned & burned)),
+            "false_positives": int(np.sum(predicted_burned & ~burned)),
+            "false_negatives": int(np.sum(~predicted_burned & burned)),
+            "true_negatives": int(np.sum(~predicted_burned & ~burned))}
+
+
+def threshold_sweep(labels, probabilities, thresholds=None):
+    """Recall, specificity, precision and TSS at each threshold, as compute_metrics would give at that threshold.
+
+    One exception: where no pixel is predicted burned, precision is NaN here
+    (undefined, so a plot leaves a gap) where compute_metrics reports 0.
+    thresholds defaults to 0.01, 0.02, ..., 0.99.
+    """
+    if thresholds is None:
+        thresholds = np.round(np.arange(1, 100) / 100, 2)
+    rows = []
+    for threshold in thresholds:
+        counts = confusion_counts(labels, probabilities, threshold)
+        recall = counts["true_positives"] / (counts["true_positives"] + counts["false_negatives"])
+        specificity = counts["true_negatives"] / (counts["true_negatives"] + counts["false_positives"])
+        flagged = counts["true_positives"] + counts["false_positives"]
+        rows.append({"threshold": threshold, "recall": recall, "specificity": specificity,
+                     "precision": counts["true_positives"] / flagged if flagged else np.nan,
+                     "true_skill_statistic": recall + specificity - 1})
+    return pd.DataFrame(rows)
+
+
+def calibration_table(labels, probabilities, n_bins=10):
+    """Predicted against observed burned share in equal-width probability bins: a reliability diagram's points.
+
+    sklearn's calibration_curve (the mean predicted probability and the
+    observed burned share of each bin), plus each bin's pixel count, counted
+    with the same bin edges. Empty bins are left out, as calibration_curve does.
+    """
+    probabilities = np.asarray(probabilities, dtype=float).ravel()
+    observed, predicted = calibration_curve(labels, probabilities, n_bins=n_bins, strategy="uniform")
+    # calibration_curve's own binning: edges 0, 1/n_bins, ..., 1, a value on
+    # an inner edge going to the lower bin
+    edges = np.linspace(0, 1, n_bins + 1)
+    counts = np.bincount(np.searchsorted(edges[1:-1], probabilities), minlength=n_bins)
+    return pd.DataFrame({"predicted": predicted, "observed": observed, "pixels": counts[counts > 0]})
+
+
+def no_skill_scores(burned_share):
+    """What a model with no skill scores on pixels with this burned share.
+
+    For the probability scores (Brier, log loss) it predicts the burned share
+    for every pixel; for ROC AUC, precision and TSS it picks pixels at random.
+    Recall and specificity have no single no-skill value: they depend on how
+    many pixels are flagged, so they are left out.
+    """
+    # Log loss of always predicting the burned share p: the entropy
+    # -(p ln p + (1 - p) ln(1 - p))
+    entropy = -(burned_share * np.log(burned_share) + (1 - burned_share) * np.log(1 - burned_share))
+    return {"roc_auc": 0.5, "average_precision": burned_share, "brier_skill_score": 0.0,
+            "log_loss": entropy, "precision": burned_share, "true_skill_statistic": 0.0}
+
+
+def metric_table(names, metric, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """One row per finished run: a metric in cross-validation and on the test set, and a no-skill model's score.
+
+    Cross-validation: the mean and SD over the chosen setting's trainings,
+    on half 2 of each validation fold. No skill: on the test set's burned share.
+    """
+    rows = []
+    for name in names:
+        if run_status(runs_dir / name) != "done":
+            continue
+        experiment, _ = load_experiment(name, experiments_dir)
+        test_results, chosen = chosen_setting(runs_dir / name)
+        rows.append({"model": experiment["model"]["architecture"],
+                     "cross_validation_mean": chosen[f"validation_{metric}_mean"],
+                     "cross_validation_sd": chosen[f"validation_{metric}_sd"],
+                     "test": test_results[f"test_{metric}"],
+                     "no_skill_test": no_skill_scores(test_results["test_burned_share"]).get(metric, np.nan)})
+    return pd.DataFrame(rows, columns=["model", "cross_validation_mean", "cross_validation_sd", "test",
+                                       "no_skill_test"])

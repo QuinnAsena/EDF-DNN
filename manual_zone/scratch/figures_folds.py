@@ -3,16 +3,18 @@
 What test_fraction and n_folds do to the pixels is simple arithmetic, but
 easy to lose track of: the test set comes off first, the folds split what
 is left (the pool), and balancing then drops most unburned training pixels.
-Three figures, from the package's own split functions on the real data,
+Two kinds of figure, from the package's own split functions on the real data,
 with data.yaml's 200 km blocks:
 
 1. split_shares.png: one round of cross-validation (fold 1 validating), as
    shares of all pixels, for test_fraction 0.1 or 0.2 and 5 or 4 folds
 2. fold_rounds_test0.1_folds5.png and fold_rounds_test0.2_folds4.png: one
    map per round (each fold validates once), with the 200 km block grid
-3. shifted_grid.png: the idea behind repeated spatial cross-validation:
-   round 1 on the block grid as it is, and shifted by 100 km. The test set
-   stays put; only the folds are redrawn
+
+The repeats (the grid shifted by 0, 67 and 133 km) are drawn in
+reports/training_results.qmd from the runs' own fold records
+(runs/<run>/folds.parquet); a shifted_grid.png here (100 km, two repeats)
+was removed on 2026-12-18.
 
 Run it line by line with Shift+Enter, or all at once (about a minute) with:
     pixi run python manual_zone/scratch/figures_folds.py
@@ -189,18 +191,4 @@ for test_fraction, n_folds in map_options:
                     color=INK, x=0.01, ha="left")
     figure.savefig(output_dir / f"fold_rounds_test{test_fraction}_folds{n_folds}.png", dpi=130,
                    facecolor=SURFACE, bbox_inches="tight")
-
-# ---------------------------------------------------------------------------
-# 5. Repeats: the same rule on a shifted block grid gives other folds
-# ---------------------------------------------------------------------------
-figure, axes = plt.subplots(1, 2, figsize=(8, 4.4), facecolor=SURFACE)
-for axis, offset_km in zip(axes, [0, 100]):
-    pool, test = split(*current, fold_offset_km=offset_km)
-    draw_round(axis, pool, test, 1, offset_km, title=f"Round 1, block grid shifted {offset_km} km")
-figure.legend(handles=role_legend, loc="lower center", ncol=3, frameon=False, labelcolor=INK,
-              bbox_to_anchor=(0.5, -0.04))
-figure.suptitle(f"Repeated spatial cross-validation: the folds redrawn on a shifted grid "
-                f"(test_fraction {current[0]}, {current[1]} folds; the test set stays put)",
-                color=INK, x=0.01, ha="left", fontsize=10)
-figure.savefig(output_dir / "shifted_grid.png", dpi=130, facecolor=SURFACE, bbox_inches="tight")
 print(sorted(path.name for path in output_dir.glob("*.png")))

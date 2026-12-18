@@ -110,13 +110,16 @@ on test (`train_final_model` in `run.py`).
 | True skill statistic (TSS) | Recall + specificity - 1, at a threshold. 0 = random, 1 = perfect; unaffected by the burned share (Allouche et al. 2006) | `train/metrics.py` | Youden's J |
 | Burned share (prevalence) | Fraction of the evaluated pixels that burned; the no-skill baseline for average precision and the Brier skill score | `train/metrics.py` | `mean(y)` |
 | ROC AUC | Chance the model ranks a random burned pixel above a random unburned one. 0.5 = coin toss, 1 = perfect | `train/metrics.py` | `pROC::auc()` |
+| ROC curve | Recall (true positive rate) against the false positive rate (1 - specificity) at every threshold; ROC AUC is the area under it. The diagonal is a coin toss | `report/figures.py` (`roc_figure`) | `pROC::roc()`, `plot(roc)` |
 | Baseline | A simple model the network must beat to be worth it. Here logistic regression (a network with no hidden layer) on the same fold: validation ROC AUC 0.712 | `manual_zone/scratch/verify_training.py` | `glm(family = binomial)` |
 | Ablation (ladder) | Find out what each part of a model contributes by comparing it with and without that part. As a ladder: add parts one at a time, and keep each only if it beats the step below by more than chance. That justifies the final design part by part | the CNN ladder (NOTES 2026-12-08) | nested models compared one term at a time: `drop1()`, `anova()` |
-| Average precision (PR AUC) | Summary of the precision-recall curve; more informative when classes are imbalanced. A useless model scores the burned share (about 0.14 here) | `train/metrics.py` | `PRROC` |
+| Average precision (PR AUC) | Summary of the precision-recall curve; more informative when classes are imbalanced. A useless model scores the burned share (about 0.17 here) | `train/metrics.py` | `PRROC` |
+| Precision-recall curve | Precision against recall at every threshold; average precision summarises it. A useless model sits at the burned share | `report/figures.py` (`precision_recall_figure`) | `PRROC::pr.curve()` |
 | Brier score | Mean squared difference between predicted probability and the 0/1 outcome; lower is better (Brier 1950) | `train/metrics.py` | `mean((p - y)^2)` |
 | Brier skill score | Brier score relative to always predicting the burned share. 1 = perfect, 0 = no skill, below 0 = worse than that | `train/metrics.py` | `1 - BS / BS_reference` |
 | Log loss | Binary cross-entropy as an evaluation score: like Brier, but punishes confident mistakes much harder; lower is better | `train/metrics.py` | binomial deviance / (2n) |
 | Calibration | Whether a predicted 0.7 really means about 70% of such pixels burn | | |
+| Reliability diagram | Calibration as a plot: pixels binned by predicted probability, each bin's share that burned against its mean prediction. On the diagonal = well calibrated; below it = probabilities too high | `calibration_table` in `report/runs.py`, `report/figures.py` | `rms::val.prob()` |
 
 ## Spatial models (CNN, U-Net)
 

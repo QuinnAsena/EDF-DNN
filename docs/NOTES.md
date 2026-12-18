@@ -2181,3 +2181,51 @@ changes in the main folder while a run is going.
 rate 1e-4 is far from the 1000-epoch cap (best epoch 62 on average, at most
 204 epochs run, 3.7 min per training; 1e-3 2.3 min, 5e-4 1.9 min), so the
 grid should take about 10 hours rather than 14.
+
+## The results report and its package (2026-12-18)
+
+**`reports/training_results.qmd`**: the user writes the text; Claude adds
+facts to write around (`--talking points--`). Its tables and figures come
+from `src/edf_dnn/report/` (the user's call: keep the `.qmd` for writing):
+`runs.py` reads a run folder into numbers, `figures.py` draws them,
+`sections.py` prints the markdown an `output: asis` chunk turns into the
+page. Tests in `tests/test_report.py` on a made-up run folder; the metric
+functions are checked against `compute_metrics`, so the report can't define
+a metric differently from the run folders. A tab per model (ranked settings,
+every training's score by setting, learning curves, one panel per learning
+rate, the test set) and a tab per metric (definition from the glossary,
+perfect and no-skill values, a figure, every finished model). The metric
+figures show the finished model with the best cross-validation score, never
+picked on the test set.
+
+- `shifted_grid.png` removed with its section of `figures_folds.py`: it
+  showed a 100 km shift (two repeats), the runs shift 0, 67 and 133 km. The
+  report draws every repeat from a run's own `folds.parquet`; its repeat 1
+  matches `fold_rounds_test0.2_folds4.png` block for block.
+- **How different the repeats are, measured properly.** Fold numbers are
+  arbitrary labels in each repeat, so "77% (repeat 2) and 71% (repeat 3) of
+  the pool pixels change fold" (above, 2026-12-17) says little: a relabelled
+  copy of the same split could score anything. Pairs instead: of the pixel
+  pairs sharing a fold in repeat 1, 27% still share one in repeat 2 and 26%
+  in repeat 3; two unrelated splits give 25%. The repeats are nearly as
+  different as independent splits.
+- **The halves differ by place, not by the epoch choice.** Fold by fold,
+  half 1's ROC AUC minus half 2's runs from -0.04 to +0.06 and averages about
+  0 (+0.005 `mlp_two_layer`, -0.007 `mlp_single` after 152 trainings): the
+  optimism of picking the epoch on half 1 is too small to see.
+- **FeedforwardTwo's test set** (the first finished model; setting 16,
+  dropout 0.5, hidden 256, learning rate 1e-3, 14 epochs): ROC AUC 0.767
+  (cross-validation 0.772), average precision 0.393 (no skill 0.176); the top
+  10% of pixels by probability are 47.6% burned. At 0.5 it flags 28% of the
+  pixels against 17.6% burned (27,011 burns caught, 46,726 false alarms);
+  TSS 0.369 at 0.5, at most 0.392 (at 0.38), 0.37-0.39 from 0.3 to 0.5.
+  Calibration: every bin burns about half as often as predicted; mean
+  prediction 0.36. Hence Brier 0.167 and log loss 0.501, both worse than
+  predicting the burned share everywhere (0.145, 0.465): a calibration
+  problem, not a ranking one.
+- Glossary: ROC curve, precision-recall curve and reliability diagram added;
+  the average precision row's "about 0.14" (an old burned share) is now 0.17.
+- Rendering into `reports/` writes `training_results.html` and a
+  `reports/.gitignore` (Quarto's): new files, so the next run's
+  `git_commit.txt` would say "uncommitted changes: yes". Test renders go to
+  a scratch folder (`quarto render ... --output-dir`).

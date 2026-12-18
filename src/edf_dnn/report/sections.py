@@ -1,0 +1,275 @@
+"""Blocks of markdown for the reports' `#| output: asis` chunks.
+
+Each function prints markdown (headings, sentences, HTML tables) and shows
+figures; Quarto turns what is printed into the page. A heading printed
+inside a `::: {.panel-tabset}` div of the report becomes a tab. The numbers
+come from edf_dnn.report.runs and the figures from edf_dnn.report.figures,
+so re-rendering a report updates everything from runs/.
+"""
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from IPython.display import display
+
+from edf_dnn.report import figures
+from edf_dnn.report.runs import (EXPERIMENTS, EXPLORE, GLOSSARY, METRIC_LABELS, PERFECT_SCORES, RUNS,
+                                 best_finished_run, calibration_table, chosen_setting, confusion_counts,
+                                 describe_setting, expected_trainings, fold_table, hyperparameter_names,
+                                 load_experiment, metric_table, no_skill_scores, ranked_settings, read_glossary,
+                                 repeat_offsets_km, run_record, run_status, same_data_file, same_split,
+                                 threshold_sweep)
+from edf_dnn.train.run import grid_settings, new_model
+
+# The glossary row behind each metric tab (docs/glossary.md's term column)
+METRIC_GLOSSARY_TERMS = {
+    "confusion_matrix": "Confusion matrix",
+    "roc_auc": "ROC AUC",
+    "average_precision": "Average precision (PR AUC)",
+    "recall": "Recall (sensitivity)",
+    "specificity": "Specificity",
+    "precision": "Precision",
+    "true_skill_statistic": "True skill statistic (TSS)",
+    "brier_skill_score": "Brier skill score",
+    "log_loss": "Log loss",
+    "calibration": "Calibration",
+}
+THRESHOLD_METRICS = ["recall", "specificity", "precision", "true_skill_statistic"]
+
+
+def html_table(frame):
+    """A data frame as an HTML table in the page's (Bootstrap) style."""
+    return frame.to_html(index=False, border=0, classes="table table-sm table-striped", escape=False)
+
+
+def show(figure):
+    """Show a figure in the page, then close it (else Jupyter shows it a second time at the chunk's end)."""
+    display(figure)
+    plt.close(figure)
+    print("\n")
+
+
+def print_glossary(terms, glossary_path=GLOSSARY):
+    """The glossary's rows for these terms, as a markdown table (term, plain meaning, R / stats analogy).
+
+    Read from docs/glossary.md, so a report and the glossary never define a
+    term two ways. Stops with an error if a term is not there (renamed?).
+    """
+    glossary = read_glossary(glossary_path)
+    missing = [term for term in terms if term not in glossary]
+    if missing:
+        raise ValueError(f"Not in {glossary_path.name} (renamed?): {missing}")
+    print("| Term | Plain meaning | R / stats analogy |\n|---|---|---|")
+    for term in terms:
+        term_cell, meaning, _, analogy = glossary[term]
+        print(f"| {term_cell} | {meaning} | {analogy} |")
+
+
+def print_model_structures(names, experiments_dir=EXPERIMENTS):
+    """One tab per experiment: its grid, fixed settings, size in learned weights, and the model as PyTorch prints it."""
+    for name in names:
+        experiment, data = load_experiment(name, experiments_dir)
+        settings = grid_settings(experiment)
+        hyperparameters = list(settings[0])
+        print(f"#### {experiment['model']['architecture']}\n")
+        print(f"`configs/experiments/{name}.yaml`: {len(settings)} settings × {data['n_folds']} folds × "
+              f"{data['n_repeats']} repeats = {expected_trainings(experiment, data)} trainings.\n")
+        print(html_table(pd.DataFrame([
+            {"hyperparameter": key.replace("_", " "),
+             "values searched": ", ".join(f"{value:g}" for value in sorted({setting[key] for setting in settings}))}
+            for key in hyperparameters])) + "\n")
+        training = experiment["training"]
+        print(f"Fixed: batch size {training['batch_size']}, at most {training['max_epochs']} epochs, "
+              f"patience {training['patience']}, optimizer AdamW "
+              f"({'weight decay as searched' if 'weight_decay' in training else 'weight decay 0, i.e. Adam'}).\n")
+        # Learned weights by size (hidden size, and patch size for a CNN),
+        # counted on the models run.py builds
+        sizes = {}
+        for setting in settings:
+            size = (setting["hidden_size"], setting.get("patch_size"))
+            if size not in sizes:
+                model = new_model(setting, experiment, data, "cpu")[0]
+                sizes[size] = sum(parameter.numel() for parameter in model.parameters())
+        print("Learned weights: " + "; ".join(f"{count:,} at hidden size {hidden}" + (f", patch {patch}" if patch else "")
+                                              for (hidden, patch), count in sizes.items()) + ".\n")
+        print("```\n" + str(new_model(settings[0], experiment, data, "cpu")[0]) + "\n```\n")
+        print(f"Printed at the first setting ({describe_setting(settings[0], hyperparameters)}). PyTorch lists "
+              f"the layers in the order they are defined, not the order they run: that order is in the "
+              f"model's `forward()`, and in the figures.\n")
+
+
+def print_fold_maps(splits, folds, data):
+    """One tab per repeat: the maps of its rounds."""
+    for repeat, offset_km in enumerate(repeat_offsets_km(data), start=1):
+        print(f"#### Repeat {repeat}: grid shifted {offset_km:.0f} km\n")
+        show(figures.fold_maps(splits, folds, data, repeat))
+
+
+def print_fold_table(folds, cv_folds, data):
+    """The fold table (fold_table) with readable columns."""
+    table = fold_table(folds, cv_folds)
+    offsets_km = repeat_offsets_km(data)
+    print(html_table(pd.DataFrame({
+        "repeat": table["repeat"],
+        "grid shift (km)": table["repeat"].map(lambda repeat: f"{offsets_km[repeat - 1]:.0f}"),
+        "fold": table["fold"],
+        "blocks": table["blocks"],
+        "pixels": table["pixels"].map("{:,}".format),
+        "half 1 pixels": table["half_1_pixels"].map("{:,}".format),
+        "half 2 pixels": table["half_2_pixels"].map("{:,}".format),
+        "half 2 burned": table["half_2_burned_share"].map("{:.1%}".format),
+        "median distance to training (km)": table["median_distance_km"].map("{:.0f}".format),
+    })) + "\n")
+
+
+def print_split_checks(names, reference_folds, reference_run_dir, runs_dir=RUNS, explore_dir=EXPLORE):
+    """One sentence: did every run that has started use these folds, and the data file explored?"""
+    checks = same_split(names, reference_folds, runs_dir)
+    print("Every run so far used these folds: "
+          + ", ".join(f"`{name}` {'yes' if same else '**no**'}" for name, same in checks.items())
+          + ". The runs read the data file the explore summary describes: "
+          + ("yes" if same_data_file(reference_run_dir, explore_dir) else "**no**") + ".\n")
+
+
+def print_run_results(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """One run's tab: progress, settings ranked, three figures of cross-validation, and the test set once done."""
+    experiment, data = load_experiment(name, experiments_dir)
+    run_dir = runs_dir / name
+    hyperparameters = hyperparameter_names(experiment)
+    print(f"#### {experiment['model']['architecture']}\n")
+    status = run_status(run_dir)
+    if status == "not started":
+        print(f"Not started yet: no `runs/{name}/cv_folds.csv`.\n")
+        return
+
+    cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
+    ranked = ranked_settings(run_dir)
+    record = run_record(run_dir)
+    print(f"{len(cv_folds)} of {expected_trainings(experiment, data)} trainings, "
+          f"{cv_folds['minutes'].sum() / 60:.1f} hours of training; code at commit `{record['commit'][:7]}` "
+          f"(uncommitted changes: {record['uncommitted changes']}). "
+          + ("Cross-validation, final model and test set done.\n" if status == "done" else
+             "**Still running**: so far the settings have different numbers of folds done, so this ranking "
+             "will change.\n"))
+
+    # The settings, best first
+    table = pd.DataFrame({"rank": ranked["rank"], "setting": ranked["setting"]})
+    for hyperparameter in hyperparameters:
+        table[hyperparameter.replace("_", " ")] = ranked[hyperparameter].map("{:g}".format)
+    table["folds done"] = ranked["folds_done"]
+    table["best epoch (median)"] = ranked["best_epoch_median"].map("{:g}".format)
+    table["ROC AUC, half 2 (mean ± SD)"] = [f"{mean:.3f} ± {sd:.3f}" if pd.notna(sd) else f"{mean:.3f}"
+                                            for mean, sd in zip(ranked["validation_roc_auc_mean"],
+                                                                ranked["validation_roc_auc_sd"])]
+    table["ROC AUC, half 1"] = ranked["stopping_half_roc_auc_mean"].map("{:.3f}".format)
+    table["average precision, half 2"] = ranked["validation_average_precision_mean"].map("{:.3f}".format)
+    print(html_table(table) + "\n")
+
+    cv_history = pd.read_csv(run_dir / "cv_history.csv")
+    show(figures.settings_vs_places(cv_folds, ranked))
+    show(figures.learning_curves(cv_history, cv_folds, ranked.iloc[0], hyperparameters))
+    show(figures.learning_curves_by_rate(cv_history, cv_folds, ranked, hyperparameters))
+    if status != "done":
+        return
+
+    test_results, chosen = chosen_setting(run_dir)
+    print(f"Final model: setting {int(test_results['setting'])} ({describe_setting(chosen, hyperparameters)}), "
+          f"trained {int(test_results['epochs'])} epochs (the median best epoch) on the whole pool, downsampled "
+          f"1:1. Test set: {test_results['test_burned_share']:.1%} burned. Recall, specificity, precision and "
+          f"TSS at the threshold 0.5; every metric has its own tab under Metrics.\n")
+    print(html_table(pd.DataFrame({
+        "metric": list(METRIC_LABELS.values()),
+        "test set": [f"{test_results['test_' + key]:.3f}" for key in METRIC_LABELS],
+        "cross-validation, half 2 (mean)": [f"{chosen['validation_' + key + '_mean']:.3f}" for key in METRIC_LABELS],
+    })) + "\n")
+
+
+def print_comparison(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """One row per run: its status, chosen setting, cross-validation score and test scores (once done)."""
+    rows = []
+    for name in names:
+        experiment, _ = load_experiment(name, experiments_dir)
+        row = {"model": experiment["model"]["architecture"], "status": run_status(runs_dir / name)}
+        if row["status"] == "done":
+            test_results, chosen = chosen_setting(runs_dir / name)
+            row.update({
+                "chosen setting": describe_setting(chosen, hyperparameter_names(experiment)),
+                "cross-validation ROC AUC, half 2": (f"{chosen['validation_roc_auc_mean']:.3f} ± "
+                                                     f"{chosen['validation_roc_auc_sd']:.3f}"),
+                "test ROC AUC": f"{test_results['test_roc_auc']:.3f}",
+                "test average precision": f"{test_results['test_average_precision']:.3f}",
+                "test Brier skill score": f"{test_results['test_brier_skill_score']:.3f}",
+            })
+        rows.append(row)
+    print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
+
+
+def print_metric(metric, names, runs_dir=RUNS, experiments_dir=EXPERIMENTS, glossary_path=GLOSSARY, threshold=0.5):
+    """One metric's tab: its glossary definition, perfect and no-skill values, a figure, and every finished model.
+
+    metric: a key of METRIC_GLOSSARY_TERMS. The figure shows the finished run
+    that scored best in cross-validation (best_finished_run), on its test set.
+    """
+    glossary = read_glossary(glossary_path)
+    term = METRIC_GLOSSARY_TERMS[metric]
+    print(f"*{term}* (glossary): {glossary[term][1]}\n")
+    illustrated = best_finished_run(names, runs_dir)
+    if illustrated is None:
+        print("No run has finished yet: the figure and table appear once one has.\n")
+        return
+    experiment, _ = load_experiment(illustrated, experiments_dir)
+    test_results, _ = chosen_setting(runs_dir / illustrated)
+    predictions = pd.read_parquet(runs_dir / illustrated / "test_predictions.parquet")
+    labels, probabilities = predictions["label"].to_numpy(), predictions["probability"].to_numpy()
+    burned_share = labels.mean()
+
+    if metric in PERFECT_SCORES:
+        no_skill = no_skill_scores(burned_share).get(metric)
+        no_skill_text = (f"{no_skill:.3f}" if no_skill is not None
+                         else "no single value (it depends on how many pixels are flagged)")
+        print(f"Perfect: {PERFECT_SCORES[metric]:g}. No skill: {no_skill_text}, on the test set's "
+              f"{burned_share:.1%} burned." + (f" At the threshold {threshold:g}." if metric in THRESHOLD_METRICS
+                                               else "") + "\n")
+    if metric == "brier_skill_score":
+        print(f"The Brier score itself: {test_results['test_brier']:.3f}, against "
+              f"{burned_share * (1 - burned_share):.3f} for always predicting the burned share.\n")
+    print(f"Figure: {experiment['model']['architecture']}'s final model on the test set "
+          f"({len(labels):,} pixels), the best finished model in cross-validation.\n")
+
+    if metric == "confusion_matrix":
+        show(figures.confusion_matrix_figure(confusion_counts(labels, probabilities, threshold)))
+    elif metric == "roc_auc":
+        show(figures.roc_figure(labels, probabilities, threshold))
+    elif metric == "average_precision":
+        show(figures.precision_recall_figure(labels, probabilities, threshold))
+    elif metric in THRESHOLD_METRICS:
+        show(figures.threshold_figure(threshold_sweep(labels, probabilities), metric, threshold))
+    elif metric in ("brier_skill_score", "calibration"):
+        show(figures.calibration_figure(calibration_table(labels, probabilities), labels, probabilities))
+    elif metric == "log_loss":
+        show(figures.log_loss_figure(test_results["test_log_loss"], no_skill_scores(burned_share)["log_loss"]))
+
+    # The table: every finished model
+    if metric == "confusion_matrix":
+        rows = []
+        for name in names:
+            if run_status(runs_dir / name) == "done":
+                run_predictions = pd.read_parquet(runs_dir / name / "test_predictions.parquet")
+                counts = confusion_counts(run_predictions["label"], run_predictions["probability"], threshold)
+                rows.append({"model": load_experiment(name, experiments_dir)[0]["model"]["architecture"],
+                             **{key.replace("_", " "): f"{count:,}" for key, count in counts.items()}})
+        print(html_table(pd.DataFrame(rows)) + "\n")
+    elif metric == "calibration":
+        table = calibration_table(labels, probabilities)
+        print(html_table(pd.DataFrame({"mean predicted probability": table["predicted"].map("{:.3f}".format),
+                                       "share that burned": table["observed"].map("{:.3f}".format),
+                                       "pixels": table["pixels"].map("{:,}".format)})) + "\n")
+    else:
+        table = metric_table(names, metric, runs_dir, experiments_dir)
+        print(html_table(pd.DataFrame({
+            "model": table["model"],
+            "cross-validation, half 2 (mean ± SD)": [f"{mean:.3f} ± {sd:.3f}" for mean, sd in
+                                                     zip(table["cross_validation_mean"], table["cross_validation_sd"])],
+            "test set": table["test"].map("{:.3f}".format),
+            "no skill (test set)": table["no_skill_test"].map(lambda value: "–" if np.isnan(value) else f"{value:.3f}"),
+        })) + "\n")

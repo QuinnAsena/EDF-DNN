@@ -1,0 +1,416 @@
+---
+title: "DNNs for burn risk"
+date: today
+jupyter: edf-dnn
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    embed-resources: true
+    code-fold: true
+    code-tools: true
+    fig-align: center
+    theme: cosmo
+    lightbox: true
+execute:
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| include: false
+# The tables, figures and numbers below are read from runs/, configs/ and
+# docs/ when the document renders (the edf_dnn.report package), so
+# re-rendering updates them; a run still going shows what it has so far
+import pandas as pd
+
+from edf_dnn.report.figures import use_report_style
+from edf_dnn.report.runs import RUNS, explored_burned_percent, load_experiment, repeat_offsets_km
+from edf_dnn.report.sections import (print_comparison, print_fold_maps, print_fold_table, print_glossary,
+                                     print_metric, print_model_structures, print_run_results, print_split_checks)
+
+use_report_style()
+MLP_RUNS = ["mlp_single", "mlp_two_layer", "mlp_tapered"]   # dev_quick, the smoke test, is left out
+CNN_RUNS = ["cnn_patch"]
+ALL_RUNS = MLP_RUNS + CNN_RUNS
+# The run whose split records the maps and fold table use. Every run makes
+# the same split from data.yaml; print_split_checks confirms the others did
+REFERENCE_RUN = RUNS / "mlp_two_layer"
+_, data = load_experiment("mlp_single")
+splits = pd.read_csv(REFERENCE_RUN / "splits.csv")        # cell_id, split (pool/test), block_id
+folds = pd.read_parquet(REFERENCE_RUN / "folds.parquet")  # per repeat: each pool pixel's block, fold, half, distance
+reference_cv_folds = pd.read_csv(REFERENCE_RUN / "cv_folds.csv")
+
+# Numbers for the text
+test = splits[splits["split"] == "test"]
+n_pixels, n_variables = len(splits), len(data["variables"])
+n_test_pixels, n_test_blocks = len(test), test["block_id"].nunique()
+n_pool_pixels = n_pixels - n_test_pixels
+n_repeats, offsets_km = data["n_repeats"], repeat_offsets_km(data)
+burned_percent = explored_burned_percent()
+```
+
+
+# introduction
+
+Matching Lora's settings of 200km blocks, number of folds...
+
+--talking points-- (Claude's facts to write around; the inline numbers update on render)
+
+- The task: `burned01`, whether more than half of a 1.2 km cell burned in 2010–2024;
+  `{python} f"{n_pixels:,}"` cells with at least 20% forest, `{python} burned_percent`% burned,
+  `{python} n_variables` drivers.
+- Matched to Lora's design:
+  200 km blocks;
+  about 20% of the pixels held out as the test set (here `{python} n_test_blocks` blocks, `{python} f"{n_test_pixels:,}"` pixels);
+  4 cross-validation folds (her 5 folds with fold 1 as the test set = our test set + 4 folds);
+  training on every burned pixel and as many unburned (1:1).
+- The same design, not the same blocks: hers are assigned by `blockCV::cv_spatial` (at random, burned counts
+  balanced); ours are dealt so that folds match in size and burned share. Compare the scores, not fold by fold.
+- Variables: like her, the 35 `_sum` columns and `forest` are dropped. Unlike her, the 70 fire-weather
+  columns stay as they are (she replaces them with 50 principal components) and `ysb_min` stays.
+- What we add: each validation fold is split in two halves (early stopping on half 1, scores on half 2);
+  the whole cross-validation is repeated `{python} n_repeats` times on a shifted block grid; the final
+  model trains on the whole pool for the median best epoch and is scored once on the test set.
+
+![The pipeline of one experiment, as `run.py` runs it (from `manual_zone/scratch/figures_models.py`).](../runs/scratch_model_figures/pipeline.png)
+
+::: {.callout-note collapse="true"}
+## Terms used in this document (from `docs/glossary.md`)
+
+```{python}
+#| output: asis
+#| echo: false
+# The glossary's own rows, so this document and the glossary never define a
+# term two ways. Add or remove terms here; a term the glossary lacks stops the render
+print_glossary([
+    "Training / validation / test set", "Spatial block CV", "Cross-validation, fold, k",
+    "Validation halves (stopping half, scoring half)", "Repeated (spatial) cross-validation",
+    "Downsampling", "Min-max scaling", "MLP (multilayer perceptron)", "CNN (convolutional neural network)",
+    "Hidden layer, `hidden_size`", "Dropout", "Logit", "Loss function", "Epoch", "Learning rate",
+    "Weight decay, AdamW", "Hyperparameter", "Grid search", "Overfitting", "Early stopping, patience",
+    "Threshold", "Confusion matrix", "ROC AUC", "ROC curve", "Average precision (PR AUC)",
+    "Precision-recall curve", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
+    "Brier score", "Brier skill score", "Log loss", "Calibration", "Reliability diagram",
+    "Burned share (prevalence)",
+])
+```
+:::
+
+## Model structures
+
+### MLPs and CNN
+
+::: {.panel-tabset}
+
+```{python}
+#| output: asis
+#| echo: false
+print_model_structures(ALL_RUNS)
+```
+
+:::
+
+::: {.panel-tabset}
+
+#### MLPs
+
+![](../runs/scratch_model_figures/mlps.png)
+
+#### CNNs
+
+![](../runs/scratch_model_figures/cnns.png)
+
+:::
+
+--talking points--
+
+- An MLP sees one pixel at a time: its `{python} n_variables` values. The CNN sees a patch around the
+  pixel: 9 × 9 cells (10.8 km across), `{python} n_variables + 1` channels (the variables plus a "valid"
+  channel, 1 where a cell has data).
+- Every model searches the same 3 learning rates × 3 dropouts; the MLPs also 2 hidden sizes, the CNN 2
+  weight decays instead: 18 settings each, 216 trainings each.
+- Only PatchCNN is trained. CentreContextCNN (in `cnns.png`) was dropped: in the comparison it could not be
+  told apart from PatchCNN, and it varied more between seeds.
+- No model ends in a sigmoid: each returns a logit, and `BCEWithLogitsLoss` applies the sigmoid inside the
+  loss.
+- Fact-check: `cnns.png` is a little out of date. Its subtitle says run.py's CNN path is "next (TODO)"
+  (it is done), and its training box says "Adam step" (the CNN uses AdamW with weight decay). It needs
+  `figures_models.py` re-run, after the MLP queue (one real-data job at a time).
+
+## Repeat k-fold spatial cross validation
+
+::: {.panel-tabset}
+
+#### Rounds of one repeat
+
+![](../runs/scratch_fold_figures/fold_rounds_test0.2_folds4.png)
+
+#### Where the pixels go
+
+![](../runs/scratch_fold_figures/split_shares.png)
+
+:::
+
+<!-- Not shown from runs/scratch_fold_figures: fold_rounds_test0.1_folds5.png,
+the option not chosen (test 10%, 5 folds). The repeats are drawn below from
+the runs' own records. -->
+
+The folds of every repeat, drawn from the split the runs recorded (`runs/mlp_two_layer/folds.parquet`):
+
+::: {.panel-tabset}
+
+```{python}
+#| output: asis
+#| echo: false
+print_fold_maps(splits, folds, data)
+```
+
+:::
+
+```{python}
+#| output: asis
+#| echo: false
+print_fold_table(folds, reference_cv_folds, data)
+print_split_checks(ALL_RUNS, folds, REFERENCE_RUN)
+```
+
+--talking points--
+
+- The test set (`{python} n_test_blocks` blocks) stays on repeat 1's grid; each repeat shifts the grid by a
+  third of a block (`{python} ", ".join(f"{offset:.0f}" for offset in offsets_km)` km), giving new blocks,
+  folds and halves from the same `{python} f"{n_pool_pixels:,}"` pool pixels.
+- Why a shift and not a new seed: the folds are dealt from the blocks by a fixed rule, so a new seed
+  gives the same folds; only new blocks give a new split. Shifting by a whole block (200 km) would give
+  the same blocks again, so the repeats are spread evenly over one block: every repeat's block edges are
+  at least 67 km from the others'. Of the pixel pairs that share a fold in repeat 1, only 27% still
+  share one in repeat 2 and 26% in repeat 3; two unrelated splits would give 25%. So the repeats are
+  nearly as different as independent splits.
+- Why repeat: one split is one arbitrary draw. In both MLPs so far, repeat 1 scores about 0.02 higher in
+  ROC AUC than repeats 2 and 3: the luck of one split is as large as the differences between settings.
+- Why halves: early stopping picks its epoch on half 1, so in principle half 1's score flatters the
+  model; half 2 had no say, so its score is the clean one. In practice (2026-12-18) the two halves
+  differ by place far more than by that choice: fold by fold, half 1 minus half 2 runs from −0.04 to
+  +0.06 in ROC AUC and averages about 0 (+0.005 FeedforwardTwo, −0.007 FeedforwardSingle so far). The
+  flattering is too small to see, which is reassuring; half 2 stays the score we report.
+- The distance column: how far validation pixels are from anything the model trained on. Repeat 1's
+  are the farthest (median 46–55 km, against 41–46 and 36–40 km in repeats 2 and 3: the test blocks,
+  on repeat 1's grid, cut the shifted blocks into smaller pieces), yet repeat 1 scores highest: the
+  repeat effect is about which places share a fold, not about distance.
+
+## Training
+
+### MLP results
+
+::: {.panel-tabset}
+
+```{python}
+#| output: asis
+#| echo: false
+for name in MLP_RUNS:
+    print_run_results(name)
+```
+
+:::
+
+```{python}
+#| output: asis
+#| echo: false
+print_comparison(MLP_RUNS)
+```
+
+--talking points-- (from the results of 2026-12-18, morning; check them against the render)
+
+- The settings barely matter, the places do. FeedforwardTwo's 18 settings score 0.759–0.772 on average,
+  while a fold's score ranges from 0.73 to 0.81 depending on where it is (the grey lines run roughly
+  parallel). The top setting wins by less than the fold-to-fold spread, so don't read much into which
+  one won.
+- The test set agrees with cross-validation (FeedforwardTwo: test 0.767, cross-validation 0.772): the
+  estimate held up on 14 blocks no training saw.
+- Training loss keeps falling while the half-1 ROC AUC levels off or drops: the network goes on fitting the
+  training regions after it stops improving elsewhere, which is what early stopping is for. The two
+  curves are on different pixels (1:1 training, real-share half 1), so compare their shapes, not their levels.
+- Learning rate: smaller steps need more epochs, for about the same score. Over all its trainings at each
+  rate, FeedforwardTwo's median best epoch is about 9 at 0.001, 12 at 0.0005 and 36 at 0.0001
+  (FeedforwardSingle so far: 24, 37 and 101); the figure shows each rate's best setting only.
+- FeedforwardTwo often peaks early: in 22% of its trainings the best epoch was 5 or less (repeat 3,
+  fold 4: epochs 1–6 for every setting). FeedforwardSingle did not. On those folds more training makes the
+  model worse at the new place.
+- No training came near the 1000-epoch cap (the longest ran 460 epochs).
+- Ideas not drawn yet: scores against distance from training (the `distance_km` of each prediction), and a
+  map of the test predictions.
+
+### CNN results
+
+```{python}
+#| output: asis
+#| echo: false
+for name in CNN_RUNS:
+    print_run_results(name)
+```
+
+### U-Net results
+
+## Metrics on the test set
+
+Each tab: the metric's definition (from the glossary), what a perfect and a no-skill model score, a
+figure of the best finished model in cross-validation on its test set, and the metric for every finished
+model.
+
+<!-- The talking points below are FeedforwardTwo's test set (2026-12-18), the only finished model then;
+the figures switch to whichever finished model scores best in cross-validation. -->
+
+::: {.panel-tabset}
+
+#### Confusion matrix
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("confusion_matrix", ALL_RUNS)
+```
+
+--talking points--
+
+- Every threshold metric is a ratio of these four cells: recall = TP / (TP + FN), specificity =
+  TN / (TN + FP), precision = TP / (TP + FP), TSS = recall + specificity − 1.
+- At 0.5 the model flags 28% of the test pixels as burned, though 17.6% burned: 46,726 false alarms
+  against 27,011 burns caught. The probabilities run high (see Calibration), so many unburned pixels
+  pass 0.5.
+- The four cells move with the threshold; the curves in the next tabs show every threshold at once.
+
+#### ROC AUC
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("roc_auc", ALL_RUNS)
+```
+
+--talking points--
+
+- 0.767: a random burned test pixel gets a higher probability than a random unburned one 77% of the time.
+- It uses only the ranking of the probabilities, so it is blind to calibration: training on 1:1 pixels
+  does not hurt it.
+- The curve is recall against the false alarm rate as the threshold slides from 1 to 0; the dot is 0.5.
+- With 82% of pixels unburned, a small false alarm rate is still many pixels: read it with average precision.
+
+#### Average precision
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("average_precision", ALL_RUNS)
+```
+
+--talking points--
+
+- 0.393 against 0.176 for no skill: about 2.2 times better than flagging pixels at random.
+- Of the 10% of test pixels with the highest probabilities, 47.6% burned: 2.7 times the base rate.
+- It looks only at how the burned pixels are found, so it is more telling than ROC AUC when burns are rare.
+- The far left of the curve rests on few pixels, so it is noisy.
+
+#### Recall
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("recall", ALL_RUNS)
+```
+
+--talking points--
+
+- 0.586 at 0.5: the model flags 59% of the pixels that burned.
+- Recall rises as the threshold falls: 0.84 at 0.3, at the cost of specificity (0.54).
+
+#### Specificity
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("specificity", ALL_RUNS)
+```
+
+--talking points--
+
+- 0.784 at 0.5: 78% of the unburned pixels are correctly left unflagged; 22% are false alarms, which
+  with so many unburned pixels is more pixels (46,726) than the burns caught (27,011).
+
+#### Precision
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("precision", ALL_RUNS)
+```
+
+--talking points--
+
+- 0.366 at 0.5: of the flagged pixels, 37% burned; no skill gives 0.176.
+- Precision depends on the burned share: the same model scores higher where fire is more common, so
+  compare precision only on the same pixels.
+
+#### TSS
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("true_skill_statistic", ALL_RUNS)
+```
+
+--talking points--
+
+- 0.369 at 0.5. The highest on the test set is 0.392, at 0.38, and TSS stays at 0.37–0.39 from 0.3 to
+  0.5: flat near its peak, so the choice of 0.5 costs little.
+- A threshold picked on the test set is no longer tested by it: any other threshold would have to be
+  chosen on validation predictions.
+- Unlike precision, TSS does not depend on the burned share (Allouche et al. 2006).
+
+#### Brier skill score
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("brier_skill_score", ALL_RUNS)
+```
+
+--talking points--
+
+- −0.153: worse than predicting 17.6% for every pixel (Brier 0.167 against 0.145).
+- Not a ranking failure (ROC AUC 0.77) but a calibration one: the mean predicted probability is 0.36,
+  twice the burned share. Expected after training on pixels that were 50% burned.
+
+#### Calibration
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("calibration", ALL_RUNS)
+```
+
+--talking points--
+
+- Every bin lies below the diagonal: pixels given about 0.35 burned 16% of the time, about 0.55 burned
+  26%, about 0.84 burned 52%. Roughly half the predicted value, across the range.
+- The order is right (the observed share rises with every bin), which is what ROC AUC rewards; the scale
+  is wrong, which is what Brier and log loss punish.
+- To fix before mapping probabilities (TODO): recalibrate on validation predictions, e.g. undo the 1:1
+  sampling, or fit a logistic (Platt) or isotonic curve.
+
+#### Log loss
+
+```{python}
+#| output: asis
+#| echo: false
+print_metric("log_loss", ALL_RUNS)
+```
+
+--talking points--
+
+- 0.501 against 0.465 for no skill: worse than the constant, for the same reason as Brier.
+- It punishes confident mistakes: a burned pixel given 0.05 costs 3.0, given 0.3 costs 1.2.
+- The same formula as the training loss (`BCEWithLogitsLoss`), but the training loss is on 1:1 pixels, so
+  their levels can't be compared.
+
+:::

@@ -63,6 +63,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
   - [ ] Optional: block-bootstrap confidence interval on the test AUC from the saved predictions
 - [ ] Future data in the real data's format: read with `read_pixel_table` on the same fixed grid, so the cell_ids match. It may need the same correction as the historical gaps
 - [ ] Calibration: trained on 1:1 downsampled data, a model's probabilities run high (the colleague's report, p. 27: too high in every bin; NOTES 2026-11-19). Once our runs exist, plot predicted vs observed burn rate by probability bin from the saved validation predictions, then decide whether and how to correct before `predict.py` (the textbook correction over-corrects her bins; the user, 2026-12-16: decide from our own curves). ROC AUC is unaffected
+  - First look (2026-12-18, `training_results.qmd`, Calibration tab): FeedforwardTwo's test set burns about half as often as predicted in every bin (0.35 -> 16%, 0.55 -> 26%, 0.84 -> 52%); mean prediction 0.36 against 17.6% burned. The decision itself still belongs on the validation predictions
 - [ ] `predict.py`: trained run -> future burn-probability GeoTIFF on the grid in `data.yaml` (the colleague's master grid, `EDF-boreal-burn-risk-map\GIS\master_raster_grid.tif`: ours lines up with it exactly, as a window 192 rows down and 112 columns in; NOTES 2026-12-09)
 - [ ] Future pixels have no labels: `table_to_tensors` and the prediction function need a no-label path
 - [ ] Missing values in future files (the development data's future CSV had 254 rows with some): `read_pixel_table` refuses them, so drop those pixels (they become cells without data) or fill them first. `table_to_grid` refuses NaN too (one would spread to every patch that shows the cell)
@@ -171,6 +172,10 @@ Found by the audit; none has affected a result yet. To do while `run.py` is open
 ## Phase 5: cluster (PBS scripts in `cluster_jobs/`, Casper GPU test, grid search as job array)
 
 ## Phase 6: Quarto reports from `runs/`
+
+- [x] `reports/training_results.qmd` (2026-12-18): the user writes the text; its tables and figures come from `src/edf_dnn/report/` (`tests/test_report.py`), a tab per model and per metric. Render it into `reports/` only when no run is about to start: the rendered `.html` (and the `reports/.gitignore` Quarto adds) are new files, so the next run's `git_commit.txt` would say "uncommitted changes: yes"
+- [ ] Re-render `runs/scratch_model_figures/cnns.png` (`figures_models.py`, a real-data job: after the MLP queue): its subtitle still says run.py's CNN path is "next (TODO)", and its training box says "Adam step" where `cnn_patch` uses AdamW with weight decay
+- [ ] Report ideas not drawn yet: scores against distance from training (`distance_km` in the predictions), a map of the test predictions; model comparison figures once more than one model is done (a palette for model identity, checked for colour-blind readers)
 
 - [ ] If a burned/unburned map is ever needed: TSS-vs-threshold curve from saved validation predictions (see NOTES 2026-11-19)
 

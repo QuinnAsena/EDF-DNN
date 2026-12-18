@@ -1,0 +1,273 @@
+"""The report package (edf_dnn.report) on a tiny made-up run folder.
+
+The run folder imitates what run.py writes for configs/experiments/mlp_single.yaml
+(two settings, one repeat, two folds), with random predictions that carry
+some signal. The metric functions are checked against compute_metrics, so
+the report can never define a metric differently from the run folders.
+"""
+
+import matplotlib
+
+matplotlib.use("Agg")   # draw without a screen
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import pytest
+from matplotlib.figure import Figure
+
+from edf_dnn.report import figures, sections
+from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibration_table, chosen_setting,
+                                 confusion_counts, explored_burned_percent, fold_table, metric_table,
+                                 no_skill_scores, ranked_settings, read_glossary, repeat_offsets_km, run_record,
+                                 run_status, same_data_file, same_split, threshold_sweep)
+from edf_dnn.train.metrics import compute_metrics
+
+NAME = "mlp_single"      # a real experiment config, so hyperparameters and expected counts are real
+SETTINGS = [{"setting": 1, "dropout": 0.1, "hidden_size": 128, "learning_rate": 0.001},
+            {"setting": 2, "dropout": 0.3, "hidden_size": 256, "learning_rate": 0.0001}]
+
+
+def fake_predictions(n_pixels, seed):
+    """Labels about 20% burned, and probabilities higher for burned pixels (some skill, not perfect)."""
+    random = np.random.default_rng(seed)
+    labels = (random.random(n_pixels) < 0.2).astype(int)
+    probabilities = np.clip(0.35 + 0.25 * labels + random.normal(0, 0.2, n_pixels), 0.001, 0.999)
+    return labels, probabilities
+
+
+def make_run_folder(runs_dir, finished=True):
+    """A run folder as run.py leaves it: cross-validation records, and the final model's test set if finished."""
+    run_dir = runs_dir / NAME
+    run_dir.mkdir(parents=True)
+    (run_dir / "git_commit.txt").write_text("commit: 0123456789abcdef\nuncommitted changes: no\n")
+    fold_rows, history_rows, result_rows = [], [], []
+    for setting in SETTINGS:
+        scores = []
+        for fold in [1, 2]:
+            score = 0.7 + 0.05 * fold + 0.01 * (setting["setting"] == 1)
+            scores.append(score)
+            fold_rows.append({**setting, "repeat": 1, "fold": fold, "best_epoch": 3, "epochs_run": 5,
+                              "minutes": 1.5, "validation_burned_share": 0.15 + 0.01 * fold,
+                              "validation_roc_auc": score, "stopping_half_roc_auc": score + 0.01})
+            for epoch in range(1, 6):
+                history_rows.append({**setting, "repeat": 1, "fold": fold, "epoch": epoch,
+                                     "training_loss": 0.7 - 0.02 * epoch,
+                                     "stopping_half_roc_auc": score - 0.01 * abs(epoch - 3)})
+        result_rows.append({**setting, "folds_done": 2, "best_epoch_median": 3.0,
+                            "validation_roc_auc_mean": np.mean(scores), "validation_roc_auc_sd": np.std(scores, ddof=1),
+                            "stopping_half_roc_auc_mean": np.mean(scores) + 0.01,
+                            **{f"validation_{key}_mean": 0.4 for key in METRIC_LABELS if key != "roc_auc"},
+                            **{f"validation_{key}_sd": 0.02 for key in METRIC_LABELS if key != "roc_auc"}})
+    pd.DataFrame(fold_rows).to_csv(run_dir / "cv_folds.csv", index=False)
+    pd.DataFrame(history_rows).to_csv(run_dir / "cv_history.csv", index=False)
+    # Setting 2 first, as a reminder that the file need not be sorted
+    pd.DataFrame(result_rows[::-1]).to_csv(run_dir / "cv_results.csv", index=False)
+    if finished:
+        labels, probabilities = fake_predictions(2000, seed=1984)
+        pd.DataFrame({"cell_id": np.arange(1, 2001), "label": labels, "probability": probabilities,
+                      "distance_km": 10.0}).to_parquet(run_dir / "test_predictions.parquet")
+        metrics = compute_metrics(labels, probabilities)
+        pd.DataFrame([{**SETTINGS[0], "epochs": 3, "best_epoch_mean": 3.0, "minutes": 0.5,
+                       **{f"test_{key}": value for key, value in metrics.items()}}]).to_csv(
+            run_dir / "test_results.csv", index=False)
+    return run_dir
+
+
+# ---------------------------------------------------------------------------
+# runs.py
+# ---------------------------------------------------------------------------
+
+def test_status_record_ranking_and_chosen_setting(tmp_path):
+    assert run_status(tmp_path / NAME) == "not started"
+    run_dir = make_run_folder(tmp_path, finished=False)
+    assert run_status(run_dir) == "running"
+    assert run_record(run_dir) == {"commit": "0123456789abcdef", "uncommitted changes": "no"}
+    ranked = ranked_settings(run_dir)
+    assert list(ranked["setting"]) == [1, 2]       # best mean first, whatever the file's order
+    assert list(ranked["rank"]) == [1, 2]
+    assert best_finished_run([NAME], tmp_path) is None
+
+    finished_dir = make_run_folder(tmp_path / "finished")
+    assert run_status(finished_dir) == "done"
+    test_results, chosen = chosen_setting(finished_dir)
+    assert chosen["setting"] == test_results["setting"] == 1
+    assert best_finished_run([NAME, "mlp_tapered"], tmp_path / "finished") == NAME
+
+
+def test_repeat_offsets_spread_evenly_over_one_block():
+    assert repeat_offsets_km({"block_size_km": 200, "n_repeats": 3}) == pytest.approx([0, 200 / 3, 400 / 3])
+    assert repeat_offsets_km({"block_size_km": 200, "n_repeats": 1}) == [0]
+
+
+def test_fold_table_counts_blocks_pixels_halves_and_burned_share():
+    folds = pd.DataFrame({"repeat": 1, "cell_id": range(6), "block_id": [1, 1, 2, 3, 3, 3],
+                          "fold": [1, 1, 1, 2, 2, 2], "half": [1, 2, 2, 1, 1, 2],
+                          "distance_km": [10, 20, 30, 5, 5, 50]})
+    cv_folds = pd.DataFrame({"setting": [1, 1, 2, 2], "repeat": 1, "fold": [1, 2, 1, 2],
+                             "validation_burned_share": [0.1, 0.2, 0.1, 0.2]})
+    table = fold_table(folds, cv_folds)
+    assert list(table["blocks"]) == [2, 1]
+    assert list(table["pixels"]) == [3, 3]
+    assert list(table["half_1_pixels"]) == [1, 2]
+    assert list(table["half_2_pixels"]) == [2, 1]
+    assert list(table["median_distance_km"]) == [20, 5]
+    assert list(table["half_2_burned_share"]) == [0.1, 0.2]
+
+
+def test_same_split_compares_each_runs_folds(tmp_path):
+    folds = pd.DataFrame({"repeat": [1, 1], "cell_id": [1, 2], "fold": [1, 2]})
+    for name, run_folds in [("same", folds), ("other", folds.assign(fold=[2, 1]))]:
+        (tmp_path / name).mkdir()
+        run_folds.to_parquet(tmp_path / name / "folds.parquet")
+    assert same_split(["same", "other", "missing"], folds, tmp_path) == {"same": True, "other": False}
+
+
+def test_explore_summary_burned_share_and_data_file_check(tmp_path, capsys):
+    explore_dir, run_dir = tmp_path / "explore_data", tmp_path / "run"
+    explore_dir.mkdir()
+    run_dir.mkdir()
+    (explore_dir / "summary.txt").write_text("Rows (pixels): 10\nburned01 = 1 in 16.6% of pixels\n")
+    (explore_dir / "data_file.txt").write_text("table.csv, 100 bytes\n")
+    (run_dir / "data_file.txt").write_text("table.csv, 100 bytes\n")
+    assert explored_burned_percent(explore_dir) == 16.6
+    assert same_data_file(run_dir, explore_dir)
+    folds = pd.DataFrame({"repeat": [1], "cell_id": [1], "fold": [1]})
+    folds.to_parquet(run_dir / "folds.parquet")
+    sections.print_split_checks(["run"], folds, run_dir, runs_dir=tmp_path, explore_dir=explore_dir)
+    assert capsys.readouterr().out == ("Every run so far used these folds: `run` yes. The runs read the data "
+                                       "file the explore summary describes: yes.\n\n")
+    (run_dir / "data_file.txt").write_text("table.csv, 999 bytes\n")
+    assert not same_data_file(run_dir, explore_dir)
+
+
+def test_glossary_rows_keep_escaped_pipes_and_have_the_metric_terms():
+    glossary = read_glossary()
+    assert len(glossary["`nn.Sequential`"]) == 4               # the \|> in its last cell did not split it
+    assert "\\|>" in glossary["`nn.Sequential`"][3]
+    assert set(sections.METRIC_GLOSSARY_TERMS.values()) <= set(glossary)
+
+
+def test_confusion_counts_and_threshold_sweep_agree_with_compute_metrics():
+    labels, probabilities = fake_predictions(5000, seed=1)
+    counts = confusion_counts(labels, probabilities, 0.5)
+    assert sum(counts.values()) == 5000
+    sweep = threshold_sweep(labels, probabilities, thresholds=[0.3, 0.5, 0.7])
+    for _, row in sweep.iterrows():
+        expected = compute_metrics(labels, probabilities, threshold=row["threshold"])
+        for metric in ["recall", "specificity", "precision", "true_skill_statistic"]:
+            assert row[metric] == pytest.approx(expected[metric])
+    assert counts["true_positives"] / (counts["true_positives"] + counts["false_negatives"]) == pytest.approx(
+        compute_metrics(labels, probabilities)["recall"])
+
+
+def test_threshold_sweep_leaves_precision_undefined_when_nothing_is_flagged():
+    sweep = threshold_sweep([0, 1, 1], [0.1, 0.2, 0.3], thresholds=[0.5])
+    assert np.isnan(sweep.loc[0, "precision"])
+    assert sweep.loc[0, "recall"] == 0
+
+
+def test_calibration_table_matches_sklearn_and_counts_every_pixel():
+    labels, probabilities = fake_predictions(5000, seed=2)
+    table = calibration_table(labels, probabilities, n_bins=10)
+    assert table["pixels"].sum() == 5000
+    # Each bin's mean predicted probability, recomputed by hand from its pixels
+    bins = np.searchsorted(np.linspace(0, 1, 11)[1:-1], probabilities)
+    by_hand = pd.DataFrame({"bin": bins, "probability": probabilities, "label": labels}).groupby("bin").mean()
+    assert table["predicted"].to_numpy() == pytest.approx(by_hand["probability"].to_numpy())
+    assert table["observed"].to_numpy() == pytest.approx(by_hand["label"].to_numpy())
+
+
+def test_no_skill_scores_are_what_a_constant_prediction_scores():
+    labels, _ = fake_predictions(5000, seed=3)
+    burned_share = labels.mean()
+    constant = compute_metrics(labels, np.full(len(labels), burned_share))
+    no_skill = no_skill_scores(burned_share)
+    for metric in ["roc_auc", "brier_skill_score", "log_loss"]:
+        assert constant[metric] == pytest.approx(no_skill[metric], abs=1e-9)
+    assert no_skill["average_precision"] == pytest.approx(burned_share)
+    assert "recall" not in no_skill
+
+
+def test_metric_table_has_one_row_per_finished_run(tmp_path):
+    make_run_folder(tmp_path)
+    table = metric_table([NAME, "mlp_tapered"], "roc_auc", tmp_path)
+    assert list(table["model"]) == ["FeedforwardSingle"]
+    assert table.loc[0, "cross_validation_mean"] == pytest.approx(0.785)   # setting 1: (0.76 + 0.81) / 2
+    assert table.loc[0, "no_skill_test"] == 0.5
+    assert np.isnan(metric_table([NAME], "recall", tmp_path).loc[0, "no_skill_test"])
+
+
+# ---------------------------------------------------------------------------
+# figures.py: every figure draws on the fake run
+# ---------------------------------------------------------------------------
+
+def test_every_figure_draws(tmp_path):
+    run_dir = make_run_folder(tmp_path)
+    cv_folds, cv_history = pd.read_csv(run_dir / "cv_folds.csv"), pd.read_csv(run_dir / "cv_history.csv")
+    ranked = ranked_settings(run_dir)
+    hyperparameters = ["dropout", "hidden_size", "learning_rate"]
+    labels, probabilities = fake_predictions(2000, seed=4)
+    drawn = [
+        figures.settings_vs_places(cv_folds, ranked),
+        figures.learning_curves(cv_history, cv_folds, ranked.iloc[0], hyperparameters),
+        figures.learning_curves_by_rate(cv_history, cv_folds, ranked, hyperparameters),
+        figures.confusion_matrix_figure(confusion_counts(labels, probabilities)),
+        figures.roc_figure(labels, probabilities),
+        figures.precision_recall_figure(labels, probabilities),
+        figures.threshold_figure(threshold_sweep(labels, probabilities), "recall"),
+        figures.calibration_figure(calibration_table(labels, probabilities), labels, probabilities),
+        figures.log_loss_figure(0.5, 0.47),
+    ]
+    assert all(isinstance(figure, Figure) for figure in drawn)
+    # One panel per learning rate
+    assert len(drawn[2].axes) == ranked["learning_rate"].nunique()
+    plt.close("all")
+
+
+def test_fold_maps_paint_each_round_on_the_grid():
+    data = {"grid": {"n_rows": 4, "n_columns": 5, "cell_size_m": 1200, "x_first_column": 0.0, "y_top_row": 0.0},
+            "n_folds": 2, "n_repeats": 1, "block_size_km": 200}
+    splits = pd.DataFrame({"cell_id": [1, 2, 3, 8, 9], "split": ["pool", "pool", "pool", "pool", "test"]})
+    folds = pd.DataFrame({"repeat": 1, "cell_id": [1, 2, 3, 8], "block_id": [1, 1, 2, 2], "fold": [1, 1, 2, 2]})
+    figure = figures.fold_maps(splits, folds, data, repeat=1)
+    image = figure.axes[0].images[0].get_array()
+    # Round 1: cells 1 and 2 validate (2), cells 3 and 8 train (1), cell 9 is test (3), the rest empty (0)
+    assert image[0, 0] == 2 and image[0, 1] == 2 and image[0, 2] == 1 and image[1, 2] == 1
+    assert image[1, 3] == 3 and image[3, 4] == 0
+    plt.close("all")
+
+
+# ---------------------------------------------------------------------------
+# sections.py: what a report chunk prints
+# ---------------------------------------------------------------------------
+
+def test_run_results_print_progress_ranking_and_test_set(tmp_path, capsys):
+    sections.print_run_results(NAME, runs_dir=tmp_path)
+    assert "Not started yet" in capsys.readouterr().out
+    make_run_folder(tmp_path)
+    sections.print_run_results(NAME, runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    assert "#### FeedforwardSingle" in printed
+    assert "4 of 216 trainings" in printed            # 18 settings x 4 folds x 3 repeats in the real config
+    assert "commit `0123456`" in printed
+    assert "Final model: setting 1" in printed
+    plt.close("all")
+
+
+@pytest.mark.parametrize("metric", list(sections.METRIC_GLOSSARY_TERMS))
+def test_every_metric_tab_prints(tmp_path, capsys, metric):
+    sections.print_metric(metric, [NAME], runs_dir=tmp_path)
+    assert "No run has finished yet" in capsys.readouterr().out
+    make_run_folder(tmp_path)
+    sections.print_metric(metric, [NAME], runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    assert "(glossary)" in printed and "FeedforwardSingle" in printed
+    plt.close("all")
+
+
+def test_glossary_section_stops_on_an_unknown_term(capsys):
+    sections.print_glossary(["ROC AUC"])
+    assert "| ROC AUC |" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="renamed"):
+        sections.print_glossary(["Not a term"])
