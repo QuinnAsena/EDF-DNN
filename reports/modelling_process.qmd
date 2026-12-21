@@ -94,6 +94,10 @@ that is what keeps it independent.
 
 ## Why the validation fold is split in two
 
+1. The epoch count isn't fixed in advance. Half 1 is scored after every epoch, while training runs. Training stops itself once patience epochs pass without a better half-1 score (30 for the MLPs, 10 for the CNN). With the best at epoch 3 and patience 10, it trains to epoch 13, gives up, and goes back to a saved copy of epoch 3's weights. (loop.py:94-115)
+2. Epoch 3's weights score half 2, and that's the fold's score. The mean over all 12 folds is the setting's cross-validation score, and the best setting is chosen on it.
+3. The final model comes after all that. It trains on the whole pool for the median best epoch across the folds. No validation pixels are left to stop on, so the epoch count is fixed by then. It's scored once on the test set.
+
 **What early stopping does, in every version:** after each epoch, the network predicts the validation pixels and gets a ROC AUC. When that score hasn't improved for patience epochs, training stops and the network goes back to the epoch that scored best.
 
 Early stopping chooses an epoch: the one that scored best on the

@@ -2254,7 +2254,7 @@ to keep in step ("save any future confusion").
   `--final-only` on them reads it. A slow machine (the laptop) can go back
   to a copy with `data_dir: data` (runbook, "The data").
 
-## The CNN's test drop: early stopping picks the best of noisy epochs (2026-12-21)
+## The CNN's test drop; the CNN doesn't settle (2026-12-21)
 
 `cnn_patch` (setting 6: dropout 0.1, learning rate 1e-4, weight decay 0.1,
 final fit 2 epochs) has cross-validation ROC AUC 0.773 but test 0.700; the
@@ -2273,20 +2273,83 @@ MLPs lose 0.005-0.014. A first look, read only from `runs/`:
   in evaluation mode; batch norm's running statistics are saved with the
   best weights; `table_to_grid` picks variables by name, whichever table it
   gets.
-- **The CNN doesn't settle.** Half 1's ROC AUC changes by 0.025 from one
-  epoch to the next on average (`mlp_two_layer` setting 16: 0.005), and its
-  recall at 0.5 jumps about (repeat 2, fold 1: 0.60, 0.24, 0.57, 0.20 over
-  epochs 1-4). Early stopping keeps each fold's best epoch: 0.766 on half 1
-  there, against 0.741 at a fixed epoch 2, what the final fit gets
-  (`mlp_two_layer`: 0.772 against 0.760 at epoch 14). This is a different
-  comparison from "the halves differ by place" (2026-12-18), which compared
-  half 1 with half 2 at the chosen epoch: here both numbers are half 1, one
-  at the chosen epoch and one at a fixed epoch.
-- So the cross-validation score reports each fold's luckiest epoch and the
-  final model gets an ordinary one: about 0.025 of the 0.073 gap. The rest
-  is in the range of one model's chance (setting 6's 12 folds: 0.705-0.813;
-  the test's 0.700 is just below the lowest).
-- Open (the user, 2026-12-21): several random starts, or a long run
-  without early stopping to see whether Adam settles. A final fit takes
-  0.17 min on hansenws2's GPU. Measure on the cross-validation folds, not
-  the test set, which is scored once.
+- **Its scores jump from epoch to epoch.** Half 1's ROC AUC changes by 0.025
+  from one epoch to the next on average (`mlp_two_layer` setting 16:
+  0.005), and its recall at 0.5 jumps about (repeat 2, fold 1: 0.60, 0.24,
+  0.57, 0.20 over epochs 1-4).
+- **A wrong first reading, corrected the same day.** Half 1's ROC AUC at
+  each fold's best epoch (0.766) against a fixed epoch 2 (0.741) seemed to
+  say early stopping flatters the CNN by about 0.025. But half 1 is the
+  half that chose the best epoch, so it wins there by construction. Half 2,
+  which chose nothing, says otherwise on repeat 1 (the long run below), but
+  not on every fold of repeats 2 and 3 (the random starts below).
+
+**The long run** (`manual_zone/scratch/cnn_settling.py`, results in
+`runs/scratch_cnn_settling/`, 70 min on hansenws2's GPU): setting 6 and
+FeedforwardTwo's setting 16 trained 100 epochs without early stopping on
+repeat 1's four folds, both halves scored every epoch.
+
+- **The CNN peaks at epoch 2, then overfits.** Half 2's ROC AUC, mean of the
+  four folds: 0.778 at epoch 1, 0.787 at 2, 0.770 at 3, 0.758 at 10, 0.732
+  at 20, 0.752 at 100. Its training loss keeps falling (0.52 to 0.16): it
+  learns the training places. On half 2, epoch 2 scores as well as or better
+  than early stopping's epoch on all four folds of repeat 1 (best epochs 1,
+  1, 11, 1). Other folds want more: see the random starts below.
+- **It never settles.** Half 2's ROC AUC moves 0.016 per epoch at epochs
+  2-10 and still 0.017 at 81-100; its mean probability swings between about
+  0.05 and 0.6 throughout. FeedforwardTwo climbs for 20-40 epochs, then
+  holds (0.005 per epoch, mean probability steady), its training loss
+  levelling at 0.47.
+- **Early stopping on half 1 helps the CNN little**: the epoch-to-epoch
+  changes of half 1 and half 2 correlate weakly in ROC AUC (0.27), but
+  strongly in mean probability (0.88): the level swings are the model's,
+  everywhere at once, not the place's.
+- **Check**: the CNN's first epochs reproduced cnn_patch's own trainings
+  exactly (same GPU, same seed). FeedforwardTwo's did not (0.002 apart at
+  epoch 1, more later): it ran on the laptop CPU, whose arithmetic differs.
+- **Left open**: one final model is a noisy draw, and 0.700 may be a bad one;
+  or the test blocks are a hard place for the CNN (its folds already run
+  0.705-0.813, and it fails where the MLPs don't). Next: five random starts
+  on every fold (`cnn_random_starts.py`).
+
+**Random starts** (`manual_zone/scratch/cnn_random_starts.py`, results in
+`runs/scratch_cnn_random_starts/`, 22 min on hansenws2's GPU): setting 6 at
+the final fit's 2 epochs and FeedforwardTwo's setting 16 at its 14, each from
+5 seeds (1984-1988) on all 12 folds, same training pixels; the seed changes
+the starting weights, batch order and dropout. Half 2's ROC AUC:
+
+| | CNN, 2 epochs | FeedforwardTwo, 14 epochs |
+|---|---|---|
+| Spread from the start alone (sd per fold, mean of 12) | 0.021 | 0.006 |
+| Widest range on one fold | 0.613-0.742 (3-2) | 0.707-0.740 (3-2) |
+| Spread of half 2's mean probability between starts (sd) | 0.12 | 0.016 |
+| One start, mean | 0.757 | 0.768 |
+| Average of the 5 starts' probabilities (ensemble) | 0.774 | 0.771 |
+
+- **One CNN is a lottery**, in its ranking and more so in its probability
+  level: a 0.12 swing between starts covers the test model's 0.16 against
+  0.33 in cross-validation.
+- **Averaging 5 starts fixes most of it**: the ensemble beats the starts'
+  mean on all 12 folds (+0.017 on average), level with FeedforwardTwo, whose
+  starts already agree (+0.003).
+- **Two folds stay bad even averaged** (2-4: 0.691, 3-2: 0.697), like the
+  test's 0.700: a single start on a place the CNN finds hard.
+- **The 2 epochs may cost on some folds after all.** The run's early-stopped
+  trainings (one per fold, mean 0.773) beat all five 2-epoch starts on 2-2,
+  2-4 and 3-2, where early stopping ran 4-7 epochs (by 0.009-0.03 over the
+  best start, 0.04-0.10 over the starts' mean), and on 3-4 at epoch 2 itself
+  (luck). Over the 12 folds the run's rank among the starts averages 2.8 of
+  5 (2.5 by chance): a hint that some places need more than 2 epochs, not
+  proof.
+- **Check, corrected**: seed 1984 did not reproduce the runs' half 1 at epoch
+  2 (repeat 1, fold 1: 0.656 against 0.686). Not a bug: the runs score half
+  1 after every epoch, and any pass over a DataLoader, even unshuffled,
+  draws a number from torch's global random generator; `batch_loader`'s
+  RandomSampler has no generator of its own, so from epoch 2 on the batches
+  come in another order. Confirmed on that fold: with a validation pass
+  between the epochs, seed 1984 gives the run's 0.6861 exactly; without,
+  0.6562. The final fit, like this script, does not score between epochs.
+- **Options, not decided**: a final CNN averaged over several starts (about 1
+  minute on the GPU), reported as a second look at the test set chosen after
+  the first; steadier training (lower learning rate, bigger batches, flipped
+  and rotated patches).

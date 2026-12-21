@@ -1,10 +1,17 @@
 """Does the CNN settle if it trains on? A long run without early stopping, on cross-validation folds.
 
 Why: cnn_patch's half-1 ROC AUC jumps about from one epoch to the next (0.025
-on average; FeedforwardTwo 0.005), so early stopping reports each fold's
-luckiest epoch, while the final model, trained a fixed 2 epochs, gets an
-ordinary one (NOTES 2026-12-21, "The CNN's test drop"). Does Adam settle if
-training goes on, and after how many epochs?
+on average; FeedforwardTwo 0.005). Does Adam settle if training goes on, and
+after how many epochs? And does the final model, trained a fixed 2 epochs,
+miss what early stopping found in each fold?
+
+Result (2026-12-21, NOTES "The CNN's test drop; the CNN doesn't settle"):
+the CNN does not settle. Half 2's ROC AUC peaks at epoch 2 (mean 0.787),
+then falls as the CNN overfits (0.732 at epoch 20), and keeps jumping about
+0.016 per epoch to the end. On half 2, epoch 2 beats early stopping's epoch
+on all four folds of repeat 1; on some folds of repeats 2 and 3 more epochs
+did better (cnn_random_starts.py), so 2 epochs may not suit every place.
+FeedforwardTwo climbs for 20-40 epochs, then holds steady.
 
 What it does: cnn_patch's chosen setting (6) and, as the yardstick,
 mlp_two_layer's (16), each trained for N_EPOCHS with no early stopping on

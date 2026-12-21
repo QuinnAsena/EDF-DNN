@@ -333,11 +333,25 @@ def test_every_metric_tab_prints(tmp_path, capsys, metric):
     sections.print_metric(metric, [NAME], runs_dir=tmp_path)
     printed = capsys.readouterr().out
     assert "(glossary)" in printed and "FeedforwardSingle" in printed
+    assert "best finished model in cross-validation" in printed
+    plt.close("all")
+
+
+def test_a_metric_tab_illustrates_the_run_it_is_given(tmp_path, capsys):
+    # The best in cross-validation is the second run (+0.02), but the report names the first
+    make_run_folder(tmp_path)
+    copy_as_second_run(tmp_path)
+    sections.print_metric("roc_auc", [NAME, "mlp_tapered"], runs_dir=tmp_path, illustrated=NAME)
+    printed = capsys.readouterr().out
+    assert "FeedforwardSingle's final model" in printed and "chosen for the figures" in printed
+    # A named run that hasn't finished says so, instead of falling back to another
+    sections.print_metric("roc_auc", [NAME, "cnn_patch"], runs_dir=tmp_path, illustrated="cnn_patch")
+    assert "`cnn_patch` has not finished yet" in capsys.readouterr().out
     plt.close("all")
 
 
 def test_glossary_section_stops_on_an_unknown_term(capsys):
-    sections.print_glossary(["ROC AUC"])
-    assert "| ROC AUC |" in capsys.readouterr().out
+    sections.print_glossary(["ROC AUC (area under the receiver operating characteristic curve)"])
+    assert "| ROC AUC (area under the receiver operating characteristic curve) |" in capsys.readouterr().out
     with pytest.raises(ValueError, match="renamed"):
         sections.print_glossary(["Not a term"])

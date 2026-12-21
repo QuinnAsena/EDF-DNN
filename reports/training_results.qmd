@@ -27,13 +27,17 @@ import pandas as pd
 
 from edf_dnn.report.figures import use_report_style
 from edf_dnn.report.runs import RUNS, explored_burned_percent, load_experiment, repeat_offsets_km
-from edf_dnn.report.sections import (print_comparison, print_fold_maps, print_fold_table, print_glossary,
-                                     print_metric, print_model_structures, print_run_results, print_split_checks)
+from edf_dnn.report.sections import (print_comparison, print_fold_comparison, print_fold_maps, print_fold_table,
+                                     print_glossary, print_metric, print_model_structures, print_run_results,
+                                     print_split_checks)
 
 use_report_style()
 MLP_RUNS = ["mlp_single", "mlp_two_layer", "mlp_tapered"]   # dev_quick, the smoke test, is left out
 CNN_RUNS = ["cnn_patch"]
 ALL_RUNS = MLP_RUNS + CNN_RUNS
+# The model the metric tabs' figures show, on its test set. Named, not the best
+# in cross-validation: that is a near-tie the CNN wins by 0.001, while the talking points read FeedforwardTwo
+ILLUSTRATED_RUN = "mlp_two_layer"
 # The run whose split records the maps and fold table use. Every run makes
 # the same split from data.yaml; print_split_checks confirms the others did
 REFERENCE_RUN = RUNS / "mlp_two_layer"
@@ -54,33 +58,33 @@ burned_percent = explored_burned_percent()
 
 # Introduction
 
-Builiding on the RF models I am training deep neural networks (DNNs) to perform the same task:
+Building on the RF models, I am training deep neural networks (DNNs) to perform the same task:
 
 1. Multilayer perceptrons (MLPs) are 'simple' neural networks using tabular data and hidden layers
   - `FeedforwardSingle` has a single hidden layer; one step different from logistic regression
   - `FeedforwardTwo` has two hidden layers; deeper neural network
   - `FeedforwardTapered` has two layers, the second is half the size of the first
 2. Convolutional neural networks (CNNs) are more complex, using the spatial context of a window around the target pixel
-  - `CenterContextCNN` takes the Global average of the patch (patch mean), the model then procedes similar to an MLP. `CenterContextCNN`is a half-way step between the MLPs and `PatchCNN` to test spatial context.
-  - `PatchCNN` 'flattens' the patch (turns the matric into a vector) and uses the $m x n$ patch to calculate the weights. Thus has $m x n$ times more weights than the MLPs, and can learn spatial patterns in the data.
-3. U-Net is a CNN variant *not yet included* where each convolution predicts every pixel in the window rather than the centre pixel only
+  - `CentreContextCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, then averages each filter's output over the whole patch (global average), so it knows *what* is nearby but not *where*; the centre pixel's own values are added, and the model then proceeds similar to an MLP. `CentreContextCNN` is a half-way step between the MLPs and `PatchCNN` to test spatial context. `CentreContextCNN` is *Dropped*, just used for benchmarking.
+  - `PatchCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, pools (aggregates) the result to 3 × 3, then 'flattens' it (turns the matrix into a vector) for an MLP-like head. It keeps *where* things are in the patch, so it can learn spatial patterns in the data. The filters are shared across the patch, so it has  about 1.3 times FeedforwardTwo's weights.
+3. U-Net is a CNN variant *not yet included* that predicts every pixel of a tile at once, rather than the centre pixel only
 
 The expected benefits are that MLPs can learn non-linear relationships between the variables, and CNNs can learn spatial patterns in the data.
 
 Matching Lora's design
 
--  200 km blocks; 20% of the `{python} f"{n_pixels:,}"` pixels held out as the test 
+- 200 km blocks; 20% of the `{python} f"{n_pixels:,}"` pixels held out as the test set
 - Target variable:`burned01` = 1.2 km pixels with > 50% burned in 2010–2024;
   - includes only cells with at least 20% forest cover
   - ~`{python} burned_percent`% burned pixels
-- 5 folds (one held-out test fold, 4 for training and validation). Folds are balanced training on every burned pixel and as many unburned (1:1). 
+- 5 folds (one held-out test fold, 4 for training and validation). Training pixels are balanced: every burned pixel and as many unburned (1:1); validation and test keep the real share.
   - The same design, not the same blocks
-- Variables: using `{python} n_variables` variables, the 35 `_sum` columns and `forest` are dropped. 
-  - I am using raw variables, *Not* the 50 PCs (yet)
+- Variables: using `{python} n_variables` variables; the 35 `_sum` columns and `forest` are dropped.
+  - I am using the original variables (min-max scaled), *not* the 50 PCs (yet)
 
 What is different:
 
-- each validation fold is split in two halves (early stopping on half 1, scores on half 2);
+- Each validation fold is split in two halves (early stopping on half 1, scores on half 2);
 - Repeat spatial cross-validation: the whole cross-validation is repeated `{python} n_repeats` times on a shifted block grid; the final model trains on the whole pool for the median best epoch and is scored once on the test set.
 
 The full pipeline as a diagram:
@@ -90,7 +94,7 @@ The full pipeline as a diagram:
 Glossary because there are a million acronyms and terms that I can barely keep track of...
 
 ::: {.callout-note collapse="true"}
-## Terms used in this document. This is a dropdown because there the table is so big. Subsets of the table are introduced throughout.
+## Terms used in this document. This is a dropdown because the table is so big. Subsets of the table are introduced throughout.
 
 ```{python}
 #| output: asis
@@ -98,12 +102,15 @@ Glossary because there are a million acronyms and terms that I can barely keep t
 # The glossary's own rows, so this document and the glossary never define a
 # term two ways. Add or remove terms here; a term the glossary lacks stops the render
 print_glossary([
-    "Training / validation / test set", "Spatial block CV", "Cross-validation, fold, k",
+    "Training / validation / test set", "Spatial block CV (cross-validation)", "Cross-validation, fold, k",
     "Validation halves (stopping half, scoring half)", "Repeated (spatial) cross-validation",
     "Downsampling", "Min-max scaling", "MLP (multilayer perceptron)", "CNN (convolutional neural network)",
     "Hidden layer, `hidden_size`", "Dropout", "Logit", "Loss function", "Epoch", "Learning rate",
-    "Weight decay, AdamW", "Hyperparameter", "Grid search", "Overfitting", "Early stopping, patience",
-    "Threshold", "Confusion matrix", "ROC AUC", "ROC curve", "Average precision (PR AUC)",
+    "Weight decay, AdamW (Adam with decoupled weight decay)", "Hyperparameter", "Grid search", "Overfitting",
+    "Early stopping, patience", "Threshold", "Confusion matrix",
+    "ROC AUC (area under the receiver operating characteristic curve)",
+    "ROC (receiver operating characteristic) curve",
+    "Average precision (PR AUC: area under the precision-recall curve)",
     "Precision-recall curve", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
     "Brier score", "Brier skill score", "Log loss", "Calibration", "Reliability diagram",
     "Burned share (prevalence)",
@@ -113,24 +120,24 @@ print_glossary([
 
 ## Model structures
 
-Below is the code of each model structure and flow charts of the design.
 
-::: {.callout-note collapse="true"}
-## Terms used in this document (from `docs/glossary.md`)
+::: {.callout-note}
+## Terms used in this section (from `docs/glossary.md`)
 
 ```{python}
 #| output: asis
 #| echo: false
-#|code-fold: false
 # The glossary's own rows, so this document and the glossary never define a
 # term two ways. Add or remove terms here; a term the glossary lacks stops the render
 print_glossary([
-    "Hidden layer, `hidden_size`", "Dropout", "Learning rate",
+ "MLP (multilayer perceptron)", "CNN (convolutional neural network)",
 ])
 ```
 :::
 
-### MLPs and CNN
+### MLPs and CNN {#sec-mlpcnn}
+
+Below is the code of each model structure and flow charts of the design.
 
 ::: {.panel-tabset}
 
@@ -166,22 +173,20 @@ print_model_structures(ALL_RUNS)
 
 ## Repeat k-fold spatial cross validation
 
+- Repeat spatial k-fold cross-validation is the same as regular k-fold cross-validation but ultimately takes the average parameters across repeats. The repeats are intended to avoid random clumping of pixels causing bias in the training.
+- During repeat spatial k-fold cross-validation, the best epoch (i.e., the best set of weights from the itterative training process) is chosen on on half of the validation fold and scored on the other half. This process avoids a 'lucky draw' in training.
+
+
 ::: {.panel-tabset}
 
-#### Rounds of one repeat
+Fold distributions after 3 repeats. 3 repeats are used shifting the folds diagonally:
 
-![](../runs/scratch_fold_figures/fold_rounds_test0.2_folds4.png)
+For repeat r of R = 3, with blocks of B = 200 km:
 
-#### Where the pixels go
+- x shift = y shift = (r − 1) × B / R
+- block 1 = 0 shift; block 2 shifted 66.7 km from block 1; block 3 shifted 133.3 km from block 1
 
-![](../runs/scratch_fold_figures/split_shares.png)
-
-:::
-
-
-The folds of every repeat, drawn from the split the runs recorded (`runs/mlp_two_layer/folds.parquet`):
-
-::: {.panel-tabset}
+B / R apart keeps every repeat's block edges at least 67 km from the others' edges, the most three grids can manage.
 
 ```{python}
 #| output: asis
@@ -191,6 +196,8 @@ print_fold_maps(splits, folds, data)
 
 :::
 
+Summaries per repeat (The distance column: how far validation pixels are from anything the model trained on):
+
 ```{python}
 #| output: asis
 #| echo: false
@@ -198,32 +205,35 @@ print_fold_table(folds, reference_cv_folds, data)
 print_split_checks(ALL_RUNS, folds, REFERENCE_RUN)
 ```
 
---talking points--
-
-- The test set (`{python} n_test_blocks` blocks) stays on repeat 1's grid; each repeat shifts the grid by a
-  third of a block (`{python} ", ".join(f"{offset:.0f}" for offset in offsets_km)` km), giving new blocks,
-  folds and halves from the same `{python} f"{n_pool_pixels:,}"` pool pixels.
-- Why a shift and not a new seed: the folds are dealt from the blocks by a fixed rule, so a new seed
-  gives the same folds; only new blocks give a new split. Shifting by a whole block (200 km) would give
-  the same blocks again, so the repeats are spread evenly over one block: every repeat's block edges are
-  at least 67 km from the others'. Of the pixel pairs that share a fold in repeat 1, only 27% still
-  share one in repeat 2 and 26% in repeat 3; two unrelated splits would give 25%. So the repeats are
-  nearly as different as independent splits.
-- Why repeat: one split is one arbitrary draw. In both MLPs so far, repeat 1 scores about 0.02 higher in
-  ROC AUC than repeats 2 and 3: the luck of one split is as large as the differences between settings.
-- Why halves: early stopping picks its epoch on half 1, so in principle half 1's score flatters the
-  model; half 2 had no say, so its score is the clean one. In practice (2026-12-18) the two halves
-  differ by place far more than by that choice: fold by fold, half 1 minus half 2 runs from −0.04 to
-  +0.06 in ROC AUC and averages about 0 (+0.005 FeedforwardTwo, −0.007 FeedforwardSingle so far). The
-  flattering is too small to see, which is reassuring; half 2 stays the score we report.
-- The distance column: how far validation pixels are from anything the model trained on. Repeat 1's
-  are the farthest (median 46–55 km, against 41–46 and 36–40 km in repeats 2 and 3: the test blocks,
-  on repeat 1's grid, cut the shifted blocks into smaller pieces), yet repeat 1 scores highest: the
-  repeat effect is about which places share a fold, not about distance.
 
 ## Training
 
+First, a set of hyper-parameters needs to be chosen by running a grid search over dropout, hidden sizes, and learning rate (@sec-mlpcnn). Basically, this is testing the number of neurons in the hidden layers of the MLP, the proportion of neurons that are randomly dropped out during training, and the increments of the optimizer.
+
+
+
+::: {.callout-note}
+## Terms used in this section (from `docs/glossary.md`)
+
+```{python}
+#| output: asis
+#| echo: false
+# The glossary's own rows, so this document and the glossary never define a
+# term two ways. Add or remove terms here; a term the glossary lacks stops the render
+print_glossary([
+    "Hidden layer, `hidden_size`", "Dropout", "Learning rate",
+    "ROC AUC (area under the receiver operating characteristic curve)",
+    "ROC (receiver operating characteristic) curve",
+    "Average precision (PR AUC: area under the precision-recall curve)",
+])
+```
+:::
+
+
 ### MLP results
+
+The following is the hyper-parameter selection results from a grid search of dropout, hidden sizes, and learning rates. The best setting is chosen on the mean ROC AUC across all folds and repeats.
+
 
 ::: {.panel-tabset}
 
@@ -242,7 +252,7 @@ for name in MLP_RUNS:
 print_comparison(MLP_RUNS)
 ```
 
---talking points-- (from the results of 2026-12-18, morning; check them against the render)
+--talking points-- (checked against the finished runs 2026-12-21)
 
 - The settings barely matter, the places do. FeedforwardTwo's 18 settings score 0.759–0.772 on average,
   while a fold's score ranges from 0.73 to 0.81 depending on where it is (the grey lines run roughly
@@ -255,11 +265,13 @@ print_comparison(MLP_RUNS)
   curves are on different pixels (1:1 training, real-share half 1), so compare their shapes, not their levels.
 - Learning rate: smaller steps need more epochs, for about the same score. Over all its trainings at each
   rate, FeedforwardTwo's median best epoch is about 9 at 0.001, 12 at 0.0005 and 36 at 0.0001
-  (FeedforwardSingle so far: 24, 37 and 101); the figure shows each rate's best setting only.
+  (FeedforwardSingle: 25.5, 38 and 100); the figure shows each rate's best setting only.
 - FeedforwardTwo often peaks early: in 22% of its trainings the best epoch was 5 or less (repeat 3,
-  fold 4: epochs 1–6 for every setting). FeedforwardSingle did not. On those folds more training makes the
-  model worse at the new place.
-- No training came near the 1000-epoch cap (the longest ran 460 epochs).
+  fold 4: epochs 1–6 for 17 of 18 settings). FeedforwardSingle rarely did (6%). On those folds more
+  training makes the model worse at the new place.
+- No training came near the 1000-epoch cap (the longest ran 460 epochs; the CNN's longest, 35).
+- Few epochs is normal here: one epoch is a pass over about 258,000 training pixels, so the MLP already
+  makes about 63 weight updates per epoch (4,096 pixels per batch) and the CNN about 1,000 (256 per batch).
 - Ideas not drawn yet: scores against distance from training (the `distance_km` of each prediction), and a
   map of the test predictions.
 
@@ -274,14 +286,41 @@ for name in CNN_RUNS:
 
 ### U-Net results
 
+## Which model does best?
+
+```{python}
+#| output: asis
+#| echo: false
+print_comparison(ALL_RUNS)
+print_fold_comparison(ALL_RUNS, reference="FeedforwardTwo")
+```
+
+![Five random starts of the CNN and FeedforwardTwo on every fold, and their average (from `manual_zone/scratch/cnn_random_starts.py`).](../runs/scratch_cnn_random_starts/random_starts.png)
+
+--talking points-- (2026-12-21)
+
+- In cross-validation it's a tie: 0.765–0.773 ROC AUC between models, against 0.70–0.82 between folds. The
+  place decides the score, not the model (the lines run level across the MLPs).
+- On the same folds as FeedforwardTwo: the CNN is higher on 6 of 12 (mean +0.001), FeedforwardTapered on 9
+  (0.000), FeedforwardSingle on 6 (−0.006).
+- The lines cross at the CNN: it wins and loses in different places from the MLPs (best of the four on 5
+  folds, worst on 5).
+- On the test set the MLPs hold up (0.755–0.767); the CNN drops to 0.700 and its mean probability halves
+  (0.16, against 0.33 in cross-validation).
+- Why: one CNN is a lottery. From 5 random starts, its score moves by 0.02 per fold (FeedforwardTwo 0.006)
+  and its mean probability by 0.12 (0.016). Averaging the 5 lifts it from 0.757 to 0.774, level with
+  FeedforwardTwo (0.771). Two folds stay bad even averaged (0.69, 0.70), like the test set.
+- The CNN overfits fast (best at epoch 2 on repeat 1, `runs/scratch_cnn_settling/`), but some folds did
+  better with 4–7 epochs: 2 epochs may not suit every place.
+- The MLPs' mean test probability (0.36–0.38) is twice the 17.6% burned: the cost of training on 1:1 pixels.
+
 ## Metrics on the test set
 
 Each tab: the metric's definition (from the glossary), what a perfect and a no-skill model score, a
-figure of the best finished model in cross-validation on its test set, and the metric for every finished
-model.
+figure of FeedforwardTwo on its test set, and the metric for every finished model.
 
-<!-- The talking points below are FeedforwardTwo's test set (2026-12-18), the only finished model then;
-the figures switch to whichever finished model scores best in cross-validation. -->
+<!-- The talking points below are FeedforwardTwo's test set (2026-12-18); the figures show it too
+(ILLUSTRATED_RUN in the setup chunk). -->
 
 ::: {.panel-tabset}
 
@@ -290,7 +329,7 @@ the figures switch to whichever finished model scores best in cross-validation. 
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("confusion_matrix", ALL_RUNS)
+print_metric("confusion_matrix", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -307,7 +346,7 @@ print_metric("confusion_matrix", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("roc_auc", ALL_RUNS)
+print_metric("roc_auc", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -323,7 +362,7 @@ print_metric("roc_auc", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("average_precision", ALL_RUNS)
+print_metric("average_precision", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -338,7 +377,7 @@ print_metric("average_precision", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("recall", ALL_RUNS)
+print_metric("recall", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -351,7 +390,7 @@ print_metric("recall", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("specificity", ALL_RUNS)
+print_metric("specificity", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -364,7 +403,7 @@ print_metric("specificity", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("precision", ALL_RUNS)
+print_metric("precision", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -378,7 +417,7 @@ print_metric("precision", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("true_skill_statistic", ALL_RUNS)
+print_metric("true_skill_statistic", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -394,7 +433,7 @@ print_metric("true_skill_statistic", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("brier_skill_score", ALL_RUNS)
+print_metric("brier_skill_score", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -408,7 +447,7 @@ print_metric("brier_skill_score", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("calibration", ALL_RUNS)
+print_metric("calibration", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--
@@ -425,7 +464,7 @@ print_metric("calibration", ALL_RUNS)
 ```{python}
 #| output: asis
 #| echo: false
-print_metric("log_loss", ALL_RUNS)
+print_metric("log_loss", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 ```
 
 --talking points--

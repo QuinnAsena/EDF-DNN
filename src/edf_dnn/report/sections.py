@@ -24,8 +24,8 @@ from edf_dnn.train.run import grid_settings, new_model
 # The glossary row behind each metric tab (docs/glossary.md's term column)
 METRIC_GLOSSARY_TERMS = {
     "confusion_matrix": "Confusion matrix",
-    "roc_auc": "ROC AUC",
-    "average_precision": "Average precision (PR AUC)",
+    "roc_auc": "ROC AUC (area under the receiver operating characteristic curve)",
+    "average_precision": "Average precision (PR AUC: area under the precision-recall curve)",
     "recall": "Recall (sensitivity)",
     "specificity": "Specificity",
     "precision": "Precision",
@@ -233,18 +233,28 @@ def print_fold_comparison(names, reference, metric="roc_auc", runs_dir=RUNS, exp
     show(figures.paired_differences_figure(differences, reference, metric, order))
 
 
-def print_metric(metric, names, runs_dir=RUNS, experiments_dir=EXPERIMENTS, glossary_path=GLOSSARY, threshold=0.5):
+def print_metric(metric, names, runs_dir=RUNS, experiments_dir=EXPERIMENTS, glossary_path=GLOSSARY, threshold=0.5,
+                 illustrated=None):
     """One metric's tab: its glossary definition, perfect and no-skill values, a figure, and every finished model.
 
-    metric: a key of METRIC_GLOSSARY_TERMS. The figure shows the finished run
-    that scored best in cross-validation (best_finished_run), on its test set.
+    metric      : a key of METRIC_GLOSSARY_TERMS
+    illustrated : the run whose final model the figure shows, on its test set
+                  ("mlp_two_layer"); None for the finished run that scored
+                  best in cross-validation (best_finished_run)
     """
     glossary = read_glossary(glossary_path)
     term = METRIC_GLOSSARY_TERMS[metric]
     print(f"*{term}* (glossary): {glossary[term][1]}\n")
-    illustrated = best_finished_run(names, runs_dir)
+    # Why this run: named by the report, or the best in cross-validation (never
+    # the best on the test set, so the test set only ever scores)
+    reason = "the model chosen for the figures" if illustrated else "the best finished model in cross-validation"
     if illustrated is None:
-        print("No run has finished yet: the figure and table appear once one has.\n")
+        illustrated = best_finished_run(names, runs_dir)
+        if illustrated is None:
+            print("No run has finished yet: the figure and table appear once one has.\n")
+            return
+    elif run_status(runs_dir / illustrated) != "done":
+        print(f"`{illustrated}` has not finished yet: the figure and table appear once it has.\n")
         return
     experiment, _ = load_experiment(illustrated, experiments_dir)
     test_results, _ = chosen_setting(runs_dir / illustrated)
@@ -263,7 +273,7 @@ def print_metric(metric, names, runs_dir=RUNS, experiments_dir=EXPERIMENTS, glos
         print(f"The Brier score itself: {test_results['test_brier']:.3f}, against "
               f"{burned_share * (1 - burned_share):.3f} for always predicting the burned share.\n")
     print(f"Figure: {experiment['model']['architecture']}'s final model on the test set "
-          f"({len(labels):,} pixels), the best finished model in cross-validation.\n")
+          f"({len(labels):,} pixels), {reason}.\n")
 
     if metric == "confusion_matrix":
         show(figures.confusion_matrix_figure(confusion_counts(labels, probabilities, threshold)))
