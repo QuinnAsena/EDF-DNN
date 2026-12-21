@@ -14,11 +14,11 @@ from IPython.display import display
 
 from edf_dnn.report import figures
 from edf_dnn.report.runs import (EXPERIMENTS, EXPLORE, GLOSSARY, METRIC_LABELS, PERFECT_SCORES, RUNS,
-                                 best_finished_run, calibration_table, chosen_setting, confusion_counts,
-                                 describe_setting, expected_trainings, fold_table, hyperparameter_names,
-                                 load_experiment, metric_table, no_skill_scores, ranked_settings, read_glossary,
-                                 repeat_offsets_km, run_record, run_status, same_data_file, same_split,
-                                 threshold_sweep)
+                                 best_finished_run, calibration_table, chosen_fold_scores, chosen_setting,
+                                 confusion_counts, describe_setting, expected_trainings, fold_table,
+                                 hyperparameter_names, load_experiment, metric_table, no_skill_scores,
+                                 paired_differences, ranked_settings, read_glossary, repeat_offsets_km, run_record,
+                                 run_status, same_data_file, same_split, threshold_sweep)
 from edf_dnn.train.run import grid_settings, new_model
 
 # The glossary row behind each metric tab (docs/glossary.md's term column)
@@ -185,23 +185,52 @@ def print_run_results(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
 
 
 def print_comparison(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
-    """One row per run: its status, chosen setting, cross-validation score and test scores (once done)."""
+    """One row per run: its status, chosen setting, final model's epochs, cross-validation and test scores (once done).
+
+    The mean predicted probability on the test set, beside its burned share,
+    shows the level of a model's probabilities, which the ranking scores
+    (ROC AUC, average precision) can't see: after 1:1 training they run high.
+    """
     rows = []
     for name in names:
         experiment, _ = load_experiment(name, experiments_dir)
         row = {"model": experiment["model"]["architecture"], "status": run_status(runs_dir / name)}
         if row["status"] == "done":
             test_results, chosen = chosen_setting(runs_dir / name)
+            probabilities = pd.read_parquet(runs_dir / name / "test_predictions.parquet", columns=["probability"])
             row.update({
                 "chosen setting": describe_setting(chosen, hyperparameter_names(experiment)),
+                "final model epochs": str(int(test_results["epochs"])),
                 "cross-validation ROC AUC, half 2": (f"{chosen['validation_roc_auc_mean']:.3f} ± "
                                                      f"{chosen['validation_roc_auc_sd']:.3f}"),
                 "test ROC AUC": f"{test_results['test_roc_auc']:.3f}",
                 "test average precision": f"{test_results['test_average_precision']:.3f}",
+                "test mean probability (burned share)": (f"{probabilities['probability'].mean():.2f} "
+                                                         f"({test_results['test_burned_share']:.2f})"),
                 "test Brier skill score": f"{test_results['test_brier_skill_score']:.3f}",
             })
         rows.append(row)
     print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
+
+
+def print_fold_comparison(names, reference, metric="roc_auc", runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """The finished models fold by fold: their scores on the same folds, then each one's difference from the reference.
+
+    reference: an architecture name ("FeedforwardTwo"), the model the others
+    are measured against.
+    """
+    fold_scores = chosen_fold_scores(names, metric, runs_dir, experiments_dir)
+    if fold_scores.empty:
+        print("No run has finished yet: the figures appear once one has.\n")
+        return
+    metric_rows = metric_table(names, metric, runs_dir, experiments_dir)
+    show(figures.fold_scores_by_model(fold_scores, metric_rows, metric))
+    if reference not in set(fold_scores["model"]) or fold_scores["model"].nunique() < 2:
+        print(f"{reference} and at least one other model must finish before they can be compared.\n")
+        return
+    differences = paired_differences(fold_scores, reference)
+    order = [model for model in metric_rows["model"] if model != reference]
+    show(figures.paired_differences_figure(differences, reference, metric, order))
 
 
 def print_metric(metric, names, runs_dir=RUNS, experiments_dir=EXPERIMENTS, glossary_path=GLOSSARY, threshold=0.5):

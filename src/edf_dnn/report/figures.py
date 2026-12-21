@@ -312,3 +312,71 @@ def log_loss_figure(model_log_loss, no_skill_log_loss):
     axis.set_title("The cost of one prediction", loc="left")
     axis.legend(loc="upper center")
     return figure
+
+
+# ---------------------------------------------------------------------------
+# Comparing models
+# ---------------------------------------------------------------------------
+
+def fold_scores_by_model(fold_scores, metric_rows, metric="roc_auc"):
+    """Each model's chosen setting on every fold (half 2), the mean over the folds, and its test score.
+
+    A grey line joins one fold's scores across the models: the same pixels,
+    so lines that run roughly level mean that the place sets the score more
+    than the model does. fold_scores: chosen_fold_scores(); metric_rows:
+    metric_table() for the same metric, in the order to draw the models.
+    """
+    models = list(metric_rows["model"])
+    position = {model: index for index, model in enumerate(models)}
+    figure, axis = plt.subplots(figsize=(8, 3.8))
+    # One fold of one repeat, across the models
+    for _, rows in fold_scores.groupby(["repeat", "fold"]):
+        rows = rows.assign(x=rows["model"].map(position)).sort_values("x")
+        axis.plot(rows["x"], rows["score"], color=INK_SECONDARY, linewidth=0.8, alpha=0.5)
+    axis.plot(fold_scores["model"].map(position), fold_scores["score"], "o", color=VALIDATION,
+              markersize=4, alpha=0.8)
+    # The mean over the folds, what chose the setting; the test diamond a
+    # little to the right, so it doesn't hide behind the fold dots
+    axis.plot(range(len(models)), metric_rows["cross_validation_mean"], "_", color=INK, markersize=26,
+              markeredgewidth=2)
+    axis.plot([x + 0.18 for x in range(len(models))], metric_rows["test"], "D", color=TEST, markersize=7)
+    axis.set_xticks(range(len(models)), models)
+    axis.set(ylabel=f"{METRIC_LABELS[metric]}")
+    axis.set_title(f"{METRIC_LABELS[metric]} of each model's chosen setting, fold by fold", loc="left")
+    axis.legend(handles=[Line2D([], [], color=INK_SECONDARY, linewidth=0.8, label="one fold (the same pixels)"),
+                         Line2D([], [], color=VALIDATION, marker="o", linestyle="", label="fold score, half 2"),
+                         Line2D([], [], color=INK, marker="_", markersize=12, markeredgewidth=2, linestyle="",
+                                label="mean over the folds"),
+                         Line2D([], [], color=TEST, marker="D", linestyle="", label="test set (final model)")],
+                loc="upper left", bbox_to_anchor=(1.01, 1))
+    return figure
+
+
+def paired_differences_figure(differences, reference, metric="roc_auc", order=None):
+    """Each model minus the reference, fold by fold: dots right of 0 are folds where the model scored higher.
+
+    differences: paired_differences(); order: the models from top to bottom
+    (default: as they come). Beside each row: on how many folds the model
+    scored higher, and the mean difference.
+    """
+    models = order or list(differences["model"].unique())
+    figure, axis = plt.subplots(figsize=(8, 1.2 + 0.6 * len(models)))
+    axis.axvline(0, color=FRAME_LINE, linewidth=1.2)
+    for row, model in enumerate(models):
+        values = differences.loc[differences["model"] == model, "difference"]
+        axis.plot(values, np.full(len(values), row), "o", color=VALIDATION, markersize=5, alpha=0.8)
+        axis.plot(values.mean(), row, "|", color=INK, markersize=18, markeredgewidth=2)
+        # x in axes units (just right of the panel), y in data units (the row).
+        # Rounded first, then + 0.0, so a tiny negative mean shows as +0.000, not -0.000
+        mean = round(values.mean(), 3) + 0.0
+        axis.text(1.01, row, f"higher on {(values > 0).sum()} of {len(values)}, mean {mean:+.3f}",
+                  transform=axis.get_yaxis_transform(), va="center", fontsize=8, color=INK_SECONDARY)
+    axis.set_yticks(range(len(models)), models)
+    axis.set_ylim(len(models) - 0.5, -0.5)   # the first model at the top
+    axis.set(xlabel=f"{METRIC_LABELS[metric]} minus {reference}'s, on the same fold (half 2)")
+    axis.set_title(f"Each model against {reference}, fold by fold", loc="left")
+    axis.legend(handles=[Line2D([], [], color=VALIDATION, marker="o", linestyle="", label="one fold"),
+                         Line2D([], [], color=INK, marker="|", markersize=10, markeredgewidth=2, linestyle="",
+                                label="mean")],
+                loc="lower left", ncols=2)
+    return figure

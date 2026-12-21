@@ -52,32 +52,45 @@ burned_percent = explored_burned_percent()
 ```
 
 
-# introduction
+# Introduction
 
-Matching Lora's settings of 200km blocks, number of folds...
+Builiding on the RF models I am training deep neural networks (DNNs) to perform the same task:
 
---talking points-- (Claude's facts to write around; the inline numbers update on render)
+1. Multilayer perceptrons (MLPs) are 'simple' neural networks using tabular data and hidden layers
+  - `FeedforwardSingle` has a single hidden layer; one step different from logistic regression
+  - `FeedforwardTwo` has two hidden layers; deeper neural network
+  - `FeedforwardTapered` has two layers, the second is half the size of the first
+2. Convolutional neural networks (CNNs) are more complex, using the spatial context of a window around the target pixel
+  - `CenterContextCNN` takes the Global average of the patch (patch mean), the model then procedes similar to an MLP. `CenterContextCNN`is a half-way step between the MLPs and `PatchCNN` to test spatial context.
+  - `PatchCNN` 'flattens' the patch (turns the matric into a vector) and uses the $m x n$ patch to calculate the weights. Thus has $m x n$ times more weights than the MLPs, and can learn spatial patterns in the data.
+3. U-Net is a CNN variant *not yet included* where each convolution predicts every pixel in the window rather than the centre pixel only
 
-- The task: `burned01`, whether more than half of a 1.2 km cell burned in 2010–2024;
-  `{python} f"{n_pixels:,}"` cells with at least 20% forest, `{python} burned_percent`% burned,
-  `{python} n_variables` drivers.
-- Matched to Lora's design:
-  200 km blocks;
-  about 20% of the pixels held out as the test set (here `{python} n_test_blocks` blocks, `{python} f"{n_test_pixels:,}"` pixels);
-  4 cross-validation folds (her 5 folds with fold 1 as the test set = our test set + 4 folds);
-  training on every burned pixel and as many unburned (1:1).
-- The same design, not the same blocks: hers are assigned by `blockCV::cv_spatial` (at random, burned counts
-  balanced); ours are dealt so that folds match in size and burned share. Compare the scores, not fold by fold.
-- Variables: like her, the 35 `_sum` columns and `forest` are dropped. Unlike her, the 70 fire-weather
-  columns stay as they are (she replaces them with 50 principal components) and `ysb_min` stays.
-- What we add: each validation fold is split in two halves (early stopping on half 1, scores on half 2);
-  the whole cross-validation is repeated `{python} n_repeats` times on a shifted block grid; the final
-  model trains on the whole pool for the median best epoch and is scored once on the test set.
+The expected benefits are that MLPs can learn non-linear relationships between the variables, and CNNs can learn spatial patterns in the data.
+
+Matching Lora's design
+
+-  200 km blocks; 20% of the `{python} f"{n_pixels:,}"` pixels held out as the test 
+- Target variable:`burned01` = 1.2 km pixels with > 50% burned in 2010–2024;
+  - includes only cells with at least 20% forest cover
+  - ~`{python} burned_percent`% burned pixels
+- 5 folds (one held-out test fold, 4 for training and validation). Folds are balanced training on every burned pixel and as many unburned (1:1). 
+  - The same design, not the same blocks
+- Variables: using `{python} n_variables` variables, the 35 `_sum` columns and `forest` are dropped. 
+  - I am using raw variables, *Not* the 50 PCs (yet)
+
+What is different:
+
+- each validation fold is split in two halves (early stopping on half 1, scores on half 2);
+- Repeat spatial cross-validation: the whole cross-validation is repeated `{python} n_repeats` times on a shifted block grid; the final model trains on the whole pool for the median best epoch and is scored once on the test set.
+
+The full pipeline as a diagram:
 
 ![The pipeline of one experiment, as `run.py` runs it (from `manual_zone/scratch/figures_models.py`).](../runs/scratch_model_figures/pipeline.png)
 
+Glossary because there are a million acronyms and terms that I can barely keep track of...
+
 ::: {.callout-note collapse="true"}
-## Terms used in this document (from `docs/glossary.md`)
+## Terms used in this document. This is a dropdown because there the table is so big. Subsets of the table are introduced throughout.
 
 ```{python}
 #| output: asis
@@ -99,6 +112,23 @@ print_glossary([
 :::
 
 ## Model structures
+
+Below is the code of each model structure and flow charts of the design.
+
+::: {.callout-note collapse="true"}
+## Terms used in this document (from `docs/glossary.md`)
+
+```{python}
+#| output: asis
+#| echo: false
+#|code-fold: false
+# The glossary's own rows, so this document and the glossary never define a
+# term two ways. Add or remove terms here; a term the glossary lacks stops the render
+print_glossary([
+    "Hidden layer, `hidden_size`", "Dropout", "Learning rate",
+])
+```
+:::
 
 ### MLPs and CNN
 
@@ -124,20 +154,15 @@ print_model_structures(ALL_RUNS)
 
 :::
 
---talking points--
-
 - An MLP sees one pixel at a time: its `{python} n_variables` values. The CNN sees a patch around the
   pixel: 9 × 9 cells (10.8 km across), `{python} n_variables + 1` channels (the variables plus a "valid"
   channel, 1 where a cell has data).
 - Every model searches the same 3 learning rates × 3 dropouts; the MLPs also 2 hidden sizes, the CNN 2
   weight decays instead: 18 settings each, 216 trainings each.
-- Only PatchCNN is trained. CentreContextCNN (in `cnns.png`) was dropped: in the comparison it could not be
-  told apart from PatchCNN, and it varied more between seeds.
+- Only `PatchCNN` is trained. CentreContextCNN (in `cnns.png`) was dropped: in the comparison it could not be
+  told apart from `PatchCNN`, and it varied more between seeds.
 - No model ends in a sigmoid: each returns a logit, and `BCEWithLogitsLoss` applies the sigmoid inside the
   loss.
-- Fact-check: `cnns.png` is a little out of date. Its subtitle says run.py's CNN path is "next (TODO)"
-  (it is done), and its training box says "Adam step" (the CNN uses AdamW with weight decay). It needs
-  `figures_models.py` re-run, after the MLP queue (one real-data job at a time).
 
 ## Repeat k-fold spatial cross validation
 
@@ -153,9 +178,6 @@ print_model_structures(ALL_RUNS)
 
 :::
 
-<!-- Not shown from runs/scratch_fold_figures: fold_rounds_test0.1_folds5.png,
-the option not chosen (test 10%, 5 folds). The repeats are drawn below from
-the runs' own records. -->
 
 The folds of every repeat, drawn from the split the runs recorded (`runs/mlp_two_layer/folds.parquet`):
 

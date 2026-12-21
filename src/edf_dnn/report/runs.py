@@ -149,8 +149,16 @@ def explored_burned_percent(explore_dir=EXPLORE):
 
 
 def same_data_file(run_dir, explore_dir=EXPLORE):
-    """Did the run read the data file the explore summary describes (identical data_file.txt records)?"""
-    return (run_dir / "data_file.txt").read_text() == (explore_dir / "data_file.txt").read_text()
+    """Did the run read the data file the explore summary describes (same size and modified time)?
+
+    data_file.txt's "file:" line, the path, is left out: runs before
+    2026-12-21 read a copy in data/, later ones the source on Z: (data_dir in
+    data.yaml), and a copy checked against the source is the same data.
+    """
+    def size_and_time(folder):
+        lines = (folder / "data_file.txt").read_text().splitlines()
+        return [line for line in lines if not line.startswith("file:")]
+    return size_and_time(run_dir) == size_and_time(explore_dir)
 
 
 def read_glossary(path=GLOSSARY):
@@ -255,3 +263,48 @@ def metric_table(names, metric, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
                      "no_skill_test": no_skill_scores(test_results["test_burned_share"]).get(metric, np.nan)})
     return pd.DataFrame(rows, columns=["model", "cross_validation_mean", "cross_validation_sd", "test",
                                        "no_skill_test"])
+
+
+# ---------------------------------------------------------------------------
+# Comparing models
+# ---------------------------------------------------------------------------
+
+def chosen_fold_scores(names, metric="roc_auc", runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """Each finished run's chosen setting, fold by fold: its half-2 score on every fold of every repeat.
+
+    One row per run x repeat x fold: model (the architecture), repeat, fold,
+    score. Every run used the same folds (print_split_checks), so rows with
+    the same repeat and fold were scored on the same pixels, and the models
+    can be compared fold by fold.
+    """
+    frames = []
+    for name in names:
+        if run_status(runs_dir / name) != "done":
+            continue
+        experiment, _ = load_experiment(name, experiments_dir)
+        test_results, _ = chosen_setting(runs_dir / name)
+        cv_folds = pd.read_csv(runs_dir / name / "cv_folds.csv")
+        chosen = cv_folds[cv_folds["setting"] == test_results["setting"]]
+        frames.append(pd.DataFrame({"model": experiment["model"]["architecture"], "repeat": chosen["repeat"],
+                                    "fold": chosen["fold"], "score": chosen[f"validation_{metric}"]}))
+    if not frames:
+        return pd.DataFrame(columns=["model", "repeat", "fold", "score"])
+    return pd.concat(frames, ignore_index=True)   # stack the runs, like dplyr::bind_rows()
+
+
+def paired_differences(fold_scores, reference):
+    """Each model's score minus the reference model's, on the same fold of the same repeat.
+
+    A hard place is hard for every model, so the fold-to-fold spread moves
+    all the scores together; the difference on the same pixels leaves the
+    model's own part, like the differences of a paired t-test.
+    fold_scores: chosen_fold_scores(); reference: an architecture name
+    ("FeedforwardTwo"). Rows: model (all but the reference), repeat, fold,
+    difference (above 0: better than the reference on that fold).
+    """
+    # One column per model, one row per repeat x fold, like tidyr::pivot_wider();
+    # pivot() refuses a model with two scores on one fold
+    wide = fold_scores.pivot(index=["repeat", "fold"], columns="model", values="score")
+    differences = wide.drop(columns=reference).sub(wide[reference], axis=0)
+    # Back to one row per model x fold, like tidyr::pivot_longer()
+    return differences.reset_index().melt(id_vars=["repeat", "fold"], var_name="model", value_name="difference")

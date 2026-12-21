@@ -93,6 +93,17 @@ def test_reading_the_source_itself_needs_no_copy(source_and_copy):
     assert historical_table_path(data) == source_path
 
 
+def test_reading_the_source_itself_says_when_the_drive_is_missing(tmp_path):
+    # data_dir = source_dir, as in data.yaml since 2026-12-21, but nothing
+    # there (as when Z: isn't mounted after a WSL restart): the plain
+    # "mounted?" message, not a file error from deep inside pandas
+    unmounted = str(tmp_path / "mnt" / "z")
+    data = {"data_dir": unmounted, "source_dir": unmounted, "historical_table": "points.csv"}
+
+    with pytest.raises(FileNotFoundError, match="mounted"):
+        historical_table_path(data)
+
+
 def test_file_is_described_by_size_and_time(source_and_copy):
     source_path, _ = source_and_copy
     assert describe_file(source_path).startswith(f"{source_path.stat().st_size:,} bytes, modified ")

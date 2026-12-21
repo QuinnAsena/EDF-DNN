@@ -10,7 +10,7 @@ My personal guide to setting up and working in EDF-DNN.
 | Python + all packages | `~/projects/EDF-DNN/.pixi/envs/default/` |
 | Package list and versions | `pixi.toml` (what I ask for), `pixi.lock` (what got installed) |
 | My own code | `src/edf_dnn/`, importable from anywhere as `edf_dnn` |
-| Input data | `data/` (not in git): `model_ds_2010_2024.csv`, a copy of the colleague's file on the network drive, the definitive one (`source_dir` in `configs/data.yaml`); see "The data" below |
+| Input data | `model_ds_2010_2024.csv`, the colleague's file on the network drive (Z:, mounted at `/mnt/z`), read there directly (`data_dir` in `configs/data.yaml`); `data/` (not in git) keeps the copy the earlier runs read. See "The data" below |
 
 What every folder is for: [repo-description.md](repo-description.md).
 ML terms: [glossary.md](glossary.md).
@@ -74,19 +74,18 @@ terminal. If WSL won't start at all, see "When WSL won't start" below.
   pixi run -e cuda python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
   ```
 
-- **Get the data**: mount the network drive, copy the table keeping its
-  modified time (`check-data` compares it, so a plain `cp` would fail), then
-  check. Expect "The copy matches the source", and a clock on EST: run
-  records note the file's modified time in local time, so another time zone
-  would make the same file look different between machines.
+- **Get the data**: mount the network drive, then check. Expect "Runs read
+  the source itself, and it is there", and a clock on EST: run records note
+  the file's modified time in local time, so another time zone would make
+  the same file look different between machines.
 
   ```bash
   sudo mkdir -p /mnt/z && sudo mount -t drvfs '\\10.60.2.10\FF_Lab' /mnt/z
-  mkdir -p data
-  cp --preserve=timestamps "/mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets/model_ds_2010_2024.csv" data/
   pixi run check-data
   date
   ```
+
+  On a machine that reads the drive slowly, use a copy instead ("The data").
 
 - **Run the tests**: all should pass.
 
@@ -191,21 +190,25 @@ Hyper-V VMs fails with 0x80070569".
 
 The definitive historical table is the colleague's, on the network drive:
 `Z:\personal_storage\lora_storage\EDF burn risk\EDF-boreal-burn-risk-map\Datasets\model_ds_2010_2024.csv`.
-Runs read a copy in `data/`, because reading the drive from WSL is far too
-slow (1 GB in 31 minutes). Every read checks the copy against the source
-first (size and modified time) and stops if they differ.
+Runs read it there directly (`data_dir` = `source_dir` in
+`configs/data.yaml`, since 2026-12-21): hansenws2 reads the drive quickly,
+and there is no copy to fall behind. The drive must be mounted (below).
+
+Runs before 2026-12-21 read a copy in `data/`, because the laptop reads the
+drive from WSL far too slowly (1 GB in 31 minutes). Keep that copy: those
+runs' saved configs name it, so `--final-only` on them reads it. To read a
+copy again (on a slow machine), set `data_dir: data` and copy the file into
+`data/` keeping its modified time: with Windows Explorer into
+`\\wsl.localhost\Ubuntu\home\asenaq\projects\EDF-DNN\data\` (Windows adds a
+small `...csv:Zone.Identifier` file beside it: harmless, can be deleted), or
+`cp --preserve=timestamps` from the terminal. Every read then checks the
+copy against the source first (size and modified time) and stops if they
+differ; `pixi run check-data` says "The copy matches the source".
 
 **When the colleague updates the file:**
 
-1. Copy it with Windows Explorer from the `Datasets` folder on Z: into
-   `\\wsl.localhost\Ubuntu\home\asenaq\projects\EDF-DNN\data\`, replacing the
-   old copy. Explorer keeps the file's modified time, which the check
-   compares. (Windows adds a small `...csv:Zone.Identifier` file beside it:
-   harmless, can be deleted.) Where WSL reads the drive quickly
-   (hansenws2), copy from the terminal instead, keeping the modified time:
-   `cp --preserve=timestamps` as in "Setting up a new machine".
-2. `pixi run check-data`: "The copy matches the source".
-3. `pixi run explore`, then read `runs/explore_data/summary.txt` and look
+1. `pixi run check-data`: the new size and modified time.
+2. `pixi run explore`, then read `runs/explore_data/summary.txt` and look
    through the histograms and `pixels_map.png`: what changed?
 
 **The drive in WSL** is mounted at `/mnt/z`, and the mount is gone after

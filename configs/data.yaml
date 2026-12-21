@@ -5,16 +5,18 @@
 # colleague's, on the network drive: Z:\personal_storage\lora_storage\
 # EDF burn risk\EDF-boreal-burn-risk-map\Datasets, mounted at /mnt/z in WSL
 # (her master grid rasters and point shapefile are in ..\GIS, beside
-# Datasets). Reading it there from WSL takes over an hour (1 GB in 31
-# minutes, NOTES 2026-12-11), so runs read a copy in data_dir, made from
-# Windows (Explorer) and never edited. Every read first compares the copy
-# with the source (size and modified time; data/source.py): a copy that
-# differs, or a source that can't be reached, stops the run. To check by
-# hand: pixi run check-data. A relative path is taken from the repo root,
-# an absolute one is used as it is; data_dir = source_dir reads the source
-# itself.
+# Datasets). Runs read it there directly: data_dir = source_dir (the user,
+# 2026-12-21), so there is no copy that could fall behind the source.
+# hansenws2 reads the drive quickly; the drive must be mounted, and a source
+# that can't be reached stops the run (runbook, "The data"). On a computer
+# that reads the drive slowly (the laptop: 1 GB in 31 minutes, NOTES
+# 2026-12-11), data_dir can name a copy instead (runs before 2026-12-21 read
+# one in data): every read then first compares the copy with the source
+# (size and modified time; data/source.py) and stops if they differ. To
+# check by hand: pixi run check-data. A relative path is taken from the repo
+# root, an absolute one is used as it is.
 source_dir: /mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets
-data_dir: data
+data_dir: /mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets
 
 # Historical data, 2010-2024: one row per 1.2 km cell, point-sampled at the
 # cell centres by the colleague, over the ABoVE domain, cells with forest

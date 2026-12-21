@@ -2229,3 +2229,64 @@ picked on the test set.
   `reports/.gitignore` (Quarto's): new files, so the next run's
   `git_commit.txt` would say "uncommitted changes: yes". Test renders go to
   a scratch folder (`quarto render ... --output-dir`).
+
+## Runs read the source on Z: directly (2026-12-21)
+
+The user: point `data_dir` at the source, so there is one file and no copy
+to keep in step ("save any future confusion").
+
+- `configs/data.yaml`: `data_dir` = `source_dir`, the colleague's
+  `Datasets` folder on Z:. `historical_table_path` already read the source
+  itself in that case; it now also stops with the "Is the network drive
+  mounted?" message when the file isn't there (`check_source_reachable`),
+  rather than a file error from pandas. The mount is gone after every WSL
+  restart, and a run can't start without it, as before (the copy was
+  checked against the source on every read).
+- `pixi run check-data` says "Runs read the source itself, and it is there"
+  instead of "The copy matches the source".
+- Reading the table (2.75 GB) from Z: on hansenws2: 1.2 min
+  (`cnn_settling.py`'s `load_pixel_table`, 2026-12-21). The laptop took over
+  an hour.
+- `data_file.txt` records the path, so earlier runs say `data/...` and new
+  ones `/mnt/z/...` for the same file. The report's `same_data_file` now
+  compares size and modified time only, as the copy check does.
+- `data/` keeps the copy: the four grids' saved configs name it, so
+  `--final-only` on them reads it. A slow machine (the laptop) can go back
+  to a copy with `data_dir: data` (runbook, "The data").
+
+## The CNN's test drop: early stopping picks the best of noisy epochs (2026-12-21)
+
+`cnn_patch` (setting 6: dropout 0.1, learning rate 1e-4, weight decay 0.1,
+final fit 2 epochs) has cross-validation ROC AUC 0.773 but test 0.700; the
+MLPs lose 0.005-0.014. A first look, read only from `runs/`:
+
+- **Its probabilities dropped, not only its ranking.** Mean test
+  probability 0.16 against 0.33 in its cross-validation folds (setting 6:
+  0.31-0.33 per repeat); `mlp_two_layer` 0.36 against 0.39. Recall at 0.5
+  is 0.22 (setting 6's folds: 0.35-0.82); the only positive Brier skill of
+  any model (+0.09), because its probabilities happen to sit near the
+  burned share.
+- **The same at every distance** from training (0.18 at 0-5 km, 0.14 at
+  50-100 km; the MLP 0.39 and 0.33), so not the CNN's borrowing from nearby
+  training pixels.
+- **Not the code**: the final fit follows a fold's recipe; prediction runs
+  in evaluation mode; batch norm's running statistics are saved with the
+  best weights; `table_to_grid` picks variables by name, whichever table it
+  gets.
+- **The CNN doesn't settle.** Half 1's ROC AUC changes by 0.025 from one
+  epoch to the next on average (`mlp_two_layer` setting 16: 0.005), and its
+  recall at 0.5 jumps about (repeat 2, fold 1: 0.60, 0.24, 0.57, 0.20 over
+  epochs 1-4). Early stopping keeps each fold's best epoch: 0.766 on half 1
+  there, against 0.741 at a fixed epoch 2, what the final fit gets
+  (`mlp_two_layer`: 0.772 against 0.760 at epoch 14). This is a different
+  comparison from "the halves differ by place" (2026-12-18), which compared
+  half 1 with half 2 at the chosen epoch: here both numbers are half 1, one
+  at the chosen epoch and one at a fixed epoch.
+- So the cross-validation score reports each fold's luckiest epoch and the
+  final model gets an ordinary one: about 0.025 of the 0.073 gap. The rest
+  is in the range of one model's chance (setting 6's 12 folds: 0.705-0.813;
+  the test's 0.700 is just below the lowest).
+- Open (the user, 2026-12-21): several random starts, or a long run
+  without early stopping to see whether Adam settles. A final fit takes
+  0.17 min on hansenws2's GPU. Measure on the cross-validation folds, not
+  the test set, which is scored once.

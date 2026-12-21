@@ -10,6 +10,8 @@ import matplotlib
 
 matplotlib.use("Agg")   # draw without a screen
 
+import shutil
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -17,7 +19,8 @@ import pytest
 from matplotlib.figure import Figure
 
 from edf_dnn.report import figures, sections
-from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibration_table, chosen_setting,
+from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibration_table, chosen_fold_scores,
+                                 chosen_setting, paired_differences,
                                  confusion_counts, explored_burned_percent, fold_table, metric_table,
                                  no_skill_scores, ranked_settings, read_glossary, repeat_offsets_km, run_record,
                                  run_status, same_data_file, same_split, threshold_sweep)
@@ -78,6 +81,15 @@ def make_run_folder(runs_dir, finished=True):
 # runs.py
 # ---------------------------------------------------------------------------
 
+
+def copy_as_second_run(runs_dir, name="mlp_tapered", added=0.02):
+    """The fake run copied as another experiment, its fold scores `added` higher: two models to compare."""
+    shutil.copytree(runs_dir / NAME, runs_dir / name)
+    cv_folds = pd.read_csv(runs_dir / name / "cv_folds.csv")
+    cv_folds["validation_roc_auc"] += added
+    cv_folds.to_csv(runs_dir / name / "cv_folds.csv", index=False)
+
+
 def test_status_record_ranking_and_chosen_setting(tmp_path):
     assert run_status(tmp_path / NAME) == "not started"
     run_dir = make_run_folder(tmp_path, finished=False)
@@ -128,8 +140,13 @@ def test_explore_summary_burned_share_and_data_file_check(tmp_path, capsys):
     explore_dir.mkdir()
     run_dir.mkdir()
     (explore_dir / "summary.txt").write_text("Rows (pixels): 10\nburned01 = 1 in 16.6% of pixels\n")
-    (explore_dir / "data_file.txt").write_text("table.csv, 100 bytes\n")
-    (run_dir / "data_file.txt").write_text("table.csv, 100 bytes\n")
+    # data_file.txt as record_data_file writes it: the path, then size and time.
+    # The explore summary read the copy in data/, the run the source on Z:
+    # (data_dir since 2026-12-21): the same file, so the same data
+    (explore_dir / "data_file.txt").write_text("file: /repo/data/table.csv\n"
+                                               "100 bytes, modified 2026-12-10 12:43:30\n")
+    (run_dir / "data_file.txt").write_text("file: /mnt/z/Datasets/table.csv\n"
+                                           "100 bytes, modified 2026-12-10 12:43:30\n")
     assert explored_burned_percent(explore_dir) == 16.6
     assert same_data_file(run_dir, explore_dir)
     folds = pd.DataFrame({"repeat": [1], "cell_id": [1], "fold": [1]})
@@ -137,7 +154,12 @@ def test_explore_summary_burned_share_and_data_file_check(tmp_path, capsys):
     sections.print_split_checks(["run"], folds, run_dir, runs_dir=tmp_path, explore_dir=explore_dir)
     assert capsys.readouterr().out == ("Every run so far used these folds: `run` yes. The runs read the data "
                                        "file the explore summary describes: yes.\n\n")
-    (run_dir / "data_file.txt").write_text("table.csv, 999 bytes\n")
+    # A different size, or the same size modified later: another version of the file
+    (run_dir / "data_file.txt").write_text("file: /mnt/z/Datasets/table.csv\n"
+                                           "999 bytes, modified 2026-12-10 12:43:30\n")
+    assert not same_data_file(run_dir, explore_dir)
+    (run_dir / "data_file.txt").write_text("file: /mnt/z/Datasets/table.csv\n"
+                                           "100 bytes, modified 2026-12-20 09:00:00\n")
     assert not same_data_file(run_dir, explore_dir)
 
 
@@ -198,6 +220,22 @@ def test_metric_table_has_one_row_per_finished_run(tmp_path):
     assert np.isnan(metric_table([NAME], "recall", tmp_path).loc[0, "no_skill_test"])
 
 
+def test_fold_scores_of_the_chosen_setting_and_their_paired_differences(tmp_path):
+    make_run_folder(tmp_path)
+    copy_as_second_run(tmp_path)
+    scores = chosen_fold_scores([NAME, "mlp_tapered", "mlp_two_layer"], runs_dir=tmp_path)
+    # Only finished runs (mlp_two_layer hasn't started); the final model's setting (1), fold by fold
+    assert list(scores["model"].unique()) == ["FeedforwardSingle", "FeedforwardTapered"]
+    assert scores.loc[scores["model"] == "FeedforwardSingle", "score"].tolist() == pytest.approx([0.76, 0.81])
+    differences = paired_differences(scores, "FeedforwardSingle")
+    assert set(differences["model"]) == {"FeedforwardTapered"}
+    assert differences["difference"].tolist() == pytest.approx([0.02, 0.02])
+    # A model with two scores on one fold is refused, not averaged
+    with pytest.raises(ValueError):
+        paired_differences(pd.concat([scores, scores]), "FeedforwardSingle")
+    assert chosen_fold_scores(["mlp_two_layer"], runs_dir=tmp_path).empty
+
+
 # ---------------------------------------------------------------------------
 # figures.py: every figure draws on the fake run
 # ---------------------------------------------------------------------------
@@ -238,6 +276,18 @@ def test_fold_maps_paint_each_round_on_the_grid():
     plt.close("all")
 
 
+def test_comparison_figures_draw_and_count_the_folds_won():
+    fold_scores = pd.DataFrame({"model": ["A", "A", "B", "B"], "repeat": 1, "fold": [1, 2, 1, 2],
+                                "score": [0.70, 0.80, 0.72, 0.79]})
+    metric_rows = pd.DataFrame({"model": ["A", "B"], "cross_validation_mean": [0.75, 0.755], "test": [0.74, 0.70]})
+    by_model = figures.fold_scores_by_model(fold_scores, metric_rows)
+    paired = figures.paired_differences_figure(paired_differences(fold_scores, "A"), "A")
+    assert isinstance(by_model, Figure) and isinstance(paired, Figure)
+    # B - A: +0.02 on fold 1, -0.01 on fold 2
+    assert [text.get_text() for text in paired.axes[0].texts] == ["higher on 1 of 2, mean +0.005"]
+    plt.close("all")
+
+
 # ---------------------------------------------------------------------------
 # sections.py: what a report chunk prints
 # ---------------------------------------------------------------------------
@@ -252,6 +302,26 @@ def test_run_results_print_progress_ranking_and_test_set(tmp_path, capsys):
     assert "4 of 216 trainings" in printed            # 18 settings x 4 folds x 3 repeats in the real config
     assert "commit `0123456`" in printed
     assert "Final model: setting 1" in printed
+    plt.close("all")
+
+
+def test_comparison_table_and_fold_comparison_print(tmp_path, capsys):
+    sections.print_fold_comparison([NAME], "FeedforwardSingle", runs_dir=tmp_path)
+    assert "No run has finished yet" in capsys.readouterr().out
+    run_dir = make_run_folder(tmp_path)
+    sections.print_comparison([NAME, "mlp_tapered"], runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    # The mean test probability beside the burned share; the unstarted run gets a row too
+    test_predictions = pd.read_parquet(run_dir / "test_predictions.parquet")
+    assert (f"{test_predictions['probability'].mean():.2f} ({test_predictions['label'].mean():.2f})"
+            in printed)
+    assert "FeedforwardTapered" in printed and "not started" in printed
+    # One model only: its fold scores, but nothing to compare it with yet
+    sections.print_fold_comparison([NAME], "FeedforwardSingle", runs_dir=tmp_path)
+    assert "must finish before" in capsys.readouterr().out
+    copy_as_second_run(tmp_path)
+    sections.print_fold_comparison([NAME, "mlp_tapered"], "FeedforwardSingle", runs_dir=tmp_path)
+    assert "must finish before" not in capsys.readouterr().out
     plt.close("all")
 
 
