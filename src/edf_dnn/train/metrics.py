@@ -65,7 +65,8 @@ def compute_metrics(labels, probabilities, threshold=0.5):
 
     # Average precision: area under the precision-recall curve. It looks only at
     # how well the burned class is found, so it is more telling than ROC AUC
-    # when burns are rare. A useless model scores the burned share (about 0.14).
+    # when burns are rare. A useless model scores the burned share (0.15 to 0.18
+    # across our folds, 0.176 on the test set).
     # The old code used the trapezoid rule on the PR curve; but the curve is a
     # staircase, and straight lines between its corners misstate the area.
     # Average precision adds up the steps instead (sklearn's recommended summary).
@@ -81,7 +82,7 @@ def compute_metrics(labels, probabilities, threshold=0.5):
 
     # Brier skill score: the Brier score relative to a no-skill reference that
     # always predicts the burned share, which scores burned_share * (1 - burned_share)
-    # (about 0.118 at 13.7% burned). 1 = perfect, 0 = no better than the
+    # (0.145 on the test set, 17.6% burned). 1 = perfect, 0 = no better than the
     # reference, below 0 = worse. Comparable across folds with different burn rates.
     # Wheatcroft (2019), Int. J. Forecasting 35: 573-579, on reading skill scores:
     # https://doi.org/10.1016/j.ijforecast.2018.11.010

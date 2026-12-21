@@ -18,6 +18,175 @@ ML terms: [glossary.md](glossary.md).
 Open the repo from a WSL terminal with `code ~/projects/EDF-DNN`.
 Avoid working from `/mnt/c/...`: the Windows drive is about 10x slower from WSL.
 
+## Setting up a new machine
+
+Done in this order on hansenws2 ("Cuddles", Threadripper + RTX 4060 Ti) on
+2026-12-18, from a fresh WSL Ubuntu. Every command goes in the WSL (Ubuntu)
+terminal. If WSL won't start at all, see "When WSL won't start" below.
+
+- **Check the GPU** (GPU machines only). WSL uses the Windows NVIDIA driver;
+  nothing to install in Linux. This should list the card:
+
+  ```bash
+  nvidia-smi
+  ```
+
+- **Install pixi, inside Linux** (a Windows pixi can't build the `linux-64`
+  environments). Use the laptop's version, from `pixi --version` there: a
+  newer pixi may rewrite `pixi.lock`, and runs would then record
+  "uncommitted changes: yes".
+
+  ```bash
+  cd ~
+  curl -fsSL https://pixi.sh/install.sh | PIXI_VERSION=v0.83.0 bash
+  ```
+
+  Close and reopen the terminal, then check it says `pixi 0.83.0`:
+
+  ```bash
+  pixi --version
+  ```
+
+- **Get the code**, into the Linux filesystem (not `/mnt/c`). The last
+  command should name the latest commit on GitHub:
+
+  ```bash
+  mkdir -p ~/projects && cd ~/projects
+  git clone https://github.com/QuinnAsena/EDF-DNN.git
+  cd EDF-DNN
+  git log --oneline -1
+  ```
+
+- **Build the environments** (the cuda one downloads a few GB). The last
+  command should print nothing: `pixi.lock` untouched.
+
+  ```bash
+  pixi install
+  pixi install -e cuda
+  git status --short
+  ```
+
+  `pixi install -e cuda` on GPU machines only.
+
+- **Check PyTorch sees the GPU**: it should print `True` and the card's name.
+
+  ```bash
+  pixi run -e cuda python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+  ```
+
+- **Get the data**: mount the network drive, copy the table keeping its
+  modified time (`check-data` compares it, so a plain `cp` would fail), then
+  check. Expect "The copy matches the source", and a clock on EST: run
+  records note the file's modified time in local time, so another time zone
+  would make the same file look different between machines.
+
+  ```bash
+  sudo mkdir -p /mnt/z && sudo mount -t drvfs '\\10.60.2.10\FF_Lab' /mnt/z
+  mkdir -p data
+  cp --preserve=timestamps "/mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets/model_ds_2010_2024.csv" data/
+  pixi run check-data
+  date
+  ```
+
+- **Run the tests**: all should pass.
+
+  ```bash
+  pixi run test
+  ```
+
+- **Optional extras**:
+  - `pixi run register-kernel`, to render the reports on this machine;
+  - "One-time VS Code setup" below;
+  - Claude's memory: copy `~/.claude/projects/-home-asenaq-projects-EDF-DNN/memory/`
+    from the laptop, after Claude Code has been opened once in the repo here.
+    The folder name comes from the repo's path, so it is the same when the
+    user and path are.
+
+- **Time a CNN epoch before starting a grid** (GPU machines):
+
+  ```bash
+  pixi run -e cuda python manual_zone/scratch/time_cnn_epoch.py
+  ```
+
+  Treat its estimate as a lower bound: on hansenws2 it predicted about 1 min
+  per training, and the first real one took 2.2 min.
+
+- **Start a grid in tmux**, so it survives the terminal closing (see also
+  "Running an experiment"). `runs/` isn't in a fresh clone (gitignored), and
+  `git status --short` must print nothing, so the run records
+  "uncommitted changes: no":
+
+  ```bash
+  git status --short
+  mkdir -p runs
+  tmux new -s cnn
+  pixi run -e cuda python -m edf_dnn.train.run configs/experiments/cnn_patch.yaml > runs/cnn_patch.log 2>&1
+  ```
+
+  - Ctrl-b then d detaches: the run goes on.
+  - `tmux attach -t cnn` goes back to it.
+  - `tail -f runs/cnn_patch.log` watches; Ctrl-c stops watching, not the run.
+  - If `tmux` isn't there: `sudo apt install tmux`.
+
+- **Leave it running**:
+  - Disconnect from Remote Desktop, or lock the screen (Win+L). Never sign
+    out: that ends the Windows session, WSL, and the run.
+  - Set sleep to "never".
+  - Don't `git pull` while a grid runs: a `--resume` should continue on the
+    same code.
+  - After a restart: mount Z: again (above), then the same command with
+    `--resume` ("Running an experiment").
+
+## When WSL won't start (error 0x80070569)
+
+If opening Ubuntu, or `wsl` in PowerShell, fails with
+
+```
+Wsl/Service/CreateInstance/CreateVm/HCS/0x80070569
+Logon failure: the user has not been granted the requested logon type at this computer.
+```
+
+WSL 2 runs inside a small Hyper-V virtual machine, which Windows starts
+under a built-in account, `NT VIRTUAL MACHINE\Virtual Machines`. That account
+needs the "Log on as a service" right. On a domain computer, a domain Group
+Policy can set that list without it; local admin rights can't override a
+domain policy. This is what blocked hansenws2 until IT fixed it on
+2026-12-18.
+
+**To check:** open PowerShell as administrator (Windows key, type
+PowerShell, right-click → Run as administrator), then:
+
+1. Run `secpol.msc`. Go to Security Settings → Local Policies → User Rights
+   Assignment, and double-click "Log on as a service".
+   - `NT VIRTUAL MACHINE\Virtual Machines` missing from the list: that's
+     the cause.
+   - "Add User or Group" greyed out: a domain policy sets the list, so IT
+     has to fix it.
+2. Find the policy's name, to pass on to IT. Run these as two separate
+   commands:
+
+   ```powershell
+   mkdir C:\temp
+   gpresult /scope computer /h C:\temp\gp.html
+   ```
+
+   Open `C:\temp\gp.html` in a browser and search for "Log on as a
+   service": the "Winning GPO" column names the policy (on hansenws2: the
+   Default Domain Policy).
+3. See who can edit it: `net group "Domain Admins" /domain` lists the
+   domain admins. On our domain that's central IT, not the lab's compute
+   manager.
+4. Harmless to try meanwhile: `gpupdate /force`, then `wsl`. Microsoft says
+   this sometimes clears the error for a while, but not reliably.
+
+**The fix, for IT:** add `NT VIRTUAL MACHINE\Virtual Machines` (SID
+`S-1-5-83-0`) to "Log on as a service" in that policy (Computer
+Configuration → Policies → Windows Settings → Security Settings → Local
+Policies → User Rights Assignment), keeping the existing entries. Then run
+`gpupdate /force` on the machine. Done when `secpol.msc` lists the group
+and `wsl` starts. Source: Microsoft Learn, "Starting or live migrating
+Hyper-V VMs fails with 0x80070569".
+
 ## The data
 
 The definitive historical table is the colleague's, on the network drive:
@@ -32,7 +201,9 @@ first (size and modified time) and stops if they differ.
    `\\wsl.localhost\Ubuntu\home\asenaq\projects\EDF-DNN\data\`, replacing the
    old copy. Explorer keeps the file's modified time, which the check
    compares. (Windows adds a small `...csv:Zone.Identifier` file beside it:
-   harmless, can be deleted.)
+   harmless, can be deleted.) Where WSL reads the drive quickly
+   (hansenws2), copy from the terminal instead, keeping the modified time:
+   `cp --preserve=timestamps` as in "Setting up a new machine".
 2. `pixi run check-data`: "The copy matches the source".
 3. `pixi run explore`, then read `runs/explore_data/summary.txt` and look
    through the histograms and `pixels_map.png`: what changed?
