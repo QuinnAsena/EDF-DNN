@@ -27,8 +27,9 @@ import pandas as pd
 
 from edf_dnn.report.figures import use_report_style
 from edf_dnn.report.runs import RUNS, explored_burned_percent, load_experiment, repeat_offsets_km
-from edf_dnn.report.sections import (print_comparison, print_fold_comparison, print_fold_maps, print_fold_table,
-                                     print_glossary, print_metric, print_model_structures, print_run_results,
+from edf_dnn.report.sections import (print_comparison, print_final_model, print_fold_comparison, print_fold_maps,
+                                     print_fold_table, print_glossary, print_learning_curves, print_metric,
+                                     print_model_structures, print_run_status, print_settings_ranking,
                                      print_split_checks)
 
 use_report_style()
@@ -58,15 +59,15 @@ burned_percent = explored_burned_percent()
 
 # Introduction
 
-Building on the RF models, I am training deep neural networks (DNNs) to perform the same task:
+Building on the RF and XGBoost models, I am training deep neural networks (DNNs) to perform the same task:
 
 1. Multilayer perceptrons (MLPs) are 'simple' neural networks using tabular data and hidden layers
-  - `FeedforwardSingle` has a single hidden layer; one step different from logistic regression
-  - `FeedforwardTwo` has two hidden layers; deeper neural network
-  - `FeedforwardTapered` has two layers, the second is half the size of the first
+   - `FeedforwardSingle` has a single hidden layer; one step different from logistic regression
+   - `FeedforwardTwo` has two hidden layers; deeper neural network
+   - `FeedforwardTapered` has two layers, the second is half the size of the first
 2. Convolutional neural networks (CNNs) are more complex, using the spatial context of a window around the target pixel
-  - `CentreContextCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, then averages each filter's output over the whole patch (global average), so it knows *what* is nearby but not *where*; the centre pixel's own values are added, and the model then proceeds similar to an MLP. `CentreContextCNN` is a half-way step between the MLPs and `PatchCNN` to test spatial context. `CentreContextCNN` is *Dropped*, just used for benchmarking.
-  - `PatchCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, pools (aggregates) the result to 3 × 3, then 'flattens' it (turns the matrix into a vector) for an MLP-like head. It keeps *where* things are in the patch, so it can learn spatial patterns in the data. The filters are shared across the patch, so it has  about 1.3 times FeedforwardTwo's weights.
+   - `CentreContextCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, then averages each filter's output over the whole patch (global average), so it knows *what* is nearby but not *where*; the centre pixel's own values are added, and the model then proceeds similar to an MLP. `CentreContextCNN` is a half-way step between the MLPs and `PatchCNN` to test spatial context. `CentreContextCNN` is *Dropped*, just used for benchmarking.
+   - `PatchCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, pools (aggregates) the result to 3 × 3, then 'flattens' it (turns the matrix into a vector) for an MLP-like head. It keeps *where* things are in the patch, so it can learn spatial patterns in the data. The filters are shared across the patch, so most of its weights are in the head; in total it has about 1.3 times as many as the chosen `FeedforwardTwo` (118,625 against 89,089).
 3. U-Net is a CNN variant *not yet included* that predicts every pixel of a tile at once, rather than the centre pixel only
 
 The expected benefits are that MLPs can learn non-linear relationships between the variables, and CNNs can learn spatial patterns in the data.
@@ -74,8 +75,8 @@ The expected benefits are that MLPs can learn non-linear relationships between t
 Matching Lora's design
 
 - 200 km blocks; 20% of the `{python} f"{n_pixels:,}"` pixels held out as the test set
-- Target variable:`burned01` = 1.2 km pixels with > 50% burned in 2010–2024;
-  - includes only cells with at least 20% forest cover
+- Target variable: `burned01` = 1.2 km pixels with > 50% burned in 2010–2024;
+  - includes only cells with more than 20% forest cover
   - ~`{python} burned_percent`% burned pixels
 - 5 folds (one held-out test fold, 4 for training and validation). Training pixels are balanced: every burned pixel and as many unburned (1:1); validation and test keep the real share.
   - The same design, not the same blocks
@@ -173,20 +174,20 @@ print_model_structures(ALL_RUNS)
 
 ## Repeat k-fold spatial cross validation
 
-- Repeat spatial k-fold cross-validation is the same as regular k-fold cross-validation but ultimately takes the average parameters across repeats. The repeats are intended to avoid random clumping of pixels causing bias in the training.
-- During repeat spatial k-fold cross-validation, the best epoch (i.e., the best set of weights from the itterative training process) is chosen on on half of the validation fold and scored on the other half. This process avoids a 'lucky draw' in training.
+- Repeated spatial k-fold cross-validation runs the whole k-fold cross-validation several times, each on a shifted block grid, and averages the scores: each setting gets 12 half-2 scores (3 repeats × 4 folds), and the best mean wins. One grid is one arbitrary choice of block edges, and a setting could win by the luck of where they fall; three shifted grids score each setting on different groupings of places.
+- During repeated spatial k-fold cross-validation, the best epoch (i.e., the best set of weights from the iterative training process) is chosen on one half of the validation fold and scored on the other half. This keeps the luck of picking the epoch out of the reported score.
 
 
-::: {.panel-tabset}
-
-Fold distributions after 3 repeats. 3 repeats are used shifting the folds diagonally:
+Fold distributions after 3 repeats. 3 repeats are used, shifting the block grid diagonally:
 
 For repeat r of R = 3, with blocks of B = 200 km:
 
 - x shift = y shift = (r − 1) × B / R
-- block 1 = 0 shift; block 2 shifted 66.7 km from block 1; block 3 shifted 133.3 km from block 1
+- repeat 1: no shift; repeat 2: shifted 66.7 km; repeat 3: shifted 133.3 km
 
 B / R apart keeps every repeat's block edges at least 67 km from the others' edges, the most three grids can manage.
+
+::: {.panel-tabset}
 
 ```{python}
 #| output: asis
@@ -208,7 +209,7 @@ print_split_checks(ALL_RUNS, folds, REFERENCE_RUN)
 
 ## Training
 
-First, a set of hyper-parameters needs to be chosen by running a grid search over dropout, hidden sizes, and learning rate (@sec-mlpcnn). Basically, this is testing the number of neurons in the hidden layers of the MLP, the proportion of neurons that are randomly dropped out during training, and the increments of the optimizer.
+First, a set of hyper-parameters needs to be chosen by running a grid search over dropout, hidden sizes, and learning rate (@sec-mlpcnn). Basically, this is testing the number of neurons in the hidden layers of the MLP (the CNN tries two weight decays instead), the proportion of neurons that are randomly dropped out during training, and the size of each weight update (the learning rate).
 
 
 
@@ -225,6 +226,7 @@ print_glossary([
     "ROC AUC (area under the receiver operating characteristic curve)",
     "ROC (receiver operating characteristic) curve",
     "Average precision (PR AUC: area under the precision-recall curve)",
+    "Brier skill score", "Log loss", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
 ])
 ```
 :::
@@ -232,7 +234,8 @@ print_glossary([
 
 ### MLP results
 
-The following is the hyper-parameter selection results from a grid search of dropout, hidden sizes, and learning rates. The best setting is chosen on the mean ROC AUC across all folds and repeats.
+The following is the hyper-parameter selection results from a grid search of dropout, hidden sizes, and learning rates. The best setting is chosen on the mean ROC AUC across all folds and repeats. Below, only the top 5 ranking settings are shown in the table.
+
 
 
 ::: {.panel-tabset}
@@ -241,10 +244,15 @@ The following is the hyper-parameter selection results from a grid search of dro
 #| output: asis
 #| echo: false
 for name in MLP_RUNS:
-    print_run_results(name)
+    print_run_status(name)
+    print_settings_ranking(name, top=5)
+    print_learning_curves(name)
+    print_final_model(name)
 ```
 
 :::
+
+### Comparison of MLP results
 
 ```{python}
 #| output: asis
@@ -252,11 +260,22 @@ for name in MLP_RUNS:
 print_comparison(MLP_RUNS)
 ```
 
+
+FeedforwardTwo wins, but only just. The variation between folds is larger than the variation between model variants, so none of the MLPs is really any better than another :( . Take home for **FeedforwardTwo**:
+
+
+1. Test ROC AUC = 0.767: a 77% chance that a random burned pixel gets a higher probability than a random unburned one.
+2. Recall (true positive rate) = 0.586: the model correctly identifies 59% of burned pixels.
+3. Precision = 0.366: of the pixels the model flags as burned, only 37% actually burned.
+4. Specificity (true negative rate) = 0.784: 78% of unburned pixels are correctly left alone.
+   - Unburned pixels are 82% of the test set, so the 22% it wrongly flags add up to 17.8% of all pixels. That's more than the 10.3% that are correctly flagged burned pixels.
+5. Test mean probability = 0.36: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%). 
+
+
 --talking points-- (checked against the finished runs 2026-12-21)
 
 - The settings barely matter, the places do. FeedforwardTwo's 18 settings score 0.759–0.772 on average,
-  while a fold's score ranges from 0.73 to 0.81 depending on where it is (the grey lines run roughly
-  parallel). The top setting wins by less than the fold-to-fold spread, so don't read much into which
+  while a fold's score ranges from 0.73 to 0.81 depending on where it is. The top setting wins by less than the fold-to-fold spread, so don't read much into which
   one won.
 - The test set agrees with cross-validation (FeedforwardTwo: test 0.767, cross-validation 0.772): the
   estimate held up on 14 blocks no training saw.
@@ -265,7 +284,7 @@ print_comparison(MLP_RUNS)
   curves are on different pixels (1:1 training, real-share half 1), so compare their shapes, not their levels.
 - Learning rate: smaller steps need more epochs, for about the same score. Over all its trainings at each
   rate, FeedforwardTwo's median best epoch is about 9 at 0.001, 12 at 0.0005 and 36 at 0.0001
-  (FeedforwardSingle: 25.5, 38 and 100); the figure shows each rate's best setting only.
+  (FeedforwardSingle: 25.5, 38 and 100).
 - FeedforwardTwo often peaks early: in 22% of its trainings the best epoch was 5 or less (repeat 3,
   fold 4: epochs 1–6 for 17 of 18 settings). FeedforwardSingle rarely did (6%). On those folds more
   training makes the model worse at the new place.
@@ -281,7 +300,10 @@ print_comparison(MLP_RUNS)
 #| output: asis
 #| echo: false
 for name in CNN_RUNS:
-    print_run_results(name)
+    print_run_status(name)
+    print_settings_ranking(name, top=5)
+    print_learning_curves(name)
+    print_final_model(name)
 ```
 
 ### U-Net results

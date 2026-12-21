@@ -131,19 +131,30 @@ def print_split_checks(names, reference_folds, reference_run_dir, runs_dir=RUNS,
           + ("yes" if same_data_file(reference_run_dir, explore_dir) else "**no**") + ".\n")
 
 
-def print_run_results(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
-    """One run's tab: progress, settings ranked, three figures of cross-validation, and the test set once done."""
+# ---------------------------------------------------------------------------
+# One run's results, piece by piece: the report calls the pieces it wants.
+# Each takes the run's name (a config in configs/experiments/) and can be
+# called on its own; before the run has started, each says so in one line.
+# ---------------------------------------------------------------------------
+
+def run_has_started(name, runs_dir=RUNS):
+    """Whether a run has cross-validation records yet; if not, says so in the page."""
+    if run_status(runs_dir / name) == "not started":
+        print(f"`{name}` has not started yet: nothing to show.\n")
+        return False
+    return True
+
+
+def print_run_status(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """A run's tab heading (#### architecture) and progress: trainings done, hours, commit, finished or not."""
     experiment, data = load_experiment(name, experiments_dir)
     run_dir = runs_dir / name
-    hyperparameters = hyperparameter_names(experiment)
     print(f"#### {experiment['model']['architecture']}\n")
     status = run_status(run_dir)
     if status == "not started":
         print(f"Not started yet: no `runs/{name}/cv_folds.csv`.\n")
         return
-
     cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
-    ranked = ranked_settings(run_dir)
     record = run_record(run_dir)
     print(f"{len(cv_folds)} of {expected_trainings(experiment, data)} trainings, "
           f"{cv_folds['minutes'].sum() / 60:.1f} hours of training; code at commit `{record['commit'][:7]}` "
@@ -152,7 +163,18 @@ def print_run_results(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
              "**Still running**: so far the settings have different numbers of folds done, so this ranking "
              "will change.\n"))
 
-    # The settings, best first
+
+def print_settings_ranking(name, top=None, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """The settings ranked by mean half-2 ROC AUC, best first: all of them, or only the `top` few."""
+    if not run_has_started(name, runs_dir):
+        return
+    experiment, _ = load_experiment(name, experiments_dir)
+    hyperparameters = hyperparameter_names(experiment)
+    ranked = ranked_settings(runs_dir / name)
+    if top is not None and top < len(ranked):
+        print(f"The {top} best of {len(ranked)} settings (all of them: `runs/{name}/cv_results.csv`).\n")
+        ranked = ranked.head(top)   # already sorted best first, like head() in R
+
     table = pd.DataFrame({"rank": ranked["rank"], "setting": ranked["setting"]})
     for hyperparameter in hyperparameters:
         table[hyperparameter.replace("_", " ")] = ranked[hyperparameter].map("{:g}".format)
@@ -165,13 +187,46 @@ def print_run_results(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
     table["average precision, half 2"] = ranked["validation_average_precision_mean"].map("{:.3f}".format)
     print(html_table(table) + "\n")
 
-    cv_history = pd.read_csv(run_dir / "cv_history.csv")
-    show(figures.settings_vs_places(cv_folds, ranked))
-    show(figures.learning_curves(cv_history, cv_folds, ranked.iloc[0], hyperparameters))
-    show(figures.learning_curves_by_rate(cv_history, cv_folds, ranked, hyperparameters))
-    if status != "done":
-        return
 
+def print_settings_vs_places(name, runs_dir=RUNS):
+    """Figure: every training's half-2 ROC AUC, all settings in rank order (do settings or places matter more?)."""
+    if not run_has_started(name, runs_dir):
+        return
+    run_dir = runs_dir / name
+    show(figures.settings_vs_places(pd.read_csv(run_dir / "cv_folds.csv"), ranked_settings(run_dir)))
+
+
+def print_learning_curves(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """Figure: the best setting's (rank 1, the final model's) training loss and half-1 ROC AUC by epoch, every fold."""
+    if not run_has_started(name, runs_dir):
+        return
+    experiment, _ = load_experiment(name, experiments_dir)
+    run_dir = runs_dir / name
+    show(figures.learning_curves(pd.read_csv(run_dir / "cv_history.csv"), pd.read_csv(run_dir / "cv_folds.csv"),
+                                 ranked_settings(run_dir).iloc[0], hyperparameter_names(experiment)))
+
+
+def print_learning_curves_by_rate(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """Figure: half-1 ROC AUC by epoch for each learning rate's best setting (smaller steps need more epochs)."""
+    if not run_has_started(name, runs_dir):
+        return
+    experiment, _ = load_experiment(name, experiments_dir)
+    run_dir = runs_dir / name
+    show(figures.learning_curves_by_rate(pd.read_csv(run_dir / "cv_history.csv"),
+                                         pd.read_csv(run_dir / "cv_folds.csv"), ranked_settings(run_dir),
+                                         hyperparameter_names(experiment)))
+
+
+def print_final_model(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """The final model (the best setting, trained on the whole pool) and its test-set scores beside cross-validation's."""
+    if not run_has_started(name, runs_dir):
+        return
+    run_dir = runs_dir / name
+    if run_status(run_dir) != "done":
+        print("Final model: not trained yet (cross-validation is still running).\n")
+        return
+    experiment, _ = load_experiment(name, experiments_dir)
+    hyperparameters = hyperparameter_names(experiment)
     test_results, chosen = chosen_setting(run_dir)
     print(f"Final model: setting {int(test_results['setting'])} ({describe_setting(chosen, hyperparameters)}), "
           f"trained {int(test_results['epochs'])} epochs (the median best epoch) on the whole pool, downsampled "
@@ -182,6 +237,19 @@ def print_run_results(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
         "test set": [f"{test_results['test_' + key]:.3f}" for key in METRIC_LABELS],
         "cross-validation, half 2 (mean)": [f"{chosen['validation_' + key + '_mean']:.3f}" for key in METRIC_LABELS],
     })) + "\n")
+
+
+def print_run_results(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """Every piece above, in order: status, all settings ranked, the three figures, the final model once done."""
+    print_run_status(name, runs_dir, experiments_dir)
+    if run_status(runs_dir / name) == "not started":
+        return   # the status line has said so; the pieces would only repeat it
+    print_settings_ranking(name, runs_dir=runs_dir, experiments_dir=experiments_dir)
+    print_settings_vs_places(name, runs_dir)
+    print_learning_curves(name, runs_dir, experiments_dir)
+    print_learning_curves_by_rate(name, runs_dir, experiments_dir)
+    if run_status(runs_dir / name) == "done":
+        print_final_model(name, runs_dir, experiments_dir)
 
 
 def print_comparison(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):

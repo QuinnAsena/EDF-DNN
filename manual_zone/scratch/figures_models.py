@@ -63,6 +63,7 @@ learning_rates = " or ".join(str(rate) for rate in training_settings["learning_r
 # The CNN's from its config: batch size, and the first patch size in its grid
 cnn_experiment = yaml.safe_load(open("configs/experiments/cnn_patch.yaml"))
 cnn_batch_size = cnn_experiment["training"]["batch_size"]
+weight_decays = " or ".join(str(decay) for decay in cnn_experiment["training"]["weight_decay"])
 patch_size = cnn_experiment["model"]["patch_size"][0]
 # One value from each grid, to draw the layers with
 hidden_size, dropout = 128, 0.1
@@ -76,7 +77,7 @@ torch.manual_seed(seed)
 # ---------------------------------------------------------------------------
 # Only the pixels' places and labels are needed to count, so the table is
 # read the way run.py reads it (read_pixel_table: the same pixels, cell_id,
-# x/y and row order, from the copy in data/ checked against the source) but
+# x/y and row order, from the table data.yaml names) but
 # without the predictors. Then run.py's make_splits, with data.yaml's
 # settings: the same test set, folds and halves as every run
 labels = read_pixel_table(historical_table_path(data), data["grid"], target, [], [])
@@ -88,6 +89,7 @@ repeat_offsets_km = [round((repeat - 1) * data["block_size_km"] / data["n_repeat
                      for repeat in range(1, data["n_repeats"] + 1)]
 counts = {
     "pixels": len(labels), "burned_share": labels[target].mean(),
+    "test_burned_share": test[target].mean(), "validation_burned_share": validation[target].mean(),
     "test": len(test), "test_blocks": test["block_id"].nunique(), "pool": len(pool),
     "validation": len(validation), "validation_blocks": folds.query("repeat == 1 and fold == 1")["block_id"].nunique(),
     "half_1": int((validation["half"] == 1).sum()), "half_2": int((validation["half"] == 2).sum()),
@@ -323,7 +325,8 @@ def draw_layers(axes, centre_x, top, records, fields=None):
     return top
 
 
-def draw_training_tail(axes, left, right, columns, logit_label, batches_per_epoch, has_batch_norm):
+def draw_training_tail(axes, left, right, columns, logit_label, batches_per_epoch, has_batch_norm,
+                       optimizer_step):
     """The two ways every model's logits are used: the training step, and prediction.
 
     columns: (x, bottom y) of each model's last box. Each feeds one shared
@@ -346,7 +349,7 @@ def draw_training_tail(axes, left, right, columns, logit_label, batches_per_epoc
     training_bottom = draw_box(axes, box_centres[0], top, width, "Training: loss, gradients, one weight update",
              "BCEWithLogitsLoss(logits, the batch's labels): sigmoid and log loss in one\n"
              "loss.backward(): the gradient of every weight above\n"
-             f"Adam step (learning rate {learning_rates}): every weight moves a little\n"
+             f"{optimizer_step}\n"
              f"{batches_per_epoch:,} batches = {batches_per_epoch:,} weight updates per epoch", TRAINING_ONLY)
     evaluation_mode = "dropout off" + (", BatchNorm on its kept averages" if has_batch_norm else "")
     prediction_bottom = draw_box(axes, box_centres[1], top, width, "Prediction (evaluation mode)",
@@ -386,7 +389,9 @@ for number, (name, description, architecture) in enumerate(mlp_columns):
     column_ends.append((centre_x, draw_layers(axes, centre_x, top, records), records[-1]))
 lowest = draw_training_tail(axes, 1.5, width - 1.5, [(x, bottom) for x, bottom, _ in column_ends],
                             shape_text(column_ends[0][2][3]) + "\none logit per pixel",
-                            counts["mlp_batches"], has_batch_norm=False)
+                            counts["mlp_batches"], has_batch_norm=False,
+                            optimizer_step=f"Adam step (learning rate {learning_rates}): "
+                                           "every weight moves a little")
 save_figure(figure, axes, width, height, lowest, "mlps.png")
 
 # ---------------------------------------------------------------------------
@@ -415,7 +420,8 @@ figure, axes = new_canvas(
     f"{counts['balanced']:,}\ndownsampled training pixels, the {patch_size} × {patch_size} window around it, "
     f"{n_channels} channels deep ({n_variables} scaled variables + valid). "
     "Shapes are (patches, channels or maps, rows, columns).\n"
-    "Both run in the scratch comparisons; run.py's CNN path is next (TODO).")
+    "run.py trains PatchCNN (configs/experiments/cnn_patch.yaml); CentreContextCNN ran only in the "
+    "scratch comparisons, and was dropped.")
 trunk_x = width / 2
 axes.text(trunk_x, height - 5.4, "The two convolution blocks: the same in both (convolution_blocks)",
           color=INK, size=13, weight="bold", ha="center", va="top")
@@ -438,9 +444,9 @@ heads_top = stem_bottom - 0.6
 for x in (left_x, right_x):
     draw_arrow(axes, x, stem_bottom, heads_top)
 for x, model, name, what in [
-        (left_x, centre_context, "CentreContextCNN (rung 2)",
+        (left_x, centre_context, "CentreContextCNN (dropped)",
          "the pixel + how much of each pattern is around it, not where"),
-        (right_x, patch_cnn, "PatchCNN (rung 3)",
+        (right_x, patch_cnn, "PatchCNN",
          "where each pattern sits in the patch; no separate centre pixel")]:
     axes.text(x, heads_top - 0.1, name, color=INK, size=13, weight="bold", ha="center", va="top")
     axes.text(x, heads_top - 0.9, f"{what}\n{total_weights(model):,} weights", color=INK_SECONDARY,
@@ -470,7 +476,10 @@ right_bottom = draw_layers(axes, right_x, head_top, patch_head)
 
 lowest = draw_training_tail(axes, 1.5, width - 1.5, [(left_x, left_bottom), (right_x, right_bottom)],
                             shape_text(patch_head[-1][3]) + "\none logit per patch",
-                            counts["cnn_batches"], has_batch_norm=True)
+                            counts["cnn_batches"], has_batch_norm=True,
+                            optimizer_step=f"AdamW step (learning rate {learning_rates}): every weight "
+                                           f"moves a little,\nand weight decay {weight_decays} shrinks it "
+                                           "a little towards 0")
 save_figure(figure, axes, width, height, lowest, "cnns.png")
 
 # ---------------------------------------------------------------------------
@@ -507,8 +516,8 @@ top = draw_arrow(axes, main_x, top, top - 0.8)
 split_top = top
 top = draw_box(axes, main_x, top, main_width, "hold_out_test_blocks (data/blocks.py)",
                f"whole {data['block_size_km']} km blocks, about {data['test_fraction']:.0%}: "
-               f"{counts['test_blocks']} blocks, stratified\n(the test set keeps about the "
-               f"{counts['burned_share']:.1%} burned share)")
+               f"{counts['test_blocks']} blocks, stratified\n(whole places: the test set is "
+               f"{counts['test_burned_share']:.1%} burned)")
 # The test set goes to the side, and stays there until the very end
 test_bottom = draw_box(axes, side_x, split_top, side_width, f"Test set: {counts['test']:,} pixels",
                        "set aside, not seen\nagain until the end")
@@ -544,8 +553,8 @@ top = draw_box(axes, main_x, top, main_width, "MinMaxScaler, fitted on the train
 top = draw_arrow(axes, main_x, top, top - 0.8)
 top = draw_box(axes, main_x, top, main_width, "downsample: the training pixels only",
                f"all {counts['training_burned']:,} burned + as many unburned at random = "
-               f"{counts['balanced']:,} (50/50)\nvalidation keeps the real {counts['burned_share']:.1%}, "
-               "as the map will")
+               f"{counts['balanced']:,} (50/50)\nvalidation keeps its real share "
+               f"({counts['validation_burned_share']:.1%} in fold 1), as the map will")
 # Two ways into batches: rows of a table (MLP), or windows cut from the grid (CNN)
 fork_top = top
 mlp_x, cnn_x, branch_width = main_x - 4.8, main_x + 4.8, 8.8

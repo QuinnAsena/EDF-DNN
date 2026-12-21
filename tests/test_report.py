@@ -305,6 +305,36 @@ def test_run_results_print_progress_ranking_and_test_set(tmp_path, capsys):
     plt.close("all")
 
 
+def test_run_results_pieces_work_on_their_own(tmp_path, capsys, monkeypatch):
+    # Record the figures instead of displaying them, to check which ones each piece draws
+    shown = []
+    monkeypatch.setattr(sections, "show", shown.append)
+    pieces = [sections.print_settings_ranking, sections.print_settings_vs_places, sections.print_learning_curves,
+              sections.print_learning_curves_by_rate, sections.print_final_model]
+    # Before the run starts, each piece says so in one line, instead of failing
+    for piece in pieces:
+        piece(NAME, runs_dir=tmp_path)
+        assert "has not started yet" in capsys.readouterr().out
+    assert shown == []
+
+    make_run_folder(tmp_path, finished=False)
+    sections.print_run_status(NAME, runs_dir=tmp_path)
+    assert "Still running" in capsys.readouterr().out
+    # top=1: the best setting only, and where the rest are
+    sections.print_settings_ranking(NAME, top=1, runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    assert "The 1 best of 2 settings" in printed and printed.count("<tr") == 2   # the header row and setting 1
+    sections.print_final_model(NAME, runs_dir=tmp_path)
+    assert "not trained yet" in capsys.readouterr().out
+    # One figure per figure piece; the learning curves are the best setting's (setting 1)
+    sections.print_settings_vs_places(NAME, runs_dir=tmp_path)
+    sections.print_learning_curves(NAME, runs_dir=tmp_path)
+    sections.print_learning_curves_by_rate(NAME, runs_dir=tmp_path)
+    assert len(shown) == 3
+    assert shown[1]._suptitle.get_text().startswith("Learning curves of setting 1 ")
+    plt.close("all")
+
+
 def test_comparison_table_and_fold_comparison_print(tmp_path, capsys):
     sections.print_fold_comparison([NAME], "FeedforwardSingle", runs_dir=tmp_path)
     assert "No run has finished yet" in capsys.readouterr().out
