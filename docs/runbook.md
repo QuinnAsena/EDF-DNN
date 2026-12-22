@@ -349,17 +349,26 @@ predictions averaged and scored once. To run only step (d) on a folder
 whose cross-validation has finished (e.g. the four grids that finished
 before step (d) existed), add `--ensemble-only`. Each training is saved in
 `ensemble/` as it finishes, so the same command started again after a stop
-trains only what is missing. On hansenws2's GPU (`-e cuda`), roughly 1.5-2.5
-hours for `cnn_patch` and 30-60 minutes per MLP:
+trains only what is missing. On hansenws2's GPU (`-e cuda`), roughly 2
+hours for `cnn_patch` (1.5-3.5 minutes per training) and 25-30 minutes per
+MLP (0.3-0.5 minutes per training). After each ensemble,
+`manual_zone/scratch/verify_ensemble.py` checks its files (5-10 minutes):
 
 ```bash
 nohup setsid bash -c 'for name in cnn_patch mlp_two_layer mlp_single mlp_tapered; do
   pixi run -e cuda python -m edf_dnn.train.run configs/experiments/$name.yaml --ensemble-only > runs/${name}_ensemble.log 2>&1
+  pixi run -e cuda python manual_zone/scratch/verify_ensemble.py runs/$name > runs/${name}_verify_ensemble.log 2>&1
 done' > /dev/null 2>&1 < /dev/null &
+grep -h "^repeat" runs/*_ensemble.log | tail -3           # the latest finished trainings
+grep -H "FAILED\|checks passed" runs/*_verify_ensemble.log   # each ensemble's checks, once verified
 ```
 
 Each log prints start 1 beside the grid search's own training of that fold
-(the same seed, so on the same machine the same best epoch and score).
+(the same seed and pixels). On the same device they match: `cnn_patch`'s
+grid search ran on this GPU. The MLPs' ran on the laptop's CPU, whose
+arithmetic differs slightly, so theirs land close (ROC AUC within about
+0.01) but not equal, and on a flat half-1 curve the best epoch can move far
+(14 against 74 in the pre-launch check, NOTES 2026-12-22).
 
 ## Checking the pipeline step by step
 
@@ -377,7 +386,7 @@ WSL (NOTES 2026-12-16). Times are on the laptop's CPU.
 5. `reprex_cnn_layers.py`: the CNN's building blocks on made-up numbers (a convolution checked by hand, padding and stride, pooling, where the centre pixel goes; a second); `reprex_cnn_learning.py`: the big picture (the patch is the predictors, the label is the centre pixel's), then a one-kernel CNN learning a hidden neighbourhood rule: random start, one learning step by hand, the learned kernel equals a logistic regression (about 15 seconds)
 6. One fold, top to bottom: `walkthrough_mlp.py` (the whole MLP: `run.py`'s repeat 1, fold 1 by hand, blocks and halves, the same numbers as `runs/dev_quick`; about 2 minutes); `walkthrough_cnn.py` (the same for the patch CNN, 5 epochs, timed, with what a grid search would cost on the laptop; about 13 minutes, 134 s per epoch at patch 15); `check_neighbour_labels.py` (why random folds flatter the CNN: training labels around each validation pixel; about a minute). Not rerun in full on the real data yet (hours each; their loading and setup checked): `compare_cnn_batch_size.py` (CNN learning curves at batch size 256 and 4096); `compare_mlp_cnn_blocked.py` (MLP and CNN on one fold of whole blocks, with ROC AUC by distance to the nearest training pixel); `compare_models_blocked_cv.py` (CNN rung 2 against rung 3 at patch 9 on all blocked folds, with the logistic regression and the MLP, each network from three seeds; early stopping on half of each validation fold's blocks, scores on the other half; distance curve and scores at a cutoff d from the saved predictions in `runs/scratch_blocked_cv/`; resumes where it stopped, and refuses to resume if the data file, block size, split or variables changed; overnight). `compare_mlp_cnn_blocked.py`'s distance bins were chosen for 50 km blocks: revisit at 200 km
 7. `verify_training.py`: training numbers against known answers (loss at start, memorising 64 pixels, logistic-regression baseline, early stopping; about 4 minutes)
-8. `verify_run.py`: a finished run folder's files against each other and the data: split, blocks and repeats, labels, metrics on half 2 and half 1, summary, history, distances, the final model (`runs/dev_quick/` by default; about 2 minutes)
+8. `verify_run.py`: a finished run folder's files against each other and the data: split, blocks and repeats, labels, metrics on half 2 and half 1, summary, history, distances, the final model (`runs/dev_quick/` by default; about 2 minutes). `verify_ensemble.py`: the same for step (d)'s ensemble, one level of the nesting at a time (`pixi run -e cuda python manual_zone/scratch/verify_ensemble.py runs/cnn_patch`): every start's files and seed; each start's pixels, halves and labels, no test pixel; each fold's scaler against that fold's training pixels; the early-stopping rule and the best epoch's weights; half-2 metrics recomputed; the starts differ, and start 1 beside the grid search; one fold's models per repeat reloaded from their weights and their fold's scaler, reproducing the saved predictions; each fold's average and the test probability (mean and sd over every model). Prints "ok" or "FAILED" per check (5-10 minutes)
 9. `verify_blocks.py`: spatial cross-validation with the package's `data/blocks.py`: blocks, test blocks and folds with maps, distance to the nearest training pixel, block sizes of 50, 100 and 200 km compared, and `test_fraction` 0.1 against 0.2 over shifted block grids (about 2 minutes)
 10. `figures_folds.py`: the folds at 200 km as figures, in `runs/scratch_fold_figures/`: where one round's pixels go (test, validation, training kept and dropped by balancing) for `test_fraction` 0.1 and 0.2 with 5 or 4 folds; a map of every round; one round on a block grid shifted 100 km (under a minute)
 11. `time_cnn_epoch.py`: one CNN epoch on this machine's device (`cnn_patch.yaml`, repeat 1, fold 1, trained for 1 epoch and then 2: one epoch, the fixed cost per training, an estimate for the whole grid, peak memory). For choosing where `cnn_patch` runs; written for hansenws2's GPU (`pixi run -e cuda python manual_zone/scratch/time_cnn_epoch.py`), not run yet (about 5 minutes on the laptop CPU)

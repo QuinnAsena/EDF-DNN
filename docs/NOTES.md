@@ -2452,3 +2452,53 @@ of what one model does. `train_ensemble` in `train/run.py`, also
   CNN's 0.700. Not planned (the check should have left the test set out);
   it decides nothing, since the recipe (60 models, 5 starts) was fixed
   before it, but it is a look, and goes on record beside the others.
+
+## Checking step (d) before the long run (2026-12-22)
+
+Every level of the nesting (repeat > fold > start) checked three ways
+before the four `--ensemble-only` runs.
+
+- **Tests that fail when they should.** Two new tests: each fold's saved
+  scaler has the min and max of that fold's training pixels (6 folds, their
+  minima differ); each start predicts its own fold's pixels with its best
+  epoch's weights (best epoch = the history's first highest half-1 ROC AUC,
+  epochs run = best + patience at most `max_epochs`, the saved predictions'
+  half-1 ROC AUC = that epoch's). The CNN test now also rebuilds each fold's
+  grid from its saved scaler and reproduces the test probabilities. Then
+  step (d) broken five ways on purpose, each caught by its test: a scaler
+  fitted with the validation pixels too, weights from one epoch after the
+  best, starts that ignore their seed, the test set scaled by another
+  scaler, early stopping on half 2. 227 tests pass.
+- **`manual_zone/scratch/verify_ensemble.py`**: an independent re-derivation
+  of every file step (d) writes, from the table and `folds.parquet` (not
+  through `fold_split`), 20 checks plus section 8's summary checks. On a
+  copy with folds 1 and 2's scalers swapped, it fails exactly the scaler
+  check and both reload checks.
+- **Real-data trial** (scratch copies, repeat 1's four folds, 2 starts, the
+  summary switched off so no test score): FeedforwardTwo fresh (0.4 min per
+  training on the GPU), the CNN resumed over the earlier check's start 1
+  (start 2 only). 20 of 20 checks pass on both. Reloaded weights + the
+  fold's saved scaler reproduce the saved predictions exactly; with the
+  whole pool's scaler they would move by up to 0.2 (MLP) and 0.7 (CNN).
+  The starts differ as expected: CNN best epochs 1/15, 1/20, 11/3, 1/1 and
+  probabilities correlating 0.61-0.87 with start 1's; MLP 0.90-0.98.
+- **Start 1 against the grid search**: the CNN equal on all 4 folds (same
+  GPU). FeedforwardTwo 0.001-0.008 lower on all 4, best epochs far apart on
+  flat curves (60 vs 27, 14 vs 74): its grid search ran on the laptop's CPU.
+  All four lower is also what choosing a setting does: the winner's
+  grid-search scores include its luck (best of 18 on half 2), and fresh
+  trainings don't repeat the luck. The test set stays the honest score.
+- **TF32 (found by the verifier).** On hansenws2's RTX 4060 Ti, PyTorch
+  runs convolutions in TF32 by default (`torch.backends.cudnn.allow_tf32`,
+  about 3 significant digits). A CNN pixel's probability then moves by up
+  to 0.0025 with its batch (about 2% of pixels, those in the last, shorter
+  batch); with TF32 off, 9e-8. The same batches always give the same
+  answer. So a start's half-1 ROC AUC from its saved predictions (both
+  halves predicted together) is up to 7e-6 from the history's (half 1
+  predicted alone during training): predicting half 1 alone with the
+  reloaded weights gives the history's to 9 decimals. Harmless here (tiny
+  next to the starts' disagreement), and TF32 left on so start 1 still
+  repeats the grid search; the verifier allows 1e-4 and requires the best
+  epoch to be the nearest. To set explicitly in `run.py` some day, if
+  predictions must not depend on batching (e.g. the future maps), or before
+  runs on other GPUs.

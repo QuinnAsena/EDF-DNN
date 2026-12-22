@@ -982,6 +982,61 @@ def test_ensemble_cross_validation_scores_the_average_of_the_starts_on_half_2(tm
     assert results["one_start_validation_roc_auc_mean"] == pytest.approx(starts["validation_roc_auc"].mean())
 
 
+
+def test_ensemble_saves_each_fold_s_scaler_fitted_on_its_training_pixels_only(tmp_path, monkeypatch):
+    # Every pixel of the other folds, before downsampling: no validation or
+    # test pixel, and not the downsampled pixels only
+    run_dir = tmp_path / "finished_run"
+    pool, _ = make_finished_run(run_dir, monkeypatch)
+
+    train_ensemble(run_dir, CPU, n_starts=2)
+
+    folds = pd.read_parquet(run_dir / "folds.parquet")
+    variables = FOLD_DATA["variables"]
+    minima = set()
+    for repeat in (1, 2):
+        for fold in (1, 2, 3):
+            training, _ = fold_split(pool, folds, repeat, fold, FOLD_DATA)
+            scaler = load_scaler(run_dir / "ensemble" / f"repeat{repeat}_fold{fold}")
+            assert np.allclose(scaler.data_min_, training[variables].min())
+            assert np.allclose(scaler.data_max_, training[variables].max())
+            minima.add(tuple(scaler.data_min_))
+    assert len(minima) > 1                            # one scaler per fold, not one for all
+
+
+def test_every_start_predicts_its_fold_s_pixels_with_its_best_epoch_s_weights(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    pool, _ = make_finished_run(run_dir, monkeypatch)
+
+    train_ensemble(run_dir, CPU, n_starts=2)
+
+    patience, max_epochs = TWO_SETTINGS["training"]["patience"], TWO_SETTINGS["training"]["max_epochs"]
+    folds = pd.read_parquet(run_dir / "folds.parquet")
+    starts = pd.read_csv(run_dir / "ensemble_folds.csv")
+    history = pd.read_csv(run_dir / "ensemble_history.csv")
+    predictions = (pd.read_parquet(run_dir / "ensemble_predictions.parquet")
+                   .merge(folds[["repeat", "cell_id", "half"]], on=["repeat", "cell_id"])
+                   .merge(pool[["cell_id", "burned01"]], on="cell_id"))
+    assert (predictions["label"] == predictions["burned01"]).all()   # each pixel's own label
+    keys = ["repeat", "fold", "start"]
+    for (repeat, fold, start), one_start in predictions.groupby(keys):
+        # Exactly the fold's pixels, each once
+        in_fold = folds[(folds["repeat"] == repeat) & (folds["fold"] == fold)]
+        assert sorted(one_start["cell_id"]) == sorted(in_fold["cell_id"])
+        row = starts[(starts["repeat"] == repeat) & (starts["fold"] == fold) & (starts["start"] == start)].iloc[0]
+        curve = history[(history["repeat"] == repeat) & (history["fold"] == fold) & (history["start"] == start)]
+        # The best epoch is the first with the highest half-1 ROC AUC, and
+        # training ran `patience` epochs past it (or stopped at the cap)
+        assert row["best_epoch"] == curve.loc[curve["stopping_half_roc_auc"].idxmax(), "epoch"]
+        assert row["epochs_run"] == len(curve) == min(row["best_epoch"] + patience, max_epochs)
+        # The saved predictions come from the best epoch's weights: their
+        # half-1 ROC AUC is the curve's at that epoch
+        half_1 = one_start[one_start["half"] == 1]
+        recomputed = roc_auc_score(half_1["label"], half_1["probability"])
+        assert recomputed == pytest.approx(curve["stopping_half_roc_auc"].max())
+        assert row["stopping_half_roc_auc"] == pytest.approx(recomputed)
+
+
 def test_ensemble_resumes_after_a_crash_as_if_it_never_stopped(tmp_path, monkeypatch):
     uninterrupted, crashed = tmp_path / "uninterrupted", tmp_path / "crashed"
     make_finished_run(uninterrupted, monkeypatch)
@@ -1040,9 +1095,24 @@ def test_a_cnn_ensemble_scores_the_test_set_with_every_fold_s_grid(tmp_path, mon
 
     assert on_grid == [len(make_pixels())] * (2 * 3 * 2)   # one grid of every pixel per training
     assert results["n_models"] == 12 and results["patch_size"] == 3
-    saved = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet")
-    assert sorted(saved["cell_id"]) == sorted(test["cell_id"])
+    saved = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet").set_index("cell_id")
+    assert sorted(saved.index) == sorted(test["cell_id"])
     assert saved["probability"].between(0, 1).all()
+    # Rebuilt from the saved files alone: each fold's scaler scales the whole
+    # grid again, every model of that fold cuts its test patches from it
+    setting = {"hidden_size": 8, "dropout": 0.0, "learning_rate": 0.01, "patch_size": 3,
+               "weight_decay": results["weight_decay"]}
+    by_model = []
+    for fold_dir in sorted((run_dir / "ensemble").iterdir()):
+        scaler = load_scaler(fold_dir)
+        grid = real_table_to_grid(make_pixels(), FOLD_DATA["variables"], scaler, (20, 20))
+        loader = run.make_loader(test, scaler, grid, setting, CNN_EXPERIMENT, FOLD_DATA)
+        for start in (1, 2):
+            model = get_architecture("PatchCNN")(2 + 1, 3, 8, 0.0)
+            model.load_state_dict(torch.load(fold_dir / f"start{start}.pt"))
+            by_model.append(predict_probabilities(model, loader, CPU).set_index("cell_id")["probability"])
+    by_model = pd.concat(by_model, axis=1)
+    assert np.allclose(saved["probability"], by_model.mean(axis=1).loc[saved.index])
 
 
 def test_main_ensemble_only_runs_step_d_alone(tmp_path, monkeypatch):
