@@ -2353,3 +2353,102 @@ the starting weights, batch order and dropout. Half 2's ROC AUC:
   minute on the GPU), reported as a second look at the test set chosen after
   the first; steadier training (lower learning rate, bigger batches, flipped
   and rotated patches).
+
+## Five early-stopped starts: patience doesn't matter, averaging does (2026-12-22)
+
+`manual_zone/scratch/cnn_patience_starts.py`, results in
+`runs/scratch_cnn_patience_starts/` (about 18 h on hansenws2's GPU, 120
+trainings): cnn_patch's setting 6 and FeedforwardTwo's setting 16, each from
+5 seeds (1984-1988) on all 12 folds, same training pixels. Every training
+ran until 100 epochs passed without a better half-1 score (101-449 epochs);
+patience 10 and 30 were replayed inside the same training, and each
+patience's predictions kept, so the 5 starts could be averaged pixel by
+pixel. Half 2 chose nothing; the test set was not touched. Half 2's scores,
+mean of the 12 folds:
+
+| | CNN, patience 10 | 30 | 100 | MLP, patience 10 | 30 | 100 |
+|---|---|---|---|---|---|---|
+| One start (mean of the 5) | 0.765 | 0.762 | 0.762 | 0.769 | 0.770 | 0.769 |
+| Spread from the start alone (sd per fold) | 0.021 | 0.024 | 0.023 | 0.005 | 0.007 | 0.007 |
+| Average of the 5 starts' probabilities | **0.790** | 0.790 | 0.791 | 0.773 | 0.775 | 0.776 |
+| Average precision, average of the 5 | 0.438 | 0.438 | 0.440 | 0.401 | 0.404 | 0.409 |
+| Median epoch kept | 3 | 4 | 6.5 | 7.5 | 13 | 25 |
+| Spread of the mean probability between starts (sd) | 0.087 | 0.088 | 0.083 | 0.021 | 0.023 | 0.024 |
+
+- **Patience doesn't matter for the CNN**: waiting 100 epochs rarely finds a
+  better epoch, and when it does, half 2 doesn't agree. Patience 10, the
+  config's, is enough. The MLP gains a hair from waiting (0.773 to 0.776).
+- **Averaged, the CNN beats the MLP**: higher on 10 of 12 folds (mean
+  +0.017; lower on 1-1 by 0.015 and 3-3 by 0.001). In the grid search, one
+  start each, they tied.
+- **Averaging helps the CNN far more** (+0.025, against +0.004): its starts
+  disagree, so their mistakes partly cancel; the MLP's starts already agree.
+- **Stopping each start early matters**: 5 starts at a fixed 2 epochs
+  (cnn_random_starts.py, above) averaged 0.774; stopped early on half 1,
+  0.790, higher on 8 of 12 folds (−0.013 to +0.072). Each start peaks at its
+  own epoch (1 to about 160).
+- **One start is still a lottery**, in its ranking (sd 0.021) and its
+  probability level (sd 0.087). Mean probabilities run 0.34-0.39 against
+  16.6% burned: calibration is still to do.
+- Against the colleague's XGBoost (cross-validation 0.776; average precision
+  0.438 on her test set): the same range, on different folds.
+- **Check**: seed 1984 reproduced the run's half-1 curve exactly on 11 of the
+  12 CNN folds. On 2-4 it kept the same epoch and half-2 score (7, 0.736),
+  but its later epochs drifted by up to 0.023: GPU arithmetic is not always
+  repeatable. The MLP's original trainings ran on the laptop's CPU (within
+  0.024-0.037).
+
+**Next (plan drafted 2026-12-22): a final ensemble (option A).** The final
+model can't stop early on the whole pool: no half 1 is left. So the
+cross-validation models become the final model: for the chosen setting, 5
+starts on every fold of every repeat (60 models), each stopped on its fold's
+half 1, their test predictions averaged and scored once (a second look at
+the test set, beside the single CNN's 0.700), and the same 60 models for the
+future maps. The same recipe for every model. Not chosen: 5 starts on the
+whole pool for a fixed number of epochs (the fixed-epoch ensemble lost
+0.015), or holding back blocks of the pool to stop on (a new split, for
+about what option A gives).
+
+## Step (d) in run.py: the final ensemble (2026-12-22)
+
+The user chose option A, with all 60 models and step (c) kept as a record
+of what one model does. `train_ensemble` in `train/run.py`, also
+`--ensemble-only` for a finished run folder:
+
+- For the best setting (cv_results.csv's first row), on every fold of every
+  repeat, `N_STARTS` = 5 trainings by the grid search's own recipe
+  (`train_model_on_fold`, which `train_one_fold` now wraps), each stopping
+  early on the fold's half 1 at the config's patience (CNN 10, MLPs 30:
+  the long run found more patience doesn't help).
+- Start *s* uses seed 1984 + *s* − 1 for the starting weights, batch order
+  and dropout; downsampling keeps 1984, so every start trains on the same
+  pixels, and start 1 is the grid search's training again (the log prints
+  the two side by side).
+- On each fold the starts' probabilities are averaged and scored on half 2
+  (`ensemble_results.csv`); every model predicts the test set with its
+  fold's scaler, and each test pixel's probabilities are averaged and scored
+  once (`ensemble_test_results.csv`), with their sd beside them
+  (`ensemble_test_predictions.parquet`): how much the models disagree, a
+  possible uncertainty layer for the maps.
+- Each training is saved in `ensemble/repeat<r>_fold<f>/` (weights, the
+  fold's scaler, history, predictions), its scores last, so a stopped run
+  started again trains only what is missing.
+- Tests (9 new, 225 in all): start 1 = the grid search's training to every
+  pixel; the starts train on the same pixels from different weights; early
+  stopping sees only half 1 and no test pixel is trained on; the saved
+  weights and scalers reproduce the test probabilities (mean and sd); the
+  fold scores are the average of the starts on half 2; a crashed run resumes
+  to the same files; unfinished cross-validation and changed data are
+  refused; a CNN ensemble; `--ensemble-only` runs step (d) alone.
+- **Real-data check** (one start per fold, on a scratch copy of
+  `runs/cnn_patch`'s split and cv files; hansenws2's GPU, 21 min): start 1
+  repeated the grid search's best epoch and half-2 ROC AUC on all 12 folds
+  (2-4: 0.735 against 0.736, the fold whose later epochs also drifted in the
+  long run). 1.3-3.2 min per CNN training, so about 2 h for 60; 74 MB of
+  files per 12 models.
+- **A look at the test set the check took by the way**: its summary scored
+  the average of those 12 models (the grid search's own fold models) on the
+  test set, ROC AUC 0.776, average precision 0.449, against the single final
+  CNN's 0.700. Not planned (the check should have left the test set out);
+  it decides nothing, since the recipe (60 models, 5 starts) was fixed
+  before it, but it is a look, and goes on record beside the others.

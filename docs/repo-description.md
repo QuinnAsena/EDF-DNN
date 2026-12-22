@@ -52,7 +52,7 @@ says what will go there.
 | `models/unet.py` | U-Net (planned) |
 | `train/loop.py` | `choose_device`, `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |
-| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs and the patch CNNs; blocked folds with validation halves and repeats, `--resume` after a stop, `--final-only` |
+| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs and the patch CNNs; blocked folds with validation halves and repeats, `--resume` after a stop, `--final-only`; step (d), the ensemble of 5 random starts on every fold (`--ensemble-only`) |
 | `report/runs.py` | What a run folder holds, as numbers: progress, ranked settings, the fold table, and the metric calculations behind the report's figures (confusion counts, threshold sweep, calibration bins, no-skill scores), on `compute_metrics`' definitions |
 | `report/figures.py` | The reports' figures (fold maps, learning curves, ROC and precision-recall curves, confusion matrix, threshold and calibration plots), in the scratch figures' dark colours |
 | `report/sections.py` | Blocks of markdown that a report's `output: asis` chunks print: one line in the `.qmd` per table or set of tabs |

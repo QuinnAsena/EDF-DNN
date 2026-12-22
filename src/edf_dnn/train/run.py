@@ -4,19 +4,24 @@ Usage (from the repo root):
     pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml
     pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --final-only
     pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --resume
+    pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --ensemble-only
 
 Reads the experiment config plus configs/data.yaml, and writes everything to
 runs/<experiment name>/. If that folder already exists, the run stops unless
 the config sets `overwrite: true`. With --final-only, only step (c) runs, on
-the existing run folder, once its cross-validation has finished. With
---resume, an interrupted run continues in its folder: the trainings it
-finished are kept and the rest run, if the configs and the data file are
-unchanged since it started.
+the existing run folder, once its cross-validation has finished;
+--ensemble-only, likewise, runs only step (d), and started again after a
+stop it keeps the trainings it finished. With --resume, an interrupted run
+continues in its folder: the trainings it finished are kept and the rest
+run, if the configs and the data file are unchanged since it started.
 
-Three steps:
+Four steps:
   (a) configs, run folder, pixel table; the test set, folds and halves
   (b) every hyperparameter setting on every fold of every repeat
   (c) final model: the best setting retrained on the whole pool, scored once on the test set
+  (d) ensemble: the best setting from N_STARTS random starts on every fold of
+      every repeat, each stopped early on its fold's half 1; the average of
+      all their predictions scores the test set once (NOTES 2026-12-22)
 
 The split is spatial (data/blocks.py): the test set is whole blocks of the
 grid (block_size_km in data.yaml), and the rest, the pool, is dealt into
@@ -49,6 +54,19 @@ Files in runs/<name>/:
   final_history.csv            (c) the final model's training loss per epoch
   test_predictions.parquet     (c) every test pixel's probability, and its distance to the nearest pool pixel
   test_results.csv             (c) one row: the setting, its epochs, the test metrics
+  ensemble/repeat<r>_fold<f>/  (d) per fold: scaler.pkl; per start s: start<s>.pt (weights), start<s>.csv
+                                   (its scores, written last), start<s>_history.csv, start<s>_validation.parquet,
+                                   start<s>_test.parquet (its probability for every test pixel)
+  ensemble_git_commit.txt      (d) the code that trained the ensemble (git_commit.txt names step (b)'s)
+  ensemble_folds.csv           (d) one row per repeat, fold and start: seed, best epoch, minutes, scores
+                                   (half 2), as in cv_folds.csv
+  ensemble_results.csv         (d) one row per repeat and fold: the average of its starts, scored on half 2
+  ensemble_history.csv         (d) every epoch of every start: training loss, metrics on half 1
+  ensemble_predictions.parquet (d) every validation pixel's probability, per repeat, fold and start
+  ensemble_test_predictions.parquet (d) every test pixel: the mean probability over all the models, their sd
+                                   (how much they disagree), and its distance to the nearest pool pixel
+  ensemble_test_results.csv    (d) one row: the setting, the number of models, cross-validation's means
+                                   (one start, and the average of the starts), the test metrics
 The cv_ files are rewritten after every fold, so a crash loses only the fold in progress
 (--resume picks up from there).
 """
@@ -86,6 +104,12 @@ STOPPING_HALF, SCORING_HALF = 1, 2
 # batches are cheap, and the predictions are the same at any batch size
 # (evaluation mode: dropout off, batch norm on its saved averages)
 PREDICTION_BATCH_SIZE = 4096
+
+# Step (d): random starts of the best setting on every fold. One network is
+# partly luck: the start alone moves the CNN's half-2 ROC AUC by about 0.02
+# and how high its probabilities run. Averaging 5 starts' predictions raised
+# the CNN from 0.765 to 0.790 and FeedforwardTwo from 0.769 to 0.773 (NOTES 2026-12-22)
+N_STARTS = 5
 
 
 def load_configs(experiment_path):
@@ -326,12 +350,16 @@ def make_loader(table, scaler, grid, setting, experiment, data, training=False):
     return batch_loader(dataset, batch_size, shuffle=training)
 
 
-def new_model(setting, experiment, data, device):
-    """A fresh model for one hyperparameter setting, with its optimizer and loss function."""
+def new_model(setting, experiment, data, device, seed=None):
+    """A fresh model for one hyperparameter setting, with its optimizer and loss function.
+
+    seed: the random start (starting weights, batch order, dropout); data.yaml's
+    random_seed unless given (step (d) trains several starts of one setting).
+    """
     # Reset the random numbers before every model, like set.seed() before each
     # model in R: starting weights, batch order and dropout are then the same
     # whatever order the settings and folds run in, so any one can be rerun alone
-    torch.manual_seed(data["random_seed"])
+    torch.manual_seed(data["random_seed"] if seed is None else seed)
     architecture = get_architecture(experiment["model"]["architecture"])
     if uses_patches(experiment):
         # The variables plus the valid channel (1 where a cell has data)
@@ -349,20 +377,14 @@ def new_model(setting, experiment, data, device):
     return model, optimizer, loss_function
 
 
-def train_one_fold(training, validation, setting, experiment, data, device, grid_pixels=None):
-    """Train a fresh model on `training`, stopping early on half 1 of `validation`; predict all of `validation`.
+def train_model_on_fold(training, validation, setting, experiment, data, device, grid_pixels=None, seed=None):
+    """train_one_fold's recipe, also returning the model, its scaler and grid, to predict other pixels with.
 
-    `training` and `validation` come from fold_split; `grid_pixels` is for
-    CNNs (prepare_inputs). The same steps as
-    manual_zone/scratch/walkthrough_mlp.py, sections 3 to 7, with the
-    validation fold split in two.
+    seed: the random start (new_model). Downsampling keeps data.yaml's
+    random_seed whatever the start, so every start trains on the same pixels.
 
-    Returns
-    -------
-    history     : one row per epoch: training loss, and the metrics on half 1
-                  that early stopping watched (stopping_half_roc_auc, ...)
-    best_epoch  : the epoch whose weights the model kept
-    predictions : cell_id, label, probability and half for every validation pixel
+    Returns (model, scaler, grid, history, best_epoch, predictions): the last
+    three as train_one_fold's; grid is None for an MLP
     """
     training_settings = experiment["training"]
     stopping = validation[validation["half"] == STOPPING_HALF]
@@ -370,7 +392,7 @@ def train_one_fold(training, validation, setting, experiment, data, device, grid
     balanced = downsample(training, data["target"], data["random_seed"])
     training_loader = make_loader(balanced, scaler, grid, setting, experiment, data, training=True)
     stopping_loader = make_loader(stopping, scaler, grid, setting, experiment, data)
-    model, optimizer, loss_function = new_model(setting, experiment, data, device)
+    model, optimizer, loss_function = new_model(setting, experiment, data, device, seed)
 
     history, best_epoch = fit(model, training_loader, stopping_loader, loss_function,
                               optimizer, device, training_settings["max_epochs"],
@@ -386,6 +408,28 @@ def train_one_fold(training, validation, setting, experiment, data, device, grid
     predictions = predict_probabilities(model, make_loader(validation, scaler, grid, setting, experiment, data),
                                         device)
     predictions = predictions.merge(validation[["cell_id", "half"]], on="cell_id")
+    return model, scaler, grid, history, best_epoch, predictions
+
+
+def train_one_fold(training, validation, setting, experiment, data, device, grid_pixels=None):
+    """Train a fresh model on `training`, stopping early on half 1 of `validation`; predict all of `validation`.
+
+    `training` and `validation` come from fold_split; `grid_pixels` is for
+    CNNs (prepare_inputs). The same steps as
+    manual_zone/scratch/walkthrough_mlp.py, sections 3 to 7, with the
+    validation fold split in two.
+
+    Returns
+    -------
+    history     : one row per epoch: training loss, and the metrics on half 1
+                  that early stopping watched (stopping_half_roc_auc, ...)
+    best_epoch  : the epoch whose weights the model kept
+    predictions : cell_id, label, probability and half for every validation pixel
+    """
+    # The grid search keeps only the scores and predictions: the model, its
+    # scaler and the CNN's grid (about 2 GB) are let go straight away
+    _, _, _, history, best_epoch, predictions = train_model_on_fold(training, validation, setting, experiment,
+                                                                     data, device, grid_pixels)
     return history, best_epoch, predictions
 
 
@@ -519,20 +563,23 @@ def cross_validate(pool, folds, experiment, data, device, run_dir, resume=False,
     return summarise_settings(fold_results, hyperparameters)
 
 
-def train_final_model(run_dir, device):
-    """Step (c): retrain the best setting on the whole pool, then score the test set once.
+def finished_run(run_dir):
+    """A run folder whose cross-validation has finished: its configs and its best setting.
 
-    Everything comes from the run folder (config.yaml, splits.csv, the cv_
-    files), so the result is the same straight after cross-validation or a
-    day later with --final-only.
+    Steps (c) and (d) read everything from the run folder (config.yaml,
+    splits.csv, the cv_ files), so their result is the same straight after
+    cross-validation or days later with --final-only or --ensemble-only.
+    Refuses a data file that changed since the run started, and an
+    unfinished cross-validation.
 
-    Returns test_results: the setting, its epochs and minutes, and the test metrics.
+    Returns (experiment, data, best_row, setting): best_row is cv_results.csv's
+    first row (the best mean validation ROC AUC), setting its hyperparameters
     """
     with open(run_dir / "config.yaml") as file:
         saved_config = yaml.safe_load(file)
     experiment, data = saved_config["experiment"], saved_config["data"]
     # The same data file as cross-validation read (size and modified time),
-    # or the final model would train on different pixels or values
+    # or the final models would train on different pixels or values
     if (run_dir / "data_file.txt").read_text() != data_file_record(data):
         raise ValueError(f"The historical table changed since {run_dir} started (data_file.txt)")
 
@@ -541,13 +588,25 @@ def train_final_model(run_dir, device):
     folds_expected = len(grid_settings(experiment)) * data["n_repeats"] * data["n_folds"]
     if folds_done != folds_expected:
         raise RuntimeError(f"Cross-validation has {folds_done} of {folds_expected} folds; "
-                           "finish it before the final model")
+                           "finish it before the final model and the ensemble")
 
     # The winner: cv_results.csv is sorted best mean validation ROC AUC first.
     # Its values may come back as decimals (256.0): sizes back to whole numbers
     best_row = pd.read_csv(run_dir / "cv_results.csv").iloc[0]
     setting = {name: int(best_row[name]) if name in ("hidden_size", "patch_size") else float(best_row[name])
                for name in grid_settings(experiment)[0]}
+    return experiment, data, best_row, setting
+
+
+def train_final_model(run_dir, device):
+    """Step (c): retrain the best setting on the whole pool, then score the test set once.
+
+    Everything comes from the run folder (finished_run), so the result is the
+    same straight after cross-validation or a day later with --final-only.
+
+    Returns test_results: the setting, its epochs and minutes, and the test metrics.
+    """
+    experiment, data, best_row, setting = finished_run(run_dir)
     # No pixels are left to stop on, so the number of epochs comes from
     # cross-validation: the median of the best epochs over repeats x folds (one odd fold
     # can't pull it; the mean is saved alongside, to compare)
@@ -604,11 +663,186 @@ def train_final_model(run_dir, device):
     return test_results
 
 
-def main(experiment_path, final_only=False, resume=False):
+def train_ensemble(run_dir, device, n_starts=None):
+    """Step (d): the best setting from several random starts on every fold; their average scores the test set once.
+
+    One network is partly luck: its random start (starting weights, batch
+    order, dropout) moves its score and how high its probabilities run, the
+    CNN's most. Averaging several starts' predictions cancels part of that
+    (NOTES 2026-12-22). Step (c)'s model can't stop early (no pixels are
+    left to stop on), so here the cross-validation models themselves make the
+    final model: on every fold of every repeat, n_starts trainings of the best
+    setting by train_one_fold's recipe, each stopping early on the fold's half
+    1, from seeds random_seed, random_seed + 1, ... (start 1 is the grid
+    search's own training again). Downsampling keeps random_seed, so every
+    start trains on the same pixels. Every model then predicts the test set,
+    and each test pixel's probabilities are averaged. Predictions, never
+    weights: two equally good networks can be organised differently (neuron 7
+    in one doing the job of neuron 52 in the other), so averaging their
+    weights would break both; a random forest averages its trees'
+    predictions the same way.
+
+    Like step (c), it reads everything from the run folder (finished_run).
+    Each training is saved in ensemble/ as it finishes, its scores last, so
+    started again after a stop it trains only what is missing.
+
+    n_starts: N_STARTS unless given.
+
+    Returns ensemble_results: the setting, the number of models,
+    cross-validation's means and the test metrics (ensemble_test_results.csv)
+    """
+    n_starts = N_STARTS if n_starts is None else n_starts
+    experiment, data, best_row, setting = finished_run(run_dir)
+    historical_data = load_pixel_table(data)
+    pool, test = read_saved_splits(historical_data, run_dir)
+    folds = pd.read_parquet(run_dir / "folds.parquet")
+    # A CNN's grid shows every pixel's predictors (test pixels' too, never labels)
+    grid_pixels = historical_data[["cell_id", *data["variables"]]] if uses_patches(experiment) else None
+    del historical_data
+    # The grid search's training of this setting on each fold, to compare with start 1
+    cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
+    grid_search = cv_folds[cv_folds["setting"] == best_row["setting"]].set_index(["repeat", "fold"])
+
+    ensemble_dir = run_dir / "ensemble"
+    ensemble_dir.mkdir(exist_ok=True)
+    # The code that trained the ensemble (git_commit.txt names cross-validation's)
+    (run_dir / "ensemble_git_commit.txt").write_text(git_commit())
+    print(f"Ensemble: setting {int(best_row['setting'])} {setting}, {n_starts} starts on each of the "
+          f"{data['n_repeats'] * data['n_folds']} folds", flush=True)
+
+    for repeat in sorted(folds["repeat"].unique()):
+        for fold in range(1, data["n_folds"] + 1):
+            fold_dir = ensemble_dir / f"repeat{repeat}_fold{fold}"
+            fold_dir.mkdir(exist_ok=True)
+            training, validation = fold_split(pool, folds, repeat, fold, data)
+            for start in range(1, n_starts + 1):
+                if (fold_dir / f"start{start}.csv").exists():
+                    continue   # finished before a stop: kept
+                seed = data["random_seed"] + start - 1
+                started = time.perf_counter()
+                model, scaler, grid, history, best_epoch, predictions = train_model_on_fold(
+                    training, validation, setting, experiment, data, device, grid_pixels, seed=seed)
+                # The test set, with this fold's scaler (and the grid scaled by it)
+                test_predictions = predict_probabilities(
+                    model, make_loader(test, scaler, grid, setting, experiment, data), device)
+                del grid   # a CNN's grid is about 2 GB: let it go before the next start builds its own
+                minutes = (time.perf_counter() - started) / 60
+                scored = predictions[predictions["half"] == SCORING_HALF]
+                chose = predictions[predictions["half"] == STOPPING_HALF]
+                metrics = compute_metrics(scored["label"], scored["probability"])
+
+                # Every file of the training first, its scores last: a
+                # training counts as done once start<s>.csv is there
+                torch.save(model.state_dict(), fold_dir / f"start{start}.pt")
+                save_scaler(scaler, fold_dir)   # the fold's scaler, the same for every start
+                history.to_csv(fold_dir / f"start{start}_history.csv", index=False)
+                predictions.to_parquet(fold_dir / f"start{start}_validation.parquet", index=False)
+                test_predictions[["cell_id", "probability"]].to_parquet(fold_dir / f"start{start}_test.parquet",
+                                                                        index=False)
+                scores = pd.DataFrame([{
+                    "repeat": int(repeat), "fold": fold, "start": start, "seed": seed, "best_epoch": best_epoch,
+                    "epochs_run": len(history), "minutes": round(minutes, 2),
+                    **{f"validation_{name}": value for name, value in metrics.items()},
+                    "stopping_half_roc_auc": roc_auc_score(chose["label"], chose["probability"])}])
+                write_whole(fold_dir / f"start{start}.csv", lambda path: scores.to_csv(path, index=False))
+
+                comparison = ""
+                if start == 1 and (repeat, fold) in grid_search.index:
+                    searched = grid_search.loc[(repeat, fold)]
+                    comparison = (f" (the grid search: best epoch {int(searched['best_epoch'])}, "
+                                  f"{searched['validation_roc_auc']:.3f})")
+                print(f"repeat {repeat}, fold {fold}, start {start} (seed {seed}): best epoch {best_epoch} of "
+                      f"{len(history)}, validation ROC AUC {metrics['roc_auc']:.3f}{comparison}, "
+                      f"{minutes:.1f} min", flush=True)
+
+    return summarise_ensemble(run_dir, data, test, pool, best_row, setting, n_starts)
+
+
+def summarise_ensemble(run_dir, data, test, pool, best_row, setting, n_starts):
+    """Step (d)'s results, from the trainings saved in ensemble/: the cross-validation and test files.
+
+    On each fold, the average of its starts' probabilities is scored on half
+    2, as one start's are. On the test set, every model's probability for
+    each pixel is averaged (their sd, how much the models disagree, beside
+    it) and scored once.
+
+    Returns ensemble_results (ensemble_test_results.csv's row)
+    """
+    target = data["target"]
+    scores, histories, validation, per_fold, by_model = [], [], [], [], []
+    for repeat in range(1, data["n_repeats"] + 1):
+        for fold in range(1, data["n_folds"] + 1):
+            fold_dir = run_dir / "ensemble" / f"repeat{repeat}_fold{fold}"
+            labels = {"repeat": repeat, "fold": fold}
+            starts = []
+            for start in range(1, n_starts + 1):
+                scores.append(pd.read_csv(fold_dir / f"start{start}.csv"))
+                history = pd.read_csv(fold_dir / f"start{start}_history.csv")
+                histories.append(history.assign(**labels, start=start)[["repeat", "fold", "start",
+                                                                        *history.columns]])
+                starts.append(pd.read_parquet(fold_dir / f"start{start}_validation.parquet").assign(start=start))
+                by_model.append(pd.read_parquet(fold_dir / f"start{start}_test.parquet")
+                                .set_index("cell_id")["probability"])
+            starts = pd.concat(starts)
+            validation.append(starts.assign(**labels))
+            # Each validation pixel's probability averaged over the starts,
+            # like dplyr::summarise(mean(probability)) by pixel; scored on half 2
+            averaged = starts.groupby("cell_id").agg(label=("label", "first"), half=("half", "first"),
+                                                     probability=("probability", "mean"))
+            scored = averaged[averaged["half"] == SCORING_HALF]
+            metrics = compute_metrics(scored["label"], scored["probability"])
+            per_fold.append({**labels, **{f"validation_{name}": value for name, value in metrics.items()},
+                             "mean_probability": scored["probability"].mean(),
+                             "burned_share": scored["label"].mean()})
+
+    scores = pd.concat(scores, ignore_index=True)
+    per_fold = pd.DataFrame(per_fold)
+    write_whole(run_dir / "ensemble_folds.csv", lambda path: scores.to_csv(path, index=False))
+    write_whole(run_dir / "ensemble_results.csv", lambda path: per_fold.to_csv(path, index=False))
+    write_whole(run_dir / "ensemble_history.csv", lambda path: pd.concat(histories).to_csv(path, index=False))
+    # The half is in folds.parquet, as for cv_predictions.parquet; 16-bit labels keep the file small
+    validation = (pd.concat(validation)[["repeat", "fold", "start", "cell_id", "label", "probability"]]
+                  .astype({"repeat": "int16", "fold": "int16", "start": "int16"}))
+    write_whole(run_dir / "ensemble_predictions.parquet", lambda path: validation.to_parquet(path, index=False))
+
+    # The test set: one column per model, lined up by cell_id; the mean and
+    # sd across a row are the pixel's ensemble probability and spread
+    by_model = pd.concat(by_model, axis=1)
+    test_predictions = pd.DataFrame({
+        "cell_id": test["cell_id"].to_numpy(), "label": test[target].to_numpy(),
+        "distance_km": distance_to_training_km(pool, test)})
+    test_predictions["probability"] = test_predictions["cell_id"].map(by_model.mean(axis=1))
+    test_predictions["probability_sd"] = test_predictions["cell_id"].map(by_model.std(axis=1))   # R's sd()
+    test_predictions = test_predictions[["cell_id", "label", "probability", "probability_sd", "distance_km"]]
+    test_metrics = compute_metrics(test_predictions["label"], test_predictions["probability"])
+    write_whole(run_dir / "ensemble_test_predictions.parquet",
+                lambda path: test_predictions.to_parquet(path, index=False))
+
+    metric_names = list(test_metrics)
+    ensemble_results = {
+        "setting": int(best_row["setting"]), **setting, "n_starts": n_starts, "n_models": by_model.shape[1],
+        **{f"validation_{name}_mean": per_fold[f"validation_{name}"].mean() for name in metric_names},
+        "one_start_validation_roc_auc_mean": scores["validation_roc_auc"].mean(),
+        "minutes": round(scores["minutes"].sum(), 2),
+        **{f"test_{name}": value for name, value in test_metrics.items()}}
+    pd.DataFrame([ensemble_results]).to_csv(run_dir / "ensemble_test_results.csv", index=False)
+
+    print(f"Ensemble of {by_model.shape[1]} models: cross-validation ROC AUC "
+          f"{ensemble_results['validation_roc_auc_mean']:.3f} (one start "
+          f"{ensemble_results['one_start_validation_roc_auc_mean']:.3f}); test set: ROC AUC "
+          f"{test_metrics['roc_auc']:.3f}, average precision {test_metrics['average_precision']:.3f}", flush=True)
+    return ensemble_results
+
+
+def main(experiment_path, final_only=False, resume=False, ensemble_only=False):
     experiment, data = load_configs(experiment_path)
     if final_only:
         # Step (c) alone, on a run folder whose cross-validation has finished
         train_final_model(REPO_ROOT / "runs" / experiment["name"], choose_device(experiment["device"]))
+        return
+    if ensemble_only:
+        # Step (d) alone, likewise; started again, it keeps the trainings it finished
+        train_ensemble(REPO_ROOT / "runs" / experiment["name"], choose_device(experiment["device"]))
         return
 
     target = data["target"]
@@ -655,6 +889,8 @@ def main(experiment_path, final_only=False, resume=False):
 
     # Step (c): the best setting retrained on the whole pool, scored once on the test set
     train_final_model(run_dir, device)
+    # Step (d): the best setting from N_STARTS starts on every fold, their average scored once on the test set
+    train_ensemble(run_dir, device)
 
 
 if __name__ == "__main__":
@@ -668,5 +904,7 @@ if __name__ == "__main__":
                         help="only step (c), on a run folder whose cross-validation has finished")
     parser.add_argument("--resume", action="store_true",
                         help="continue an interrupted run: keep its finished trainings, run the rest")
+    parser.add_argument("--ensemble-only", action="store_true",
+                        help="only step (d), on a run folder whose cross-validation has finished")
     arguments = parser.parse_args()
-    main(arguments.config, arguments.final_only, arguments.resume)
+    main(arguments.config, arguments.final_only, arguments.resume, arguments.ensemble_only)

@@ -153,6 +153,9 @@ Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and 
 
 - [ ] Background runs from a clean commit (the user commits first). Every grid: learning rate 1e-3/5e-4/1e-4 x dropout 0.1/0.3/0.5, `max_epochs` 1000 (the user, 2026-12-17); 18 settings, 216 trainings each. On the laptop, one at a time: each MLP ~14 h, `cnn_patch` ~3.8 days, ~5.5 days in all. Probably on hansenws2 instead (NOTES 2026-12-17): set up WSL there, time the CNN on its GPU (`time_cnn_epoch.py`), then decide which runs go side by side. Started 2026-12-17 on the laptop from commit 4599b2a: the three MLP grids, one after another (`runs/mlp_*.log`). `cnn_patch` waits for hansenws2: WSL 2 can't start there (error 0x80070569) until IT (Jon) adds `NT VIRTUAL MACHINE\Virtual Machines` to "Log on as a service" in the Default Domain Policy; the laptop is the fallback after the MLPs. Then: MLP vs regularised CNN on half 2 and by distance, the repeats' spread, d (item above), the U-Net decision
 
+- [x] `run.py` (d), the final ensemble (option A, the user 2026-12-22): the best setting from 5 random starts on every fold of every repeat (60 models), each stopped early on its fold's half 1; their test predictions averaged and scored once; `--ensemble-only` for the finished runs; resumable (NOTES 2026-12-22)
+- [ ] Run `--ensemble-only` on `cnn_patch` and the three MLPs, from a clean commit (runbook); then a report piece (`print_ensemble`: one start, the average of the starts, step (c)'s model and the ensemble on the test set, reported as a second look at the test set beside the CNN's 0.700)
+
 ## run.py fixes from the audit (NOTES 2026-12-07): with `run.py` (a) and the CNN path
 
 Found by the audit; none has affected a result yet. To do while `run.py` is open anyway.

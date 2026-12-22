@@ -343,6 +343,24 @@ step (c) existed), add `--final-only`:
 pixi run python -m edf_dnn.train.run configs/experiments/mlp_two_layer.yaml --final-only
 ```
 
+Step (d), the ensemble, runs after step (c): the best setting from 5
+random starts on every fold of every repeat (60 models), their test
+predictions averaged and scored once. To run only step (d) on a folder
+whose cross-validation has finished (e.g. the four grids that finished
+before step (d) existed), add `--ensemble-only`. Each training is saved in
+`ensemble/` as it finishes, so the same command started again after a stop
+trains only what is missing. On hansenws2's GPU (`-e cuda`), roughly 1.5-2.5
+hours for `cnn_patch` and 30-60 minutes per MLP:
+
+```bash
+nohup setsid bash -c 'for name in cnn_patch mlp_two_layer mlp_single mlp_tapered; do
+  pixi run -e cuda python -m edf_dnn.train.run configs/experiments/$name.yaml --ensemble-only > runs/${name}_ensemble.log 2>&1
+done' > /dev/null 2>&1 < /dev/null &
+```
+
+Each log prints start 1 beside the grid search's own training of that fold
+(the same seed, so on the same machine the same best epoch and score).
+
 ## Checking the pipeline step by step
 
 Scripts in `manual_zone/scratch/`, in pipeline order, to step through with

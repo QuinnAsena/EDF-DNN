@@ -319,7 +319,7 @@ print_fold_comparison(ALL_RUNS, reference="FeedforwardTwo")
 
 ![Five random starts of the CNN and FeedforwardTwo on every fold, and their average (from `manual_zone/scratch/cnn_random_starts.py`).](../runs/scratch_cnn_random_starts/random_starts.png)
 
---talking points-- (2026-12-21)
+--talking points-- (2026-12-21; the random starts at a fixed 2 epochs, superseded by the long run below)
 
 - In cross-validation it's a tie: 0.765–0.773 ROC AUC between models, against 0.70–0.82 between folds. The
   place decides the score, not the model (the lines run level across the MLPs).
@@ -335,6 +335,33 @@ print_fold_comparison(ALL_RUNS, reference="FeedforwardTwo")
 - The CNN overfits fast (best at epoch 2 on repeat 1, `runs/scratch_cnn_settling/`), but some folds did
   better with 4–7 epochs: 2 epochs may not suit every place.
 - The MLPs' mean test probability (0.36–0.38) is twice the 17.6% burned: the cost of training on 1:1 pixels.
+
+![Five random starts on every fold, each stopped early on half 1: one start (dots) and the average of the five, at patience 100 (stars) and 10 (crosses) (from `manual_zone/scratch/cnn_patience_starts.py`).](../runs/scratch_cnn_patience_starts/patience_starts.png)
+
+--talking points-- (the long run, 2026-12-22)
+
+- Five starts on every fold, each stopping early on its own half 1, at patience 10, 30 and 100.
+- Patience doesn't matter: the CNN's average of 5 scores 0.790, 0.790 and 0.791. Patience 10 is enough.
+- Averaged, the CNN beats the MLP: 0.790 against FeedforwardTwo's 0.773 (also 5 starts), higher on 10 of
+  12 folds; average precision 0.438 against 0.401.
+- Averaging helps the CNN far more (+0.025, against +0.004): its starts disagree, so their mistakes partly
+  cancel.
+- Stopping each start early matters: 5 starts at a fixed 2 epochs averaged only 0.774.
+- Mean probabilities are still 0.34–0.39 against 16.6% burned: calibration is still to do.
+
+The plan for the final model (option A):
+
+1. For the chosen setting, train 5 starts on every fold of every repeat: 3 × 4 × 5 = 60 models, each
+   stopped early on its fold's half 1. Keep their weights.
+2. Cross-validation score: on each fold, average the 5 starts' probabilities and score them on half 2
+   (the 0.790 above).
+3. Test set: all 60 models predict every test pixel; each pixel's 60 probabilities are averaged and scored
+   once. A second look at the test set, reported beside the CNN's 0.700.
+4. Future maps: the same 60 models, averaged.
+
+- Predictions are averaged, never weights: two equally good networks can be organised differently, so
+  averaging their weights breaks both (a random forest averages its trees' predictions the same way).
+- The same recipe for the MLPs, so the comparison stays fair.
 
 ## Metrics on the test set
 

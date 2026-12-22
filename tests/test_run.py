@@ -1,5 +1,6 @@
 """Tests for edf_dnn.train.run: run folder, configs, pixel table, splits (step a),
-training on the folds and saving the results (step b), the final model (step c).
+training on the folds and saving the results (step b), the final model (step c),
+the ensemble of random starts (step d).
 
 All writing goes to pytest's temporary folders, never to the real runs/.
 Run with:  pixi run test
@@ -31,6 +32,7 @@ from edf_dnn.train.run import (
     prepare_run_folder,
     record_data_file,
     save_splits,
+    train_ensemble,
     train_final_model,
     train_one_fold,
 )
@@ -768,13 +770,15 @@ def test_main_resumes_an_interrupted_run_in_its_own_folder(tmp_path, monkeypatch
     real_train_one_fold = run.train_one_fold
     monkeypatch.setattr(run, "train_one_fold",
                         lambda *arguments: trained.append(1) or real_train_one_fold(*arguments))
+    monkeypatch.setattr(run, "N_STARTS", 1)
 
     run.main("any.yaml", resume=True)
 
     assert len(trained) == 1
     pd.testing.assert_frame_equal(pd.read_csv(run_dir / "cv_folds.csv").drop(columns="minutes"),
                                   cv_folds.drop(columns="minutes"))
-    assert (run_dir / "model.pt").exists()
+    assert (run_dir / "model.pt").exists()                    # step (c)
+    assert (run_dir / "ensemble_test_results.csv").exists()   # then step (d)
 
 
 # ---------------------------------------------------------------------------
@@ -858,3 +862,200 @@ def test_a_cnn_run_trains_and_scores_its_final_model(tmp_path, monkeypatch):
     test_predictions = pd.read_parquet(run_dir / "test_predictions.parquet")
     assert sorted(test_predictions["cell_id"]) == sorted(test["cell_id"])
     assert test_predictions["probability"].between(0, 1).all()
+
+
+# ---------------------------------------------------------------------------
+# Step (d): the ensemble of random starts, on a finished run folder of the
+# 400 made-up pixels (2 repeats x 3 folds; 2 starts each keep it quick)
+# ---------------------------------------------------------------------------
+def test_ensemble_start_1_is_the_grid_search_training_of_the_best_setting(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+
+    train_ensemble(run_dir, CPU, n_starts=2)
+
+    best_setting = pd.read_csv(run_dir / "cv_results.csv").loc[0, "setting"]
+    cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
+    searched = cv_folds[cv_folds["setting"] == best_setting]
+    starts = pd.read_csv(run_dir / "ensemble_folds.csv")
+    assert len(starts) == 2 * 3 * 2
+    assert starts["seed"].tolist() == [1984, 1985] * 6
+    compared = starts[starts["start"] == 1].merge(searched, on=["repeat", "fold"], suffixes=("", "_searched"))
+    assert len(compared) == 2 * 3
+    assert (compared["best_epoch"] == compared["best_epoch_searched"]).all()
+    assert np.allclose(compared["validation_roc_auc"], compared["validation_roc_auc_searched"])
+    # ... down to every validation pixel's probability; start 2 is another model
+    cv_predictions = pd.read_parquet(run_dir / "cv_predictions.parquet")
+    cv_predictions = cv_predictions[cv_predictions["setting"] == best_setting]
+    ensemble_predictions = pd.read_parquet(run_dir / "ensemble_predictions.parquet")
+    keys = ["repeat", "fold", "cell_id"]
+    for start, same in [(1, True), (2, False)]:
+        one_start = ensemble_predictions[ensemble_predictions["start"] == start]
+        pixels = one_start.merge(cv_predictions, on=keys, suffixes=("", "_searched"))
+        assert len(pixels) == len(cv_predictions)
+        assert np.allclose(pixels["probability"], pixels["probability_searched"]) == same
+
+
+def test_ensemble_starts_train_on_the_same_pixels_from_different_weights(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+    trained_on = recording_training_tables(monkeypatch)   # from here on: the ensemble only
+
+    train_ensemble(run_dir, CPU, n_starts=2)
+
+    assert len(trained_on) == 2 * 3 * 2
+    # A fold's two starts train one after the other, on the same downsampled pixels
+    for first_start, second_start in zip(trained_on[::2], trained_on[1::2]):
+        assert first_start["cell_id"].tolist() == second_start["cell_id"].tolist()
+    one_fold = run_dir / "ensemble" / "repeat1_fold1"
+    first_weights, second_weights = (torch.load(one_fold / f"start{start}.pt") for start in (1, 2))
+    assert any(not torch.equal(first_weights[name], second_weights[name]) for name in first_weights)
+
+
+def test_ensemble_stops_on_half_1_and_trains_on_no_test_pixel(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    _, test = make_finished_run(run_dir, monkeypatch)
+    trained_on = recording_training_tables(monkeypatch)
+    watched = []
+    real_fit = run.fit
+
+    def recording_fit(model, training_loader, validation_loader, *arguments):
+        """fit() that notes which pixels early stopping watches (the loader's cell_ids)."""
+        watched.append(sorted(validation_loader.dataset.tensors[2].tolist()))
+        return real_fit(model, training_loader, validation_loader, *arguments)
+
+    monkeypatch.setattr(run, "fit", recording_fit)
+    train_ensemble(run_dir, CPU, n_starts=2)
+
+    folds = pd.read_parquet(run_dir / "folds.parquet")
+    half_1 = folds[folds["half"] == 1]
+    expected = [sorted(half_1.loc[(half_1["repeat"] == repeat) & (half_1["fold"] == fold), "cell_id"])
+                for repeat in (1, 2) for fold in (1, 2, 3) for _ in range(2)]   # each fold's half 1, twice
+    assert watched == expected
+    assert all(set(test["cell_id"]).isdisjoint(table["cell_id"]) for table in trained_on)
+
+
+def test_ensemble_test_probability_is_the_mean_of_its_saved_models(tmp_path, monkeypatch):
+    # What predict.py will do: rebuild every model from its weights and its fold's scaler
+    run_dir = tmp_path / "finished_run"
+    _, test = make_finished_run(run_dir, monkeypatch)
+
+    results = train_ensemble(run_dir, CPU, n_starts=2)
+
+    best = pd.read_csv(run_dir / "cv_results.csv").iloc[0]
+    architecture = get_architecture(TWO_SETTINGS["model"]["architecture"])
+    by_model = []
+    for fold_dir in sorted((run_dir / "ensemble").iterdir()):
+        loader = batch_loader(table_to_tensors(test, FOLD_DATA["variables"], load_scaler(fold_dir)), 64,
+                              shuffle=False)
+        for start in (1, 2):
+            model = architecture(2, int(best["hidden_size"]), best["dropout"])
+            model.load_state_dict(torch.load(fold_dir / f"start{start}.pt"))
+            by_model.append(predict_probabilities(model, loader, CPU).set_index("cell_id")["probability"])
+    by_model = pd.concat(by_model, axis=1)
+    assert by_model.shape[1] == results["n_models"] == 2 * 3 * 2
+    saved = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet").set_index("cell_id")
+    assert sorted(saved.index) == sorted(test["cell_id"])
+    assert np.allclose(saved["probability"], by_model.mean(axis=1).loc[saved.index])
+    assert np.allclose(saved["probability_sd"], by_model.std(axis=1).loc[saved.index])
+    assert results["test_roc_auc"] == pytest.approx(roc_auc_score(saved["label"], saved["probability"]))
+    assert pd.read_csv(run_dir / "ensemble_test_results.csv").loc[0, "n_models"] == 12
+
+
+def test_ensemble_cross_validation_scores_the_average_of_the_starts_on_half_2(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+
+    results = train_ensemble(run_dir, CPU, n_starts=2)
+
+    predictions = pd.read_parquet(run_dir / "ensemble_predictions.parquet")
+    halves = pd.read_parquet(run_dir / "folds.parquet")[["repeat", "cell_id", "half"]]
+    averaged = (predictions.groupby(["repeat", "fold", "cell_id"], as_index=False)
+                .agg(label=("label", "first"), probability=("probability", "mean"))
+                .merge(halves, on=["repeat", "cell_id"]))
+    per_fold = pd.read_csv(run_dir / "ensemble_results.csv").set_index(["repeat", "fold"])
+    for (repeat, fold), one_fold in averaged[averaged["half"] == 2].groupby(["repeat", "fold"]):
+        expected = roc_auc_score(one_fold["label"], one_fold["probability"])
+        assert per_fold.loc[(repeat, fold), "validation_roc_auc"] == pytest.approx(expected)
+    assert results["validation_roc_auc_mean"] == pytest.approx(per_fold["validation_roc_auc"].mean())
+    starts = pd.read_csv(run_dir / "ensemble_folds.csv")
+    assert results["one_start_validation_roc_auc_mean"] == pytest.approx(starts["validation_roc_auc"].mean())
+
+
+def test_ensemble_resumes_after_a_crash_as_if_it_never_stopped(tmp_path, monkeypatch):
+    uninterrupted, crashed = tmp_path / "uninterrupted", tmp_path / "crashed"
+    make_finished_run(uninterrupted, monkeypatch)
+    train_ensemble(uninterrupted, CPU, n_starts=2)
+    make_finished_run(crashed, monkeypatch)
+    real_train_model_on_fold = run.train_model_on_fold
+    calls = []
+
+    def crash_on_fifth(*arguments, **keywords):
+        calls.append(1)
+        if len(calls) == 5:
+            raise RuntimeError("simulated crash")
+        return real_train_model_on_fold(*arguments, **keywords)
+
+    monkeypatch.setattr(run, "train_model_on_fold", crash_on_fifth)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        train_ensemble(crashed, CPU, n_starts=2)
+    calls.clear()
+    monkeypatch.setattr(run, "train_model_on_fold",
+                        lambda *arguments, **keywords: calls.append(1) or real_train_model_on_fold(*arguments,
+                                                                                                    **keywords))
+
+    train_ensemble(crashed, CPU, n_starts=2)
+
+    assert len(calls) == 2 * 3 * 2 - 4                # only the trainings not finished before the crash
+    pd.testing.assert_frame_equal(pd.read_csv(crashed / "ensemble_folds.csv").drop(columns="minutes"),
+                                  pd.read_csv(uninterrupted / "ensemble_folds.csv").drop(columns="minutes"))
+    pd.testing.assert_frame_equal(pd.read_parquet(crashed / "ensemble_test_predictions.parquet"),
+                                  pd.read_parquet(uninterrupted / "ensemble_test_predictions.parquet"))
+
+
+def test_ensemble_waits_for_cross_validation_and_refuses_changed_data(tmp_path, monkeypatch):
+    run_dir = tmp_path / "finished_run"
+    make_finished_run(run_dir, monkeypatch)
+    cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
+    cv_folds.iloc[:-1].to_csv(run_dir / "cv_folds.csv", index=False)   # as if the last fold were still running
+
+    with pytest.raises(RuntimeError, match="finish it"):
+        train_ensemble(run_dir, CPU, n_starts=2)
+    cv_folds.to_csv(run_dir / "cv_folds.csv", index=False)
+    monkeypatch.setattr(run, "data_file_record", lambda data: "file: points.csv\nanother version\n")
+    with pytest.raises(ValueError, match="changed since"):
+        train_ensemble(run_dir, CPU, n_starts=2)
+    assert not (run_dir / "ensemble").exists()
+
+
+def test_a_cnn_ensemble_scores_the_test_set_with_every_fold_s_grid(tmp_path, monkeypatch):
+    run_dir = tmp_path / "cnn_run"
+    _, test = make_finished_run(run_dir, monkeypatch, experiment=CNN_EXPERIMENT)
+    on_grid = []
+    real_table_to_grid = run.table_to_grid
+    monkeypatch.setattr(run, "table_to_grid",
+                        lambda table, *arguments: on_grid.append(len(table)) or real_table_to_grid(table, *arguments))
+
+    results = train_ensemble(run_dir, CPU, n_starts=2)
+
+    assert on_grid == [len(make_pixels())] * (2 * 3 * 2)   # one grid of every pixel per training
+    assert results["n_models"] == 12 and results["patch_size"] == 3
+    saved = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet")
+    assert sorted(saved["cell_id"]) == sorted(test["cell_id"])
+    assert saved["probability"].between(0, 1).all()
+
+
+def test_main_ensemble_only_runs_step_d_alone(tmp_path, monkeypatch):
+    run_dir = tmp_path / "runs" / "finished_run"
+    run_dir.parent.mkdir()
+    make_finished_run(run_dir, monkeypatch)
+    monkeypatch.setattr(run, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(run, "load_configs", lambda path: (TWO_SETTINGS, FOLD_DATA))
+    monkeypatch.setattr(run, "cross_validate", lambda *arguments: pytest.fail("step (b) must not run"))
+    monkeypatch.setattr(run, "train_final_model", lambda *arguments: pytest.fail("step (c) must not run"))
+    monkeypatch.setattr(run, "N_STARTS", 1)
+
+    run.main("any.yaml", ensemble_only=True)
+
+    assert len(pd.read_csv(run_dir / "ensemble_folds.csv")) == 2 * 3 * 1
+    assert not (run_dir / "model.pt").exists()

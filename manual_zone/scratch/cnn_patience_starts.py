@@ -35,6 +35,13 @@ patience_starts.png); the log beside it. One real-data job at a time: it
 loads the whole table (~9 GB). A CNN epoch takes about 9 s on hansenws2's GPU
 and a training 101-1000 epochs, so about a day in all:
     pixi run -e cuda python manual_zone/scratch/cnn_patience_starts.py > runs/scratch_cnn_patience_starts.log 2>&1
+
+Result (2026-12-22, about 18 h): patience doesn't matter for the CNN (the
+average of 5 starts scores 0.790, 0.790 and 0.791 at patience 10, 30 and
+100; one start 0.765, 0.762 and 0.762), but averaging does: 0.790 against
+FeedforwardTwo's 0.773, higher on 10 of 12 folds. 5 starts at a fixed 2
+epochs (cnn_random_starts.py) averaged only 0.774. The check held exactly on
+11 of 12 CNN folds (2-4 drifted after its best epoch). NOTES 2026-12-22.
 """
 
 import time

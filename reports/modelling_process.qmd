@@ -20,7 +20,7 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 Every model predicts `burned01`: whether more than half of a 1.2 km cell
 burned between 2010 and 2024. It does so from 89 drivers: fire weather,
 vegetation, time since fire and terrain. The historical table has 1,311,645
-cells with at least 20% forest (pixels), of which 16.6% burned.
+cells with more than 20% forest (pixels), of which 16.6% burned.
 
 To compare models fairly, every model is trained and scored on exactly the
 same pixels, and scored only on places it did not learn from. We use
@@ -178,6 +178,32 @@ run (20 epochs, one setting) they scored lower: ROC AUC 0.757 and 0.749
 against 0.786 in repeat 1. Which blocks end up together matters more than
 the distance, and that is exactly the uncertainty the repeats average out.
 
+## What cross-validation produces
+
+Each round trains its own model, with its own weights and its own best
+epoch: four rounds give four models, and three repeats twelve, for every
+setting. Nothing averages their weights. What is averaged is their scores:
+each model's ROC AUC on half 2, twelve per setting, and the setting with
+the best mean is chosen.
+
+Averaging the weights of separately trained networks would not work. Two
+networks can be equally good but organised differently: neuron 7 in one
+may do the job of neuron 52 in the other, so averaging their weights
+blends unrelated neurons and breaks both. Averaging their *predictions* is
+safe, the way a random forest averages its trees' predictions, never the
+trees themselves.
+
+Three things are easy to mix up:
+
+| | What changes | How many |
+|---|---|---|
+| Fold (round) | which blocks validate; the other three folds train | 4 per repeat |
+| Repeat | the block grid, shifted by 0, 67 or 133 km | 3 |
+| Start (seed) | the starting weights, the order of the batches, dropout; the pixels stay the same | 1 per training in the grid search |
+
+The test set is not a fold: it is set aside before the folds are dealt,
+and scored once at the end.
+
 ## After cross-validation
 
 - The setting with the best mean score over the 12 folds (3 repeats × 4
@@ -187,3 +213,23 @@ the distance, and that is exactly the uncertainty the repeats average out.
   no early stopping here, so the test set cannot steer training.
 - That model is scored once on the test set. This is the score to report,
   and the model that is applied to the future climate drivers.
+
+**Planned (2026-12-22): a final ensemble instead of one final model.** One
+network from one random start is partly luck, the CNN especially: five
+starts of the same CNN on the same fold differ by about 0.02 in ROC AUC,
+and in how high their probabilities run. Averaging the predictions of five
+starts, each stopped early on its own half 1, raised the CNN's
+cross-validation score from 0.765 to 0.790 (FeedforwardTwo: 0.769 to
+0.773). The plan:
+
+1. For the chosen setting, train 5 starts on every fold of every repeat
+   (3 × 4 × 5 = 60 models), each stopped early on its fold's half 1, and
+   keep their weights.
+2. Cross-validation score: on each fold, the average of its 5 starts'
+   probabilities, scored on half 2.
+3. Test set: all 60 models predict every test pixel; each pixel's 60
+   probabilities are averaged, and the average is scored once.
+4. Future maps: the same 60 models, averaged.
+
+No model is trained without early stopping. Each saw three quarters of the
+pool; together they cover all of it.
