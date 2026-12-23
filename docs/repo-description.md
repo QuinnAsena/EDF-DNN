@@ -25,7 +25,7 @@ EDF-DNN/
 │                              scratch_* folders from scratch scripts
 ├── cluster_jobs/           job scripts for the NCAR cluster
 ├── reports/                Quarto .qmd reports
-├── data/        (gitignored)  the copy of the historical table (CSV) the earlier runs read
+├── data/        (gitignored)  the copy of the historical table (CSV) the runs read, and the older table
 ├── docs/                   notes, TODO, plan, runbook, this file, glossary
 └── manual_zone/            my area
     ├── scratch/            learning and verification mini scripts, on the real data
@@ -40,9 +40,9 @@ says what will go there.
 
 | Folder or file | What it does |
 |---|---|
-| `data/source.py` | The historical table's source (the colleague's file on the network drive), which runs read directly (`data_dir` = `source_dir`), stopping with a plain message if the drive isn't mounted; where `data_dir` names a copy, every read checks the copy's size and modified time against the source and stops if they differ (`pixi run check-data`) |
+| `data/source.py` | The historical table's source (the colleague's file on the network drive) and the copy in `data/` that runs read: every read checks the copy's size and modified time against the source and stops if they differ, or with a plain message if the drive isn't mounted (`pixi run check-data`); with `data_dir` = `source_dir`, runs read the source itself |
 | `data/explore.py` | Explores the historical table as the file has it: per-column summaries and flags, columns checked against `data.yaml`, correlated predictor pairs, histograms, a map of the cells with a row; into `runs/explore_data/` (`pixi run explore`, after every update of the source) |
-| `data/grid.py` | Reads the point table (`read_pixel_table`): only the configured columns, `cell_id` from x/y on the grid fixed in `data.yaml`, aspect as east and north components; refuses points that don't fit the grid and missing values. |
+| `data/grid.py` | Reads the point table (`read_pixel_table`): only the configured columns, `cell_id` from x/y on the grid fixed in `data.yaml`, aspect as east and north components, and a variable named `<column>_log10` or `<column>_asinh` made from its column; refuses points that don't fit the grid and missing values. |
 | `data/splits.py` | Downsampling of the training pixels (used by `run.py`); the random, stratified test set and folds, kept for scratch scripts (`run.py` uses `data/blocks.py`) |
 | `data/blocks.py` | Spatial blocks (shifted for repeats), the test set and folds of whole blocks, distance to training; `run.py`'s split (`make_splits`) |
 | `data/normalise.py` | Save and load the `MinMaxScaler` fitted on training pixels (`scaler.pkl` in each run) |

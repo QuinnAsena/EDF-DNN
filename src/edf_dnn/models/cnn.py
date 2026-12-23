@@ -36,10 +36,10 @@ So each comparison asks one question (the ladder, NOTES 2026-12-08):
   neighbourhood help beyond how much of each pattern there is? Both are
   CNNs, so this one is not "CNN vs MLP".
 
-Shapes for a 15 x 15 patch with the real data's 90 channels (data.yaml's
-89 variables + valid):
+Shapes for a 15 x 15 patch with the real data's 100 channels (data.yaml's
+99 variables + valid):
 
-    (batch,  90, 15, 15)   patch, from PatchDataset
+    (batch, 100, 15, 15)   patch, from PatchDataset
     (batch,  32, 15, 15)   block 1: convolution 3 x 3, batch norm, ReLU
     (batch,  64, 15, 15)   block 2: the same, on block 1's feature maps,
     (batch,  64,  5,  5)            then max pooling 3 x 3, stride 3
@@ -51,7 +51,7 @@ Shapes for a 15 x 15 patch with the real data's 90 channels (data.yaml's
 
   CentreContextCNN:
     (batch, 64)            global average pooling: each map -> its mean
-    (batch, 154)           side by side with the centre pixel's 90 values
+    (batch, 164)           side by side with the centre pixel's 100 values
     (batch, hidden_size)   dense layer, ReLU, dropout
     (batch, 1)             one logit
 
@@ -186,7 +186,7 @@ class CentreContextCNN(nn.Module):
     Parameters
     ----------
     As PatchCNN, so run.py builds either the same way. The weights don't
-    depend on patch_size (64,609 at hidden 128 and 90 channels, at any
+    depend on patch_size (68,769 at hidden 128 and 100 channels, at any
     size); it is only checked, odd and a multiple of 3, because block 2's
     max pooling would otherwise leave out the last rows and columns.
     """
@@ -203,7 +203,7 @@ class CentreContextCNN(nn.Module):
         self.global_average = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten())
 
         # The dense head as in PatchCNN, with 64 summaries + the centre's own
-        # values as inputs (154 for the real data's 90 channels), whatever
+        # values as inputs (164 for the real data's 100 channels), whatever
         # the patch size
         self.head = nn.Sequential(
             nn.Linear(SECOND_CHANNELS + input_channels, hidden_size),

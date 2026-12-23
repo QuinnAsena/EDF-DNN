@@ -55,7 +55,7 @@ BOTH_CNNS = [PatchCNN, CentreContextCNN]
 
 
 def make_cnn(patch_size=15, input_channels=26, architecture=PatchCNN):
-    # 26 channels: a small made-up count (the real data have 90: 89 variables + valid)
+    # 26 channels: a small made-up count (the real data have 100: 99 variables + valid)
     torch.manual_seed(1984)
     return architecture(input_channels=input_channels, patch_size=patch_size, hidden_size=128, dropout=0.1)
 
@@ -262,7 +262,7 @@ def test_unet_gives_one_logit_per_cell_of_the_tile(side):
 
 
 def test_unet_has_the_prototype_s_weights():
-    # 90 channels (89 variables + valid): the counts in NOTES 2026-12-22 and
+    # 90 channels (the table of 2026-12-10: 89 variables + valid): the counts in NOTES 2026-12-22 and
     # reprex_unet_layers.py; one too many or too few layers would change them
     assert sum(weight.numel() for weight in UNet(90, 16, 0.1).parameters()) == 463_713
     assert sum(weight.numel() for weight in UNet(90, 32, 0.1).parameters()) == 1_824_449

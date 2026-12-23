@@ -29,10 +29,10 @@ and reprex_unet_tiles.py (tiles, the loss mask, stitching). The plan and its
 decisions: NOTES 2026-12-22, "U-Net: decisions and plan"; this is the
 prototype's SmallUNet (prototype_unet_folds.py).
 
-Shapes for a 64 x 64 tile, base_maps 16 and the real data's 90 channels
-(data.yaml's 89 variables + valid):
+Shapes for a 64 x 64 tile, base_maps 16 and the real data's 100 channels
+(data.yaml's 99 variables + valid):
 
-    (tiles,  90, 64, 64)   tile, from TileDataset
+    (tiles, 100, 64, 64)   tile, from TileDataset
     (tiles,  16, 64, 64)   level 1: two convolutions       -> kept for the skip
     (tiles,  32, 32, 32)   pool, level 2                   -> kept
     (tiles,  64, 16, 16)   pool, level 3                   -> kept
@@ -78,7 +78,7 @@ class UNet(nn.Module):
     input_channels : variables + 1 (the valid channel), as for the CNN
     base_maps      : feature maps at the first level; each level down doubles
                      them (16 -> 32 -> 64 -> 128). The width: 16 gives
-                     463,713 learned weights with 90 channels, 32 gives 1,824,449
+                     465,153 learned weights with 100 channels, 32 gives 1,827,329
     dropout        : share of whole feature maps switched off at the bottom
                      during training (Dropout2d: neighbouring cells of one map
                      are alike, so dropping single cells would hide little)

@@ -38,7 +38,7 @@ import matplotlib.pyplot as plt  # noqa: E402  (must come after matplotlib.use)
 from matplotlib.colors import ListedColormap  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-from edf_dnn.data.grid import ASPECT_COMPONENTS, TRANSFORMED_VARIABLES, cell_ids_from_xy  # noqa: E402
+from edf_dnn.data.grid import ASPECT_COMPONENTS, ASPECT_SOURCES, cell_ids_from_xy, transformed_from  # noqa: E402
 from edf_dnn.data.source import REPO_ROOT, describe_file, historical_table_path, load_data_config  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "runs" / "explore_data"
@@ -61,7 +61,7 @@ PANELS_PER_PAGE = 20
 def summarise_columns(table):
     """One row per column: missing values, range, percentiles, skewness and most common value.
 
-    Like summary() in R, with a few more numbers. Text columns (NA_L3NAME)
+    Like summary() in R, with a few more numbers. Text columns (NA_L3NAME, before 2026-12-23)
     get only the missing values, the number of different values and the
     most common one.
     """
@@ -129,14 +129,14 @@ def compare_with_config(file_columns, data):
     """Columns data.yaml asks for that the file lacks, and file columns data.yaml doesn't use.
 
     Returns (missing, unused). The names are the file's: as read_pixel_table
-    reads them, Aspect and Slope stand in for aspect_east and aspect_north,
-    and a transformed variable's source column for it (flowacc for
-    flowacc_log10).
+    reads them, Aspect and slope_min stand in for aspect_east and
+    aspect_north, and a transformed variable's source column for it
+    (flowacc_mean for flowacc_mean_log10).
     """
     wanted = ["x", "y", *data["carry_along"], data["target"], *data["variables"]]
     if any(name in ASPECT_COMPONENTS for name in wanted):
-        wanted = [name for name in wanted if name not in ASPECT_COMPONENTS] + ["Aspect", "Slope"]
-    wanted = [TRANSFORMED_VARIABLES[name][0] if name in TRANSFORMED_VARIABLES else name for name in wanted]
+        wanted = [name for name in wanted if name not in ASPECT_COMPONENTS] + ASPECT_SOURCES
+    wanted = [transformed_from(name)[0] if transformed_from(name) else name for name in wanted]
     missing = [name for name in dict.fromkeys(wanted) if name not in file_columns]
     unused = [name for name in file_columns if name not in wanted]
     return missing, unused

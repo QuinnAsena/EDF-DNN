@@ -190,37 +190,42 @@ Hyper-V VMs fails with 0x80070569".
 
 The definitive historical table is the colleague's, on the network drive:
 `Z:\personal_storage\lora_storage\EDF burn risk\EDF-boreal-burn-risk-map\Datasets\model_ds_2010_2024.csv`.
-Runs read it there directly (`data_dir` = `source_dir` in
-`configs/data.yaml`, since 2026-12-21): hansenws2 reads the drive quickly,
-and there is no copy to fall behind. The drive must be mounted (below).
 
-**For now (2026-12-23) runs read the copy in `data/` instead**
-(`data_dir` = `source_dir` = `data`). The colleague moved the table into
-`Datasets\archive\` as `model_ds_2010_2024_topo_singlepoint.csv` while she
-works on a new one (topography aggregated over the cell, perhaps no
-ecoregion, perhaps her PCA of the fire weather). The copy is byte for byte
-that archived file and the file every run so far read, so new runs (the
-U-Net) stay comparable with the others. When her new table is ready: point
-both back at `Datasets` (or copy it into `data/` and set `data_dir: data`
-with `source_dir` on the drive), run the two steps under "When the
-colleague updates the file", and expect to rerun every model on it.
+Runs read a copy of it in `data/` (`data_dir: data`, with `source_dir` on
+the drive, in `configs/data.yaml`; since 2026-12-23). Every read first
+checks the copy against the source (size and modified time) and stops if
+they differ. So every model of a rerun reads the same table, and a new
+version of hers stops the next run instead of mixing two tables. The drive
+must be mounted (below); `pixi run check-data` says "The copy matches the
+source".
 
-Runs before 2026-12-21 read a copy in `data/`, because the laptop reads the
-drive from WSL far too slowly (1 GB in 31 minutes). Keep that copy: those
-runs' saved configs name it, so `--final-only` on them reads it. To read a
-copy again (on a slow machine), set `data_dir: data` and copy the file into
-`data/` keeping its modified time: with Windows Explorer into
-`\\wsl.localhost\Ubuntu\home\asenaq\projects\EDF-DNN\data\` (Windows adds a
-small `...csv:Zone.Identifier` file beside it: harmless, can be deleted), or
-`cp --preserve=timestamps` from the terminal. Every read then checks the
-copy against the source first (size and modified time) and stops if they
-differ; `pixi run check-data` says "The copy matches the source".
+Her table of 2026-12-23 summarises the topography over each cell (mean,
+min and max) and has no ecoregion. It replaced the table of 2026-12-10
+(topography at the cell centre), which every run before 2026-12-23 read:
+that one is in her `Datasets\archive\` and in `data/` as
+`model_ds_2010_2024_topo_singlepoint.csv`, and the run folders made from it
+are in `runs/old_data_2026-12-10/` (NOTES 2026-12-23). From 2026-12-21 to
+12-23 runs read her file on the drive directly; before that, on the laptop,
+a copy, because the laptop reads the drive from WSL far too slowly (1 GB in
+31 minutes).
 
 **When the colleague updates the file:**
 
-1. `pixi run check-data`: the new size and modified time.
-2. `pixi run explore`, then read `runs/explore_data/summary.txt` and look
-   through the histograms and `pixels_map.png`: what changed?
+1. Keep the old copy under a new name (`mv data/model_ds_2010_2024.csv
+   data/model_ds_2010_2024_<what it was>.csv`): runs made from it name it.
+2. Copy hers keeping its modified time, then check:
+   ```bash
+   cp --preserve=timestamps "/mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets/model_ds_2010_2024.csv" data/
+   pixi run check-data
+   ```
+3. `pixi run explore`, then read `runs/explore_data/summary.txt` and look
+   through the histograms and `pixels_map.png`: what changed? (Move the
+   last summary aside first if it should be kept.) New or renamed columns go
+   into `variables` in `configs/data.yaml`: a variable named
+   `<column>_log10` or `<column>_asinh` is made from that column on reading,
+   and `aspect_east`/`aspect_north` from `Aspect` and `slope_min`
+   (`data/grid.py`).
+4. Expect to rerun every model on it.
 
 **The drive in WSL** is mounted at `/mnt/z`, and the mount is gone after
 WSL restarts (or Windows reboots). If `ls /mnt/z` shows nothing, or a check

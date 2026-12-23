@@ -2873,3 +2873,77 @@ machine; with the GAMs running, roughly 2.5 times longer.
 every other model. The colleague is aggregating the topographic variables
 over the cell, may drop ecoregion, and her PCA of the fire weather may be
 followed; a new table would mean rerunning every model. Balancing: none (D4).
+
+## The colleague's new table: topography over the cell (2026-12-23)
+
+She replaced `Datasets/model_ds_2010_2024.csv` at 12:08 with a new version
+(2,863,389,582 bytes) and archived the old one as
+`Datasets/archive/model_ds_2010_2024_topo_singlepoint.csv` (the table every
+run so far read). The U-Net grid search (started on the old table, 329 of
+864 trainings done) was stopped, and every model is to be rerun on the new
+table (the user).
+
+**What changed** (the two tables compared pixel by pixel on PointID, by a
+one-off script):
+
+- **Topography:** each of elevation, slope, tpi, flowacc and tci is now
+  three columns, its mean, min and max over the 1.2 km cell
+  (`elevation_mean`, ...; lower case), instead of the one value at the cell
+  centre (`Elevation`, `Slope`, `tpi`, `flowacc`, `tci`). The old value
+  against the new mean: r = 0.996 for elevation, 0.85 slope, 0.37 tci, 0.20
+  flowacc, 0.06 tpi: the last three describe a cell quite differently now.
+  `Aspect` is unchanged, still the centre's value.
+- **Ecoregion (`NA_L3NAME`) is gone.** It was only carried along, never a
+  predictor.
+- **Everything else is identical:** all 1,311,645 old pixels, in all 123
+  shared columns (labels, x/y, fire weather, vegetation, Aspect).
+- **5 new pixels**, all unburned, on Alaska's west coast (elevation
+  7-99 m), on the grid. Too few to matter, but they shift the random draw
+  of unburned training pixels, so the reruns don't reuse the old training
+  pixels exactly.
+
+**Decided here** (in `configs/data.yaml` and `data/grid.py`; tests in
+`test_grid.py`, `test_explore.py`):
+
+- **All 15 topographic summaries are predictors**, so 99 variables
+  (previously 89), 100 channels for the CNN and U-Net. Only elevation's
+  three are near-duplicates (r 0.97-0.99); the explorer finds no other pair
+  among them at |r| >= 0.95.
+- **The same formulas as before**, now named by a suffix (a variable
+  `<column>_log10` is log10 of the column, `<column>_asinh` its asinh;
+  `TRANSFORMS` and `transformed_from` in `data/grid.py`), so a future table
+  needs only `data.yaml`. log10 for all three flowacc columns and asinh for
+  all three tpi columns. The middle 98% of pixels then fill 79-80% of the
+  scaled range (flowacc mean and max; 10-16% before), 66-67% (tpi min and
+  max; about 20% before); `flowacc_min` 19% (it is 1 in 86% of cells: a
+  spike, not a tail) and `tpi_mean` 24% (-0.85 to 0.82: asinh is nearly
+  linear there). tci and slope stay as they are, as before.
+- **Flat cells for the aspect:** previously Aspect 90 and the centre's
+  Slope 0 (13,101 cells; another 2,889 at Aspect 90 really face east). The
+  centre's slope is gone, and no rule on the new columns matches exactly.
+  Now Aspect 90 and `slope_min` 0 (15,584 cells): a flat centre always
+  makes the cell's flattest slope 0, so it finds all 13,101, and also takes
+  the direction from 2,483 east-facing cells with some flat ground (0.2% of
+  pixels). Dropping the rule would instead call all 13,101 flat cells east
+  (5 times as many wrong). If she can add the centre's slope back, the old
+  rule could return.
+- **Where runs read it:** a copy in `data/` (`data_dir: data`), checked
+  against hers on the drive on every read (`source_dir` back on the drive).
+  Every model of the rerun then reads the same table even if she updates
+  hers again, and an update stops the next run instead of mixing tables.
+  The old copy is kept as `data/model_ds_2010_2024_topo_singlepoint.csv`.
+- **The old runs' folders** (`mlp_*`, `cnn_patch`, `unet`, their logs,
+  `explore_data`) go to `runs/old_data_2026-12-10/`, so the reruns can use
+  the same names; the scratch folders stay where NOTES points to them.
+
+**Checked:** the copy is byte for byte hers (cmp) and `check-data` passes;
+`pixi run explore` finds no missing values, nothing listed that the file
+lacks, and as unused only the 35 sums and forest; the table read as a run
+reads it (`load_pixel_table`) has 1,311,650 pixels, 99 variables, all
+finite, burned share 16.65%. 251 tests pass.
+
+**Not changed:** the reports' quoted numbers (89 variables, 90 channels and
+the results), to be updated with the new runs' results; two of the user's
+old walkthroughs (`manual_zone/scratch/verify_grid.py`,
+`verify_read_pixel_table.py`) read `Slope`, `Elevation` and `NA_L3NAME`,
+so they now run only on the old table.

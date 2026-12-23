@@ -50,7 +50,7 @@ experiments and reference code.
 | `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints (its log beside it); `scratch_*` folders hold scratch-script results |
 | `cluster_jobs/` | PBS scripts for Casper/Derecho |
 | `reports/` | Quarto output; reads only from `runs/`, through `src/edf_dnn/report/` |
-| `data/` | gitignored; a copy of the historical table `model_ds_2010_2024.csv`, made from Windows, that the runs read (their saved configs name it, so `--final-only` and `--ensemble-only` on them need it). Whether runs read it or the colleague's file on the network drive: `data_dir` in `data.yaml` |
+| `data/` | gitignored; a copy of the historical table `model_ds_2010_2024.csv` that the runs read (their saved configs name it, so `--final-only` and `--ensemble-only` on them need it), and older tables under their archive names. Whether runs read it or the colleague's file on the network drive: `data_dir` in `data.yaml` |
 | `docs/` | NOTES, TODO, plan snapshot, runbook, repo description, ML glossary |
 | `manual_zone/` | the user's area: `scratch/` (learning and verification scripts, on the real data), `artifacts/` (reference diagrams), `lora/` (the colleague's model report) |
 

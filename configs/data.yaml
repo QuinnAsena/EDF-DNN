@@ -5,20 +5,19 @@
 # the network drive: Z:\personal_storage\lora_storage\EDF burn risk\
 # EDF-boreal-burn-risk-map\Datasets, mounted at /mnt/z in WSL (her master
 # grid rasters and point shapefile are in ..\GIS, beside Datasets).
-# From 2026-12-21 runs read it there directly (data_dir = source_dir).
-# On 2026-12-23 she moved it into Datasets\archive\, renamed
-# model_ds_2010_2024_topo_singlepoint.csv, while she works on a new table
-# (topographic variables aggregated over the cell, perhaps no ecoregion,
-# perhaps her PCA of the fire weather). Until that is settled, runs read the
-# copy in data/ (the user, 2026-12-23): byte for byte the archived file
-# (cmp), and the file every run so far read, so new runs stay comparable
-# with them. data_dir = source_dir = data: the copy is read as the source
-# itself, with nothing to compare it with. When her new table arrives:
-# runbook, "The data". A relative path is taken from the repo root, an
-# absolute one is used as it is; with data_dir naming a copy of source_dir,
-# every read first compares the two (size and modified time;
-# data/source.py; by hand: pixi run check-data).
-source_dir: data
+# Runs read a copy of it in data/ (data_dir), made keeping its modified time
+# (cp --preserve=timestamps), and every read first checks that the copy
+# still matches the source (size and modified time; data/source.py; by
+# hand: pixi run check-data). So every model of a rerun reads the same
+# table, and a new version of hers stops the next run until it is copied
+# and explored (runbook, "The data"); the drive must be mounted.
+# Her table of 2026-12-23 (topography summarised over the cell, no
+# ecoregion) replaced the one of 2026-12-10 (topography at the cell
+# centre), which every run before 2026-12-23 read: it is in her
+# Datasets\archive\ and in data/ as model_ds_2010_2024_topo_singlepoint.csv
+# (NOTES 2026-12-23). A relative path is taken from the repo root, an
+# absolute one is used as it is.
+source_dir: /mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets
 data_dir: data
 
 # Historical data, 2010-2024: one row per 1.2 km cell, point-sampled at the
@@ -44,11 +43,13 @@ target: burned01                  # prop_burned > 0.5
 # Kept with every pixel, but not predictors
 carry_along:
   - PointID        # the colleague's point number: links a pixel back to the source files
-  - NA_L3NAME      # Level III ecoregion (32 of them): region experiments, spatial folds
   - prop_burned    # burned share of the cell: burned01's source, a possible target later
+  # (The table of 2026-12-10 also had NA_L3NAME, the Level III ecoregion; the
+  # colleague dropped it from the table of 2026-12-23)
 
-# Predictors: all of the file's but the fire-weather sums (90: the file's
-# 124 less 35 sums, with Aspect as two). Selected by name, so the order here
+# Predictors: all of the file's but the fire-weather sums and forest (99:
+# the file's 134 less 35 sums and forest, with Aspect as two; the table of
+# 2026-12-10 gave 89). Selected by name, so the order here
 # doesn't need to match the file. Management variables (frac_Critical,
 # frac_Full, frac_Modified) were dropped by the colleague as poor predictors.
 variables:
@@ -152,24 +153,39 @@ variables:
   - ysb_max
   - ysb_mean
   - ysb_min
-  # Terrain. tpi = topographic position index (concave or convex);
-  # tci = topographic convergence index, from flow accumulation (like TWI)
-  - Elevation
-  # Aspect (degrees) is circular: 0 and 360 are both north, but min-max
-  # scaling would put them at opposite ends. So it is read from the file and
-  # replaced on loading by its sine and cosine (aspect_components in
-  # data/grid.py). terra codes flat cells as 90 (east): where Aspect is 90
-  # and Slope 0 (13,101 cells), both components are 0, no direction
+  # Terrain (17), each summarised over the 1.2 km cell as its mean, min and
+  # max (the table of 2026-12-23; before, one value at the cell centre).
+  # tpi = topographic position index (concave or convex); tci = topographic
+  # convergence index, from flow accumulation (like TWI)
+  - elevation_mean
+  - elevation_min
+  - elevation_max
+  - slope_mean
+  - slope_min
+  - slope_max
+  # tpi and flowacc are read from the file and replaced on loading by a
+  # fixed formula, named by its suffix (TRANSFORMS in data/grid.py):
+  # min-max scaling would squeeze the middle 98% of their pixels into 0-20%
+  # of the 0-1 range; after the formula, about two thirds or more (the
+  # user, 2026-12-16; NOTES 2026-12-16 and 2026-12-23)
+  - tpi_mean_asinh       # asinh(tpi): log-like for large values of either sign
+  - tpi_min_asinh
+  - tpi_max_asinh
+  - flowacc_mean_log10   # log10(flowacc): upstream cells, 1 to 79 million -> 0 to 7.9
+  - flowacc_min_log10
+  - flowacc_max_log10
+  - tci_mean
+  - tci_min
+  - tci_max
+  # Aspect (degrees, still one value at the cell centre) is circular: 0 and
+  # 360 are both north, but min-max scaling would put them at opposite ends.
+  # So it is read from the file and replaced on loading by its sine and
+  # cosine (aspect_components in data/grid.py). terra codes flat cells as 90
+  # (east): where Aspect is 90 and slope_min 0 (15,584 cells), both
+  # components are 0, no direction (2,483 of them face east: the table no
+  # longer has the centre's own slope; NOTES 2026-12-23)
   - aspect_east     # sin(Aspect): 1 east, -1 west
   - aspect_north    # cos(Aspect): 1 north, -1 south
-  - Slope
-  # tpi and flowacc are read from the file and replaced on loading by a
-  # fixed formula (TRANSFORMED_VARIABLES in data/grid.py): min-max scaling
-  # would squeeze 98% of their pixels into 7% and 0.05% of the 0-1 range
-  # (the user, 2026-12-16; NOTES 2026-12-16)
-  - tpi_asinh       # asinh(tpi): log-like for large values of either sign
-  - flowacc_log10   # log10(flowacc): 1 to 49 million upstream cells -> 0 to 7.7
-  - tci
 
 # Splitting: whole spatial blocks (data/blocks.py, used by make_splits in
 # train/run.py). Shared by every experiment, so all of them are tested on

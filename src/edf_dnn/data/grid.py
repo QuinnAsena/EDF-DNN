@@ -8,8 +8,9 @@ The real data (configs/data.yaml):
 - cell_ids_from_xy  : each point's cell number on the grid in data.yaml,
                       from its x/y; refuses points that don't fit the grid.
 - aspect_components : Aspect in degrees -> its east and north components.
-- TRANSFORMED_VARIABLES : variables made on reading by a fixed formula
-                      (a log) from one column of the file.
+- TRANSFORMS, transformed_from : variables made on reading by a fixed
+                      formula (a log) from one column of the file, named by
+                      the column and a suffix (flowacc_mean_log10).
 
 The grid is fixed in data.yaml rather than worked out from each file, so
 future files in the same format will give every cell the same cell_id.
@@ -22,27 +23,43 @@ import pandas as pd
 # The real data: a table of points at the cell centres
 # ---------------------------------------------------------------------------
 # Aspect's two components: not columns of the file, made on reading from
-# its Aspect and Slope columns (see aspect_components)
+# these two of its columns: the aspect at the cell centre, and the cell's
+# flattest slope to tell flat cells (see aspect_components)
 ASPECT_COMPONENTS = ["aspect_east", "aspect_north"]
+ASPECT_SOURCES = ["Aspect", "slope_min"]
 # terra::terrain() gives flat cells, which face no direction, aspect 90 (east)
 FLAT_ASPECT = 90
-# Variables made on reading from one column of the file by a fixed formula:
-# name -> (the file's column, the function). Min-max scaling is linear, so it
-# keeps a column's shape: where a few extreme pixels set the maximum, it
-# squeezes nearly every other pixel into a corner of 0-1, and the network
-# sees an almost constant column. A log spreads those pixels out again.
-# Fixed formulas, nothing fitted, so no information from validation or test
-# pixels can leak in (NOTES 2026-12-16, the user's choice)
-TRANSFORMED_VARIABLES = {
-    # flow accumulation: 1 to 49 million upstream cells; 98% of pixels filled
-    # 0.05% of the scaled range, after log10 about 57%. log10 needs values > 0
-    "flowacc_log10": ("flowacc", np.log10),
-    # topographic position: -44 to 33, 98% of pixels within -2.8 to 2.8 (7% of
-    # the range). Negative values rule out a log; asinh (the inverse hyperbolic
-    # sine, asinh() in R) is like a log for large values of either sign and
-    # nearly linear near 0: about 40% of the range
-    "tpi_asinh": ("tpi", np.arcsinh),
+# Variables made on reading from one column of the file by a fixed formula,
+# named by the column and the formula's suffix: flowacc_mean_log10 is
+# log10(flowacc_mean). Min-max scaling is linear, so it keeps a column's
+# shape: where a few extreme pixels set the maximum, it squeezes nearly every
+# other pixel into a corner of 0-1, and the network sees an almost constant
+# column. A log spreads those pixels out again. Fixed formulas, nothing
+# fitted, so no information from validation or test pixels can leak in
+# (NOTES 2026-12-16, the user's choice; NOTES 2026-12-23 for the new table)
+TRANSFORMS = {
+    # flow accumulation (upstream cells, 1 to 79 million): the middle 98% of
+    # pixels fill 0-16% of the scaled range, after log10 about 80% (flowacc_min,
+    # 1 in 86% of pixels: 19%). log10 needs values > 0
+    "_log10": np.log10,
+    # topographic position (tpi_min -102 to 0, tpi_max 0 to 69): the middle
+    # 98% of pixels fill about 20% of the range. Negative values rule out a
+    # log; asinh (the inverse hyperbolic sine, asinh() in R) is like a log for
+    # large values of either sign and nearly linear near 0: about 66% (tpi_mean,
+    # -0.85 to 0.82, changes little)
+    "_asinh": np.arcsinh,
 }
+
+
+def transformed_from(name):
+    """The file column and formula a transformed variable is made from, or None for any other name.
+
+    flowacc_mean_log10 -> ("flowacc_mean", np.log10); elevation_mean -> None.
+    """
+    for suffix, formula in TRANSFORMS.items():
+        if name.endswith(suffix):
+            return name.removesuffix(suffix), formula
+    return None
 
 
 def cell_ids_from_xy(x, y, grid):
@@ -100,7 +117,7 @@ def cell_ids_from_xy(x, y, grid):
     return cell_ids
 
 
-def aspect_components(aspect_degrees, slope):
+def aspect_components(aspect_degrees, slope_min):
     """Aspect (degrees clockwise from north) -> (east, north) components; (0, 0) for flat cells.
 
     Aspect is circular: 0 and 360 are both north, but as plain numbers, and
@@ -109,17 +126,23 @@ def aspect_components(aspect_degrees, slope):
     south (0, -1), west (-1, 0).
 
     terra::terrain() gives flat cells aspect 90 (east), though they face no
-    direction. Where the aspect is 90 and the slope 0, both components are
-    0: no direction, the middle of the circle. Slope is in whole degrees in
-    our data, so slope 0 means under half a degree; the many cells with
-    slope 0 and any other aspect keep their direction (NOTES 2026-12-08).
+    direction. Aspect is the value at the cell centre, but the table has the
+    slope only over the cell (its min, mean and max; 2026-12-23). A flat
+    centre makes the cell's flattest slope 0, so where the aspect is 90 and
+    slope_min 0, both components are 0: no direction, the middle of the
+    circle. That finds every flat centre (13,101 in the table of 2026-12-10,
+    which had the centre's slope), and also takes the direction from 2,483
+    cells that face east and have some flat ground (0.2% of pixels; NOTES
+    2026-12-23). Slope is in whole degrees in our data, so 0 means under half
+    a degree; cells with slope 0 and any other aspect keep their direction
+    (NOTES 2026-12-08).
 
     Returns (east, north), two float arrays the length of aspect_degrees.
     """
     aspect_degrees = np.asarray(aspect_degrees, dtype=float)
-    slope = np.asarray(slope, dtype=float)
+    slope_min = np.asarray(slope_min, dtype=float)
     radians = np.deg2rad(aspect_degrees)   # numpy's sin and cos work in radians, like R's
-    flat = (aspect_degrees == FLAT_ASPECT) & (slope == 0)
+    flat = (aspect_degrees == FLAT_ASPECT) & (slope_min == 0)
     # np.where(test, yes, no), like ifelse() in R
     east = np.where(flat, 0.0, np.sin(radians))
     north = np.where(flat, 0.0, np.cos(radians))
@@ -135,10 +158,10 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
     Parameters
     ----------
     table_path  : CSV with columns x and y (the cell centre), and the others
-                  by name; Aspect and Slope where the variables ask for
-                  aspect_east and aspect_north, and the source column of
-                  any TRANSFORMED_VARIABLES asked for (flowacc for
-                  flowacc_log10)
+                  by name; Aspect and slope_min where the variables ask
+                  for aspect_east and aspect_north, and the source column
+                  of any transformed variable asked for (flowacc_mean for
+                  flowacc_mean_log10; see TRANSFORMS)
     grid        : the `grid` settings of data.yaml (see cell_ids_from_xy)
     target      : name of the label column, e.g. "burned01"
     variables   : names of the predictors, in the order wanted
@@ -166,16 +189,19 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
                          f"{duplicated}")
 
     # The columns to read. Aspect's components are made from Aspect and
-    # Slope, so those two are read in their place (Slope is usually a
-    # variable too, and is read only once); a transformed variable's source
-    # column is read in its place
-    made_on_reading = [*ASPECT_COMPONENTS, *TRANSFORMED_VARIABLES]
+    # slope_min, so those two are read in their place (slope_min is usually
+    # a variable too, and is read only once); a transformed variable's
+    # source column is read in its place.
+    # {name: (column, formula)}, like a named list in R
+    transformed = {name: transformed_from(name) for name in variables if transformed_from(name)}
+    wants_aspect = any(name in ASPECT_COMPONENTS for name in variables)
+    made_on_reading = [*ASPECT_COMPONENTS, *transformed]
     from_file = [name for name in listed if name not in made_on_reading]
-    if any(name in ASPECT_COMPONENTS for name in variables):
-        from_file += [name for name in ["Aspect", "Slope"] if name not in from_file]
-    for name in variables:
-        if name in TRANSFORMED_VARIABLES and TRANSFORMED_VARIABLES[name][0] not in from_file:
-            from_file.append(TRANSFORMED_VARIABLES[name][0])
+    if wants_aspect:
+        from_file += [name for name in ASPECT_SOURCES if name not in from_file]
+    for source, _ in transformed.values():
+        if source not in from_file:
+            from_file.append(source)
 
     # All there? nrows=0 reads the header line only, so a typo fails in a
     # fraction of a second instead of after reading 3.6 GB
@@ -200,14 +226,13 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
                          f"{missing_per_column[missing_per_column > 0].to_dict()}")
 
     new_columns = {"cell_id": cell_ids_from_xy(table["x"], table["y"], grid)}
-    if "Aspect" in from_file:
-        east, north = aspect_components(table["Aspect"], table["Slope"])
+    if wants_aspect:
+        east, north = aspect_components(table["Aspect"], table["slope_min"])
         new_columns["aspect_east"], new_columns["aspect_north"] = east.astype("float32"), north.astype("float32")
-    for name in [name for name in variables if name in TRANSFORMED_VARIABLES]:
-        source, function = TRANSFORMED_VARIABLES[name]
+    for name, (source, formula) in transformed.items():
         # errstate: no numpy warning for log10(0) = -inf; the check below names the column instead
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = function(table[source].to_numpy(dtype=float))
+            values = formula(table[source].to_numpy(dtype=float))
         if not np.isfinite(values).all():
             raise ValueError(f"{name}: {(~np.isfinite(values)).sum()} pixels without a finite value "
                              f"(from {source} values {table[source][~np.isfinite(values)].unique()[:5]})")
@@ -216,9 +241,10 @@ def read_pixel_table(table_path, grid, target, variables, carry_along=()):
     # columns one at a time to a table this wide is slow
     table = pd.concat([table, pd.DataFrame(new_columns, index=table.index)], axis=1)
 
-    # Keep the listed columns only (this drops Aspect, Slope when it isn't a
-    # variable, and the source columns of transformed variables), in cell order: the splits then don't depend on the order
-    # of the file's rows, should a new export reorder them
+    # Keep the listed columns only (this drops Aspect, slope_min when it
+    # isn't a variable, and the source columns of transformed variables), in
+    # cell order: the splits then don't depend on the order of the file's
+    # rows, should a new export reorder them
     columns = ["cell_id", *listed]
     return table[columns].sort_values("cell_id").reset_index(drop=True)
 
