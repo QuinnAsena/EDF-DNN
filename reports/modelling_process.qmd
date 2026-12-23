@@ -150,6 +150,7 @@ pixel's surroundings they see:
 | MLP (multilayer perceptron) | the pixel's own 89 values; non-linear |
 | CNN, rung 2 | a 9 × 9-cell window (10.8 km across) around the pixel, summarised as how much of each learned pattern it holds, plus the pixel's own values |
 | CNN, rung 3 | the same window, with where everything in it sits |
+| U-Net (planned) | a tile of 64 × 64 cells (77 km across); every pixel of the tile predicted at once (see "The U-Net") |
 
 The CNNs (convolutional neural networks) cut each window from a grid of the
 whole map. Near the edge of a block, a window can therefore include driver
@@ -233,3 +234,80 @@ cross-validation score from 0.765 to 0.790 (FeedforwardTwo: 0.769 to
 
 No model is trained without early stopping. Each saw three quarters of the
 pool; together they cover all of it.
+
+## The U-Net (planned)
+
+<!--
+Planned 2026-12-22; the settings below are the plan's recommendations, to
+confirm with the prototype on repeat 1's folds (NOTES 2026-12-22, "U-Net:
+decisions and plan", and the prototype's results).
+-->
+
+The CNN predicts one pixel from the 9 × 9-cell window around it (10.8 km
+across). A U-Net predicts every pixel of a tile at once, from a much larger
+view: tiles of 64 × 64 cells (77 km across).
+
+**How it differs from the CNN**
+
+- **The same building block:** a 3 × 3 convolution, batch normalisation
+  and ReLU, used twice per level.
+- **Deeper:** it pools three times (64 → 32 → 16 → 8 cells across), so a
+  pixel near the middle of a tile sees about 38 km in every direction,
+  against 5 km for the CNN.
+- **A decoder instead of the CNN's dense head:** it scales the maps back up
+  to the tile's size, with weights of its own (it mirrors the encoder's
+  shapes, not its weights), and ends with one prediction per pixel.
+- **Skip connections:** at each level, the encoder's maps are copied across
+  and joined to the decoder's. The deepest level knows the surrounding
+  landscape; the skips bring back the fine detail that pooling dropped.
+
+```
+encoder                                          decoder
+64 × 64 cells: 90 inputs → 16 maps ── skip ──→ 16 + 16 → 16 → one value per cell
+32 × 32:       16 → 32             ── skip ──→ 32 + 32 → 32
+16 × 16:       32 → 64             ── skip ──→ 64 + 64 → 64
+ 8 × 8:        64 → 128 (the widest view)
+```
+
+**What changes around it**
+
+- **Tiles, not pixels.** Training cuts overlapping tiles from a grid of the
+  whole map, scaled as for the other models. A tile may cross a block edge.
+- **Only training labels count.** Every cell of a tile has a label, but
+  only the training folds' pixels count in the loss; validation and test
+  cells, and cells without data, are masked out. Labels are never an input,
+  so a tile may show other folds' driver values, as the CNN's windows do,
+  but never their labels.
+- **No downsampling.** Unburned pixels can't be dropped from inside a tile,
+  so the U-Net trains on the real burned share (about 17%). Its
+  probabilities should then need no correction; the MLPs and the CNN,
+  trained 1:1, predict about twice the real share.
+- **Prediction from overlapping tiles.** Tiles are cut every 32 cells, and
+  each pixel is predicted from the tile where it sits most centrally, so it
+  sees at least 19 km in every direction. The result is one probability per
+  pixel, scored like every other model: the same folds, halves, repeats and
+  test set.
+
+**Why try it, and the risk**
+
+- **Context, cheaply.** One pass predicts a whole tile: about 50,000
+  multiply-adds per pixel, against 3.7 million for the CNN, which
+  recomputes the overlapping window for every pixel.
+- **Place memory.** Even regularised and averaged over five starts, the
+  CNN's lead over the MLP is mostly close to training: 0.05 in ROC AUC
+  within 5 km, about 0.01 beyond 25 km. A wider view gives more room to
+  learn where past fires were, which need not carry over to unseen blocks or
+  to a future climate. The blocked folds show whether it does.
+
+**First trial** (a prototype on repeat 1's four folds, half 2, each model
+averaged over 3 random starts)
+
+- **Level with the others:** ROC AUC 0.783 to 0.792 for three U-Net
+  settings, against 0.791 for the MLP and 0.790 for the CNN on the same
+  folds.
+- **Probabilities at the real level:** a mean of 0.17 to 0.20 against 17%
+  burned, where the MLP and the CNN predict about twice that.
+- **Cheap:** about a minute per training, against 1.5 to 3.5 minutes for
+  the CNN.
+- **Not settled:** like the CNN, a single U-Net's score depends on its
+  random start, so the final model will be an average of several.

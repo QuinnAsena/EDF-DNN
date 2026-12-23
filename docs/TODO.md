@@ -59,7 +59,7 @@ stratified folds as before, so the old AUCs are a fair check (see NOTES.md,
   - [ ] Weighted scoring, as an alternative or companion to the cutoff d: each validation and test pixel weighted in the score by its distance to training (`sample_weight` in `roc_auc_score`, from the saved predictions, no retraining). Consider together with repeated spatial cross-validation when spatial folds return (user, 2026-12-07; NOTES 2026-12-07)
   - [ ] One blocked `mlp_two_layer` grid: validation AUC by distance bin, settings' ranking and best epochs at a few d, from the saved predictions -> choose d (possibly 0)
   - [ ] If d > 0: early stopping, grid search and test score use only pixels >= d; rerun the MLP grids
-  - [ ] CNN: the same map and d, checked with the CNN's own distance curve; U-Net tiles inside blocks
+  - [ ] CNN: the same map and d, checked with the CNN's own distance curve; U-Net tiles inside blocks (or tiles anywhere with a loss mask: D3 in NOTES 2026-12-22, "U-Net: decisions and plan")
   - [ ] Optional: block-bootstrap confidence interval on the test AUC from the saved predictions
 - [ ] Future data in the real data's format: read with `read_pixel_table` on the same fixed grid, so the cell_ids match. It may need the same correction as the historical gaps
 - [ ] Calibration: trained on 1:1 downsampled data, a model's probabilities run high (the colleague's report, p. 27: too high in every bin; NOTES 2026-11-19). Once our runs exist, plot predicted vs observed burn rate by probability bin from the saved validation predictions, then decide whether and how to correct before `predict.py` (the textbook correction over-corrects her bins; the user, 2026-12-16: decide from our own curves). ROC AUC is unaffected
@@ -148,6 +148,8 @@ Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and 
   - [x] Settings sorted into structure, grid and fixed for MLP, CNN and U-Net; pooling placement, kernel size and maps per block weighed (NOTES 2026-12-11). The user: the CNN structure as built is good enough to get on with; only rungs 2 vs 3 before moving on, the rungs below wait until an improvement is worth seeking
   - [ ] Rung 4a (wider): the winner at patches 15 and 21; pool before block 2 if it is `PatchCNN` (or pool twice, at patch 27 only: NOTES 2026-12-11)
   - [ ] Rung 4b (deeper, three blocks): only if the models underfit
+- [ ] U-Net: decisions D1-D8 with the user, then steps 0-7 (NOTES 2026-12-22, "U-Net: decisions and plan"); step 0 (distance curves of the CNN and MLP ensembles) once the ensembles finish. Done 2026-12-22 while the user was away: step 0, the by-hand scripts (steps 1-2, `reprex_unet_tiles.py`, `reprex_unet_layers.py`) and a prototype on repeat 1 (`prototype_unet_folds.py`): NOTES 2026-12-22, "The ensembles' results, step 0, and a U-Net prototype", with updated recommendations (tile size and maps in the grid)
+  - [ ] The user: review the new "The U-Net (planned)" section at the end of `reports/modelling_process.qmd` and its row in "What each model sees" (added 2026-12-22 while the user was away)
   - [x] Tune the winning rung's settings (learning rate, hidden size, dropout, patch size). Started 2026-12-17: `configs/experiments/cnn_patch.yaml` (PatchCNN, patch 9: dropout 0.1/0.3/0.5 x weight decay 0.01/0.1 x learning rate 1e-3/5e-4/1e-4, the MLPs' dropout and learning rates; patch 15 would triple the cost, rung 4a)
 - [x] `run.py` + `configs/experiments/cnn_patch.yaml`: the patch path in `prepare_loaders`, `patch_size` passed to the model and searched in the grid. Done 2026-12-17: `prepare_inputs` (scaler; for a CNN the scaled grid of every pixel) and `make_loader` (rows or patches) replace `prepare_loaders`; `patch_size` and `weight_decay` searched where listed; AdamW (= Adam at weight decay 0, checked bitwise); smoke test on the real data: 1.2 min per epoch at patch 9, 3.1 at 15, peak 9.1 GB (NOTES 2026-12-17)
 
@@ -155,7 +157,10 @@ Plan in NOTES 2026-12-02 ("Patch CNN: plan"). Built on the development data and 
 
 - [x] `run.py` (d), the final ensemble (option A, the user 2026-12-22): the best setting from 5 random starts on every fold of every repeat (60 models), each stopped early on its fold's half 1; their test predictions averaged and scored once; `--ensemble-only` for the finished runs; resumable (NOTES 2026-12-22)
 - [x] Pre-launch checks of step (d): new tests, five deliberate breaks caught, `manual_zone/scratch/verify_ensemble.py`, a real-data trial on repeat 1 (NOTES 2026-12-22)
-- [ ] Run `--ensemble-only` on `cnn_patch` and the three MLPs, from a clean commit (runbook; the loop runs `verify_ensemble.py` after each); then a report piece (`print_ensemble`: one start, the average of the starts, step (c)'s model and the ensemble on the test set, reported as a second look at the test set beside the CNN's 0.700)
+- [x] Run `--ensemble-only` on `cnn_patch` and the three MLPs, from a clean commit (runbook; the loop runs `verify_ensemble.py` after each): done 2026-12-22, 30 of 30 checks each (NOTES 2026-12-22)
+- [ ] Then a report piece (`print_ensemble`: one start, the average of the starts, step (c)'s model and the ensemble on the test set, reported as a second look at the test set beside the CNN's 0.700)
+- [ ] Update the quoted values in both reports from the finished ensembles (the user, 2026-12-22: after the long run), incl. `modelling_process.qmd`'s halves bias (0.015/0.066, from the early comparison) and its "Planned" ensemble paragraph
+- [ ] A report figure for the U-Net, once its architecture is settled (the user, 2026-12-22)
 - [ ] TF32: decide whether `run.py` sets `torch.backends.cudnn.allow_tf32` explicitly (off: a CNN's predictions then don't depend on batching, up to 0.0025 now; but start 1 would no longer repeat the grid search). Before the future maps or runs on other GPUs (NOTES 2026-12-22)
 
 ## run.py fixes from the audit (NOTES 2026-12-07): with `run.py` (a) and the CNN path

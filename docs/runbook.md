@@ -391,6 +391,8 @@ WSL (NOTES 2026-12-16). Times are on the laptop's CPU.
 10. `figures_folds.py`: the folds at 200 km as figures, in `runs/scratch_fold_figures/`: where one round's pixels go (test, validation, training kept and dropped by balancing) for `test_fraction` 0.1 and 0.2 with 5 or 4 folds; a map of every round; one round on a block grid shifted 100 km (under a minute)
 11. `time_cnn_epoch.py`: one CNN epoch on this machine's device (`cnn_patch.yaml`, repeat 1, fold 1, trained for 1 epoch and then 2: one epoch, the fixed cost per training, an estimate for the whole grid, peak memory). For choosing where `cnn_patch` runs; written for hansenws2's GPU (`pixi run -e cuda python manual_zone/scratch/time_cnn_epoch.py`), not run yet (about 5 minutes on the laptop CPU)
 
+12. The U-Net (planned; NOTES 2026-12-22): `reprex_unet_tiles.py` (tiles by hand on a made-up 12 x 16 grid: cutting them, the loss mask, stitching predictions back; a second); `reprex_unet_layers.py` (pooling, bilinear upsampling by hand, the skip, the whole U-Net's shapes and weights, how far one output sees, a masked label never moving the weights; a few seconds); `prototype_unet_folds.py` (a self-contained U-Net on repeat 1's four folds of the real data, variants of the plan's settings, into `runs/scratch_unet/`; about 35 minutes on hansenws2's GPU, resumes); `summarise_unet_prototype.py` (it beside the MLP and the CNN on the same folds); `distance_curves_ensembles.py` (ROC AUC by distance to training for the ensembles and the prototype, with a figure)
+
 The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 
 ## R to Python cheat sheet

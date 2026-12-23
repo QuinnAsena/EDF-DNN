@@ -2502,3 +2502,254 @@ before the four `--ensemble-only` runs.
   epoch to be the nearest. To set explicitly in `run.py` some day, if
   predictions must not depend on batching (e.g. the future maps), or before
   runs on other GPUs.
+
+## U-Net: decisions and plan (2026-12-22)
+
+The user (2026-12-22), while the ensembles run: is the U-Net's structure
+already set by the CNN, so that only the decoder is needed? Partly. The
+building block is the CNN's (3 x 3 convolution, batch norm, ReLU), used
+twice per level. But the U-Net goes deeper, works on tiles rather than
+patches, replaces PatchCNN's flatten-and-dense head with a decoder (its own
+weights, mirroring the encoder's shapes only) and skip connections, and ends
+in one logit per pixel. The larger work is the pipeline around it (tiles,
+loss mask, stitching), as `PatchDataset` was for the CNN. Below: what a
+U-Net looks like here, the numbers behind the choices, eight decisions for
+the user (each with a recommendation), and the steps. The numbers come from
+`runs/cnn_patch`'s saved files and a toy U-Net on made-up input.
+
+**The shape** (the user's sketch, `manual_zone/artifacts/unet_burn_map_shapes.svg`,
+with our 90 channels: 89 variables + the valid channel):
+
+```
+encoder                                          decoder
+64x64:  90 -> 16 maps  ------- skip ------->  16+16 -> 16 -> 1x1 conv -> 64x64 logits
+   | pool 2x2                                   ^ upsample
+32x32:  16 -> 32       ------- skip ------->  32+32 -> 32
+   | pool                                       ^
+16x16:  32 -> 64       ------- skip ------->  64+64 -> 64
+   | pool                                       ^
+ 8x8:   64 -> 128   (the bottom: each cell sees most of the tile)
+```
+
+Pooling halves the map (like `terra::aggregate(fact = 2)`) and upsampling
+doubles it again (`terra::disagg(fact = 2)`, followed by a learned
+convolution). A skip copies each encoder level's maps across and stacks
+them onto the decoder's at the same size: the bottom knows the landscape
+around a pixel, the skips bring back the detail that pooling dropped.
+
+**Numbers behind the decisions**
+
+- The grid is 2,306 x 2,281 = 5.26 million cells, 24.9% of them with data
+  (forest). A 200 km block is 166.7 cells across.
+- Non-overlapping tiles over the whole grid, those with any data:
+
+| Tile | Across | Tiles | Data share (median) | With a burned pixel | Burned share of a tile's data: median, 90th pct | Inside one block |
+|---|---|---|---|---|---|---|
+| 32 cells | 38 km | 1,991 | 0.74 | 73% | 0.038, 0.46 | 65% |
+| 64 cells | 77 km | 543 | 0.68 | 86% | 0.072, 0.38 | 38% |
+| 128 cells | 154 km | 151 | 0.62 | 90% | 0.080, 0.37 | 6% |
+
+- Repeat 1 with fold 1 validating: 426 of the 543 64-cell tiles hold
+  training pixels, and on average 36% of a tile's cells are labelled
+  training pixels, the cells the loss would see. Burned pixels come in
+  clusters (fires): most tiles hold a few, some are mostly burned.
+- A toy U-Net with 3 poolings, at 64 x 64 (made-up input, CPU):
+
+| | Weights | Multiply-adds per pixel | One output sees |
+|---|---|---|---|
+| PatchCNN (patch 9, hidden 128) | 118,625 | 3.7 million | 9 x 9 cells (10.8 km) |
+| U-Net, maps 16 -> 128 | 463,713 | 48 thousand | up to 108 x 108 cells: the tile is the limit |
+| U-Net, maps 32 -> 256 | 1,824,449 | 166 thousand | the same |
+
+  A U-Net computes every pixel of a tile in one pass; PatchCNN recomputes
+  the overlapping 9 x 9 window for every pixel. So a wide view is far
+  cheaper per pixel with a U-Net than with a wider PatchCNN (rung 4a).
+
+**Decisions (the user's), with recommendations**
+
+- **D1, tile size: 64 cells (77 km).** A pixel near the centre sees about
+  38 km each way, against PatchCNN's 5.4 km. 128 leaves about 150 tiles in
+  all (few samples, 154 km of place to memorise); 32 sees only 19 km each
+  way. The tile, not the network, limits the view (the network reaches 108
+  cells), so tile size is the context setting.
+- **D2, depth and width: 3 poolings (64 -> 8), 16 maps doubling to 128
+  (464 thousand weights, 4x PatchCNN's).** PatchCNN overfit within a few
+  epochs with 119 thousand; 32 -> 256 (1.8 million) only if 16 underfits.
+- **D3, folds: tiles anywhere, with the loss masked to the training fold's
+  labelled pixels.** Not "tiles inside one block" (TODO): of a fixed
+  64-cell tiling only 38% of tiles fit inside a block. Labels are never an
+  input, so they can only reach a model through the loss, and the mask
+  keeps validation and test labels out. Other folds' predictors are
+  visible as input, as for the CNN's patches near a block edge (NOTES
+  2026-12-02, the buffer correction): predictors, not labels.
+- **D4, imbalance: no balancing at first.** Unburned pixels can't be
+  dropped from inside a tile. An unweighted loss gives probabilities at the
+  real burned share, so no calibration step is needed (the MLPs and CNN
+  run about 2x high from 1:1 training). The alternative, if it misses
+  burned pixels: weight burned pixels about 5x in the loss
+  (`pos_weight`, the other models' 1:1). Compared on ROC AUC and average
+  precision, which don't depend on the probability level.
+- **D5, prediction: overlapping tiles, stitched.** Tiles every 32 cells
+  (half a tile); each pixel is taken from the tile where it sits in the
+  central 32 x 32, so it sees at least 16 cells (19 km) on every side. The
+  result is per pixel (cell_id, label, probability), so the metrics, halves,
+  early stopping, steps (c) and (d), the report and the verify scripts work
+  unchanged.
+- **D6, upsampling: bilinear, then a 1 x 1 convolution** (fewer weights,
+  and none of the checkerboard pattern a transposed convolution can leave);
+  padding keeps every map at its level's size, so the output is the tile's
+  size. Minor.
+- **D7, the grid: as for every model.** Learning rate 1e-3/5e-4/1e-4 x
+  dropout 0.1/0.3/0.5 (at the bottom level, the U-Net's only dense-like
+  part) x weight decay 0.01/0.1, as `cnn_patch`: 18 settings, 216
+  trainings. Tiles per batch and patience are set from the walkthrough's
+  timing (step 6).
+- **D8, augmentation: none at first.** Flipping or rotating tiles is the
+  usual way to get more samples, but it changes what aspect's eastness and
+  northness mean, unless those two channels are flipped or swapped with the
+  tile.
+
+**What to expect**
+
+- In the comparison of rungs (2026-12-17), the CNNs' windows helped within
+  5 km of training (borrowing) and hurt from 25 km out. Since then, the
+  regularised CNN averaged over 5 starts leads the MLP (0.790 against
+  0.773). Whether that lead holds far from training is not known yet
+  (step 0).
+- A wider view is also more room for place memory: where 2010-2024's fires
+  were, which need not carry over to a future climate (the team question,
+  2026-12-17), more so at 77 km than at 10.8 km.
+- About 430 tiles per training: fast overfitting is likely, as for the
+  CNN, and averaging starts (step d) will probably matter again.
+- The U-Net is all convolutions, so TF32 (TODO) matters more: decide it
+  before step 6.
+
+**Steps** (the CNN's order; each one reviewed by the user before the next)
+
+0. Free, once the ensembles finish: ROC AUC by distance to training for
+   the CNN and MLP ensembles, from `ensemble_predictions.parquet` and
+   `folds.parquet`'s `distance_km`. If the CNN's lead is only near
+   training, reconsider the tile size (D1) before building.
+1. `reprex_unet_tiles.py` (scratch): tiles by hand on a made-up grid of two
+   blocks: cutting tiles every few cells, the input (predictors + valid
+   channel), the label tile and its mask (no data, other folds), and
+   stitching predictions back so each pixel comes from its most central
+   tile.
+2. `reprex_unet_layers.py` (scratch): one level down and up on made-up
+   numbers: 2 x 2 max pooling, bilinear upsampling, the skip, the shapes,
+   and which input cells move one output (the receptive field).
+3. `data/`: a tile dataset and the stitching, with tests.
+4. `models/unet.py`: the U-Net, with tests (output the tile's size; a
+   pixel's output moved only by cells within reach), registered with the
+   other architectures.
+5. `train/loop.py`: the masked loss and a tile prediction path that
+   returns one row per pixel, with tests (a masked pixel never moves the
+   weights).
+6. `walkthrough_unet.py` (scratch): one fold on the real data on the GPU,
+   a few epochs, timed; half-2 ROC AUC beside the MLP's and the CNN's on
+   the same fold. Sets tiles per batch, patience and the time for a grid.
+7. `run.py`: the tile path (no downsampling), `configs/experiments/unet.yaml`,
+   tests (no validation or test label in any loss mask; each validation
+   pixel scored once); then the grid and its ensemble, from a clean commit.
+
+Along the way: glossary (U-Net, skip connection, upsampling, tile, loss
+mask, receptive field), `repo-description.md`, runbook.
+
+## The ensembles' results, step 0, and a U-Net prototype (2026-12-22)
+
+**The four ensembles** (`--ensemble-only` from commit 3f4b579, clean tree;
+`verify_ensemble.py`: 30 of 30 checks on each). 60 models each; the test
+set scored once, the planned second look (the first: step (c)'s single
+models).
+
+| | Cross-validation, 5-start average | One start | Test ROC AUC | Test average precision | Step (c)'s single model on the test set |
+|---|---|---|---|---|---|
+| PatchCNN | 0.789 | 0.765 | 0.778 | 0.456 | 0.700 |
+| FeedforwardTwo | 0.775 | 0.770 | 0.761 | 0.384 | 0.767 |
+| FeedforwardTapered | 0.773 | 0.768 | 0.764 | 0.388 | |
+| FeedforwardSingle | 0.768 | 0.767 | 0.755 | 0.371 | |
+
+The CNN's start 1 repeated the grid search on all 12 folds; the MLPs' on 1
+or 2 (their grid searches ran on the laptop's CPU). The averaged CNN beats
+its typical single start on every fold.
+
+**Step 0 of the U-Net plan: where the CNN leads** (`distance_curves_ensembles.py`,
+`runs/scratch_unet/distance_curves.png`). ROC AUC on half 2 by distance to
+the nearest training pixel, 5-start averages, all 12 folds:
+
+| Distance | Share of pixels | FeedforwardTwo | PatchCNN | CNN minus MLP | Folds the CNN leads |
+|---|---|---|---|---|---|
+| 0-5 km | 6% | 0.821 | 0.872 | +0.051 | 12 of 12 |
+| 5-25 km | 22% | 0.796 | 0.825 | +0.029 | 12 of 12 |
+| 25-50 km | 26% | 0.771 | 0.783 | +0.012 | 9 of 12 |
+| 50-100 km | 38% | 0.762 | 0.767 | +0.006 | 8 of 12 |
+| 100+ km | 8% | 0.760 | 0.773 | +0.013 | 6 of 12 |
+
+Regularised and averaged, the CNN no longer falls behind far from training
+(it did in the comparison of rungs, 2026-12-17), but most of its lead is
+within 25 km: the window helps most where it overlaps training ground.
+
+**U-Net prototype** (`prototype_unet_folds.py`, results in
+`runs/scratch_unet/`, summary by `summarise_unet_prototype.py`). A
+self-contained U-Net (as `reprex_unet_layers.py`) with the plan's tiles,
+loss mask and stitching (as `reprex_unet_tiles.py`), checked first on a
+made-up grid (stitching gives back every cell once, the label raster holds
+training labels only, masked cells never move the weights). Repeat 1's four
+folds, `runs/cnn_patch`'s split, the fold's scaler, early stopping on half
+1 (patience 20), scores on half 2; the test set never read. Base: the
+plan's recommendations (tile 64, 16 maps, learning rate 1e-3, weight decay
+0.01, dropout 0.1, unweighted, 16 tiles per batch); then one change at a
+time. 44 trainings in about 35 minutes on hansenws2's GPU.
+
+- **Cheap.** 0.9 s per epoch (1.4 s at 32 maps), 0.5-1 minute per
+  training; about 1 minute per fold to build the grid. PatchCNN: 1.5-3.5
+  minutes per training.
+- **It learns, level with the others on these folds.** Averages of 3
+  starts, half 2 (the MLP's and CNN's from their ensembles' starts 1-3):
+
+| Repeat 1, 3 starts averaged | ROC AUC | Average precision | Mean probability (16.9% burned) |
+|---|---|---|---|
+| FeedforwardTwo | 0.791 | 0.438 | 0.360 |
+| PatchCNN | 0.790 | 0.443 | 0.328 |
+| U-Net, tile 64, 16 maps (the plan) | 0.783 | 0.425 | 0.197 |
+| U-Net, tile 64, 32 maps | 0.790 | 0.444 | 0.170 |
+| U-Net, tile 32, 16 maps | 0.792 | 0.422 | 0.183 |
+
+  Repeat 1 is where the MLP does best: there the CNN only ties it (0.790
+  against 0.791), against a lead of 0.014 over all 12 folds. So these
+  folds can't say whether a U-Net would lead overall.
+- **Its probabilities come out at the real level (D4 confirmed).** Mean
+  0.17-0.20 against 16.9% burned, where the MLP and CNN, trained 1:1, give
+  about twice that. Single starts vary (0.06-0.35 per fold), their average
+  doesn't. Weighting burned pixels 5x (one start): no better ranking (0.770
+  against 0.766), probabilities 2.8x too high.
+- **It doesn't settle either.** Half-1 ROC AUC jumps 0.018-0.029 from
+  epoch to epoch (CNN 0.025, MLP 0.005); single starts on one fold span up
+  to 0.09 (fold 4: 0.700-0.792). Averaging starts (step (d)) matters as
+  much as for the CNN.
+- **Learning rate 1e-4 is clearly worse** (0.714, one start): the noisy
+  half-1 curve stops it within 8-25 epochs, before it has learnt much.
+- **Tile 32 and 32 maps: small gains, not settled.** Each beat the plan's
+  base on 3 of 4 folds, by 0.009 and 0.007 on the 3-start average: inside
+  what 4 folds can separate.
+- **No near-training jump like the CNN's.** By distance (repeat 1, 3
+  starts): within 5 km the U-Net scores 0.830 (tile 32: 0.844), the MLP
+  0.838, the CNN 0.869; beyond 100 km 0.778-0.802 against the MLP's 0.791
+  and the CNN's 0.777. Four folds and small bins: a hint only.
+
+**Updated recommendations for the plan's decisions** (for the user):
+- D1 and D2: rather than choose now, put tile size (32, 64) and maps (16,
+  32) in the grid. Trainings are cheap, and both questions then get all 12
+  folds.
+- D4: unweighted, confirmed.
+- D7: learning rate 1e-3 works and 1e-4 doesn't. Every grid so far has had
+  1e-3/5e-4/1e-4 (the user, 2026-12-17); at these costs keeping all three
+  is harmless. Patience 30, as the MLPs' (seconds per epoch).
+- Grid size: 3 learning rates x 3 dropouts x 2 weight decays x 2 tiles x 2
+  widths = 72 settings, 864 trainings, about 10 hours; without the weight
+  decay axis 36 settings, about 5 hours. Its ensemble (60 models) about 40
+  minutes.
+- The prototype's code (tiling, model, masked loss, training with early
+  stopping, stitched prediction) is a working draft for steps 3-5; `run.py`
+  would add the tile path to its split, fold, scaler and ensemble
+  machinery. TF32 (TODO) to decide first: the U-Net is all convolutions.
