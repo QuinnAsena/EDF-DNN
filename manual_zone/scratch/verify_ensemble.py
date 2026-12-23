@@ -40,7 +40,7 @@ from edf_dnn.data.batching import table_to_grid
 from edf_dnn.data.normalise import load_scaler
 from edf_dnn.train.loop import choose_device, predict_probabilities
 from edf_dnn.train.metrics import compute_metrics
-from edf_dnn.train.run import finished_run, load_pixel_table, make_loader, new_model, uses_patches
+from edf_dnn.train.run import finished_run, load_pixel_table, make_loader, new_model, uses_grid, uses_tiles
 
 # The run to check: the one named on the command line, or this one line by line
 run_dir = Path(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else Path("runs/cnn_patch")
@@ -174,10 +174,11 @@ for model_key in models:
                          and row["epochs_run"] == len(history) == min(best_epoch + patience, max_epochs))
     # The saved predictions' half-1 ROC AUC is the best epoch's in the
     # history: the model predicted with that epoch's weights, not the last
-    # epoch's. Not to the last digit on the GPU for a CNN: its convolutions
+    # epoch's. Not to the last digit on the GPU for a CNN or the U-Net: their convolutions
     # run in TF32 (PyTorch's default there: about 3 significant digits), and
-    # the pixels of the last, shorter batch then round differently; training
-    # predicted half 1 alone, the saved predictions are both halves together
+    # the pixels of the last, shorter batch then round differently (for the
+    # U-Net, the batches of tiles); training predicted half 1 alone, the
+    # saved predictions are both halves together
     # (largest gap 7e-6, NOTES 2026-12-22). A wrong epoch would be 0.001-0.05
     # away: nearest the best epoch, and within 1e-4 of it
     predicted = validation[model_key]
@@ -239,7 +240,7 @@ if n_starts > 1:
     print(f"correlation of a start's probabilities with start 1's: {min(correlations):.3f} to {max(correlations):.3f}")
 
 # Start 1 trains exactly as the grid search did (same seed, same pixels).
-# On the same device the two match: the CNN's grid search ran on this GPU
+# On the same device the two match: the CNN's and the U-Net's grid searches ran on this GPU
 # (expect all folds equal, or nearly: repeat 2 fold 4 drifted by 0.001 in
 # the check). The MLPs' ran on the laptop's CPU, whose arithmetic differs
 # slightly: expect close, not equal
@@ -257,7 +258,8 @@ print(f"same best epoch on {(compared['best_epoch_start1'] == compared['best_epo
 # ---------------------------------------------------------------------------
 # One fold per repeat (repeat 1 fold 1, repeat 2 fold 2, ...), every start.
 # Built afresh from the saved files only: the weights (.pt) and the fold's
-# scaler (scaler.pkl); for a CNN the grid is scaled again with that scaler
+# scaler (scaler.pkl); for a CNN or the U-Net the grid is scaled again
+# with that scaler (the U-Net's moved to the GPU, as run.py does)
 device = choose_device()
 test = historical_data[historical_data["cell_id"].isin(test_cells)]
 reproduced_validation, reproduced_test = [], []
@@ -267,9 +269,11 @@ for repeat in repeats:
     fold_cells = fold_map.loc[(fold_map["repeat"] == repeat) & (fold_map["fold"] == fold), "cell_id"]
     fold_pixels = pool[pool["cell_id"].isin(fold_cells)]
     grid = None
-    if uses_patches(experiment):
+    if uses_grid(experiment):
         grid = table_to_grid(historical_data[["cell_id", *variables]], variables, scaler,
                              (data["grid"]["n_rows"], data["grid"]["n_columns"]))
+        if uses_tiles(experiment):
+            grid = grid.to(device)
     for start in starts:
         model, _, _ = new_model(setting, experiment, data, device)   # the architecture; its weights replaced next
         model.load_state_dict(torch.load(fold_dir(repeat, fold) / f"start{start}.pt", map_location=device))
@@ -287,14 +291,14 @@ for repeat in repeats:
         # how far the predictions would move, so a wrong scaler would show above
         pool_scaler = MinMaxScaler().fit(pool[variables])
         pool_grid = None if grid is None else table_to_grid(historical_data[["cell_id", *variables]], variables,
-                                                            pool_scaler, grid.shape[1:])
+                                                            pool_scaler, grid.shape[1:]).to(grid.device)
         again = predict_probabilities(model, make_loader(fold_pixels, pool_scaler, pool_grid, setting, experiment,
                                                          data), device)
         paired = again.merge(validation[(repeat, fold, n_starts)], on="cell_id", suffixes=("", "_saved"))
         print(f"with the whole pool's scaler, the predictions would move by up to "
               f"{np.abs(paired['probability'] - paired['probability_saved']).max():.3f}")
         del pool_grid
-    del grid   # a CNN's grid is about 2 GB
+    del grid   # a grid is about 2 GB
 check("reloaded weights + the fold's saved scaler reproduce the saved validation predictions",
       max(reproduced_validation) < 1e-5)
 check("... and the saved test predictions", max(reproduced_test) < 1e-5)

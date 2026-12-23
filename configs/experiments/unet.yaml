@@ -1,0 +1,35 @@
+# configs/experiments/unet.yaml
+# The U-Net: every cell of a tile predicted at once, from the tile around
+# it (NOTES 2026-12-22, "U-Net: decisions and plan"; the package's version:
+# NOTES 2026-12-23). The prototype on repeat 1 (runs/scratch_unet/) scored
+# level with the MLP and the CNN there (3-start averages 0.783-0.792), with
+# probabilities at the real burned share (0.17-0.20 against 0.169), in about
+# a minute per training on hansenws2's GPU. Tile size and width go in the grid
+# rather than being chosen beforehand (the user, 2026-12-23). 72 settings x
+# 3 repeats x 4 folds = 864 trainings: about 13 hours on the GPU.
+
+name: unet                       # = the run folder name; keep equal to this file's name
+overwrite: false                 # a rerun stops rather than delete a finished run (runs/unet/)
+
+model:
+  architecture: UNet
+  base_maps: [16, 32]            # feature maps at the first level, doubled at each of the 3 levels down:
+                                 # 463,713 and 1,824,449 weights (PatchCNN: 118,625). 32 did slightly
+                                 # better in the prototype on 3 of 4 folds
+  tile_size: [32, 64]            # cells: 38 or 77 km across. A pixel is predicted from the tile it sits most
+                                 # centrally in, so it sees at least 10 or 19 km on every side (PatchCNN: 5).
+                                 # 32 did slightly better in the prototype on 3 of 4 folds
+  dropout: [0.1, 0.3, 0.5]       # the same three in every config (2026-12-17); whole feature maps at the bottom
+
+training:
+  learning_rate: [1.0e-3, 5.0e-4, 1.0e-4]  # the same three in every config (2026-12-17); in the prototype
+                                 # 1e-4 trailed (0.714, one start on each of the 4 folds) and 1e-3 worked
+  weight_decay: [1.0e-2, 1.0e-1]   # AdamW, as the CNN's grid; the prototype used 0.01
+  batch_size: 65536              # cells per batch: 16 tiles of 64 x 64 or 64 tiles of 32 x 32, the same amount of
+                                 # map at either size (as the prototype). Not downsampled: every training pixel
+                                 # counts, burned and unburned, at their real shares (decision D4)
+  max_epochs: 1000               # a time cap, as in every config: early stopping decides (the prototype's best
+                                 # epochs were 1 to 45, about 1 s each)
+  patience: 30                   # as the MLPs' (the user, 2026-12-23); raise it if trainings stop while still improving
+
+device: auto                     # auto = GPU if available, else CPU

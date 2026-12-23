@@ -1,22 +1,25 @@
 # configs/data.yaml — shared data settings used by every experiment.
 # Read by train/run.py, and copied into every run folder.
 
-# Where the input files are. The definitive historical table is the
-# colleague's, on the network drive: Z:\personal_storage\lora_storage\
-# EDF burn risk\EDF-boreal-burn-risk-map\Datasets, mounted at /mnt/z in WSL
-# (her master grid rasters and point shapefile are in ..\GIS, beside
-# Datasets). Runs read it there directly: data_dir = source_dir (the user,
-# 2026-12-21), so there is no copy that could fall behind the source.
-# hansenws2 reads the drive quickly; the drive must be mounted, and a source
-# that can't be reached stops the run (runbook, "The data"). On a computer
-# that reads the drive slowly (the laptop: 1 GB in 31 minutes, NOTES
-# 2026-12-11), data_dir can name a copy instead (runs before 2026-12-21 read
-# one in data): every read then first compares the copy with the source
-# (size and modified time; data/source.py) and stops if they differ. To
-# check by hand: pixi run check-data. A relative path is taken from the repo
-# root, an absolute one is used as it is.
-source_dir: /mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets
-data_dir: /mnt/z/personal_storage/lora_storage/EDF burn risk/EDF-boreal-burn-risk-map/Datasets
+# Where the input files are. The historical table is the colleague's, on
+# the network drive: Z:\personal_storage\lora_storage\EDF burn risk\
+# EDF-boreal-burn-risk-map\Datasets, mounted at /mnt/z in WSL (her master
+# grid rasters and point shapefile are in ..\GIS, beside Datasets).
+# From 2026-12-21 runs read it there directly (data_dir = source_dir).
+# On 2026-12-23 she moved it into Datasets\archive\, renamed
+# model_ds_2010_2024_topo_singlepoint.csv, while she works on a new table
+# (topographic variables aggregated over the cell, perhaps no ecoregion,
+# perhaps her PCA of the fire weather). Until that is settled, runs read the
+# copy in data/ (the user, 2026-12-23): byte for byte the archived file
+# (cmp), and the file every run so far read, so new runs stay comparable
+# with them. data_dir = source_dir = data: the copy is read as the source
+# itself, with nothing to compare it with. When her new table arrives:
+# runbook, "The data". A relative path is taken from the repo root, an
+# absolute one is used as it is; with data_dir naming a copy of source_dir,
+# every read first compares the two (size and modified time;
+# data/source.py; by hand: pixi run check-data).
+source_dir: data
+data_dir: data
 
 # Historical data, 2010-2024: one row per 1.2 km cell, point-sampled at the
 # cell centres by the colleague, over the ABoVE domain, cells with forest

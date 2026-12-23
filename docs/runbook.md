@@ -10,7 +10,7 @@ My personal guide to setting up and working in EDF-DNN.
 | Python + all packages | `~/projects/EDF-DNN/.pixi/envs/default/` |
 | Package list and versions | `pixi.toml` (what I ask for), `pixi.lock` (what got installed) |
 | My own code | `src/edf_dnn/`, importable from anywhere as `edf_dnn` |
-| Input data | `model_ds_2010_2024.csv`, the colleague's file on the network drive (Z:, mounted at `/mnt/z`), read there directly (`data_dir` in `configs/data.yaml`); `data/` (not in git) keeps the copy the earlier runs read. See "The data" below |
+| Input data | `model_ds_2010_2024.csv`, the colleague's file on the network drive (Z:, mounted at `/mnt/z`); for now (2026-12-23) runs read the identical copy in `data/` (not in git; `data_dir` in `configs/data.yaml`), since she has archived it while she makes a new table. See "The data" below |
 
 What every folder is for: [repo-description.md](repo-description.md).
 ML terms: [glossary.md](glossary.md).
@@ -194,6 +194,17 @@ Runs read it there directly (`data_dir` = `source_dir` in
 `configs/data.yaml`, since 2026-12-21): hansenws2 reads the drive quickly,
 and there is no copy to fall behind. The drive must be mounted (below).
 
+**For now (2026-12-23) runs read the copy in `data/` instead**
+(`data_dir` = `source_dir` = `data`). The colleague moved the table into
+`Datasets\archive\` as `model_ds_2010_2024_topo_singlepoint.csv` while she
+works on a new one (topography aggregated over the cell, perhaps no
+ecoregion, perhaps her PCA of the fire weather). The copy is byte for byte
+that archived file and the file every run so far read, so new runs (the
+U-Net) stay comparable with the others. When her new table is ready: point
+both back at `Datasets` (or copy it into `data/` and set `data_dir: data`
+with `source_dir` on the drive), run the two steps under "When the
+colleague updates the file", and expect to rerun every model on it.
+
 Runs before 2026-12-21 read a copy in `data/`, because the laptop reads the
 drive from WSL far too slowly (1 GB in 31 minutes). Keep that copy: those
 runs' saved configs name it, so `--final-only` on them reads it. To read a
@@ -246,6 +257,7 @@ On a GPU machine (e.g. NCAR Casper): `pixi install -e cuda`, then `pixi run -e c
    creates `.vscode/settings.json` in the repo) and add:
 
    ```json
+   "python.defaultInterpreterPath": "/home/asenaq/projects/EDF-DNN/.pixi/envs/default/bin/python",
    "python.terminal.launchArgs": [
        "-m", "IPython", "--no-autoindent",
        "--ext=autoreload", "--InteractiveShellApp.exec_lines=%autoreload 2"
@@ -258,6 +270,14 @@ On a GPU machine (e.g. NCAR Casper): `pixi install -e cuda`, then `pixi run -e c
    Workspace, not User settings: User settings also apply to every other
    Python project (including Windows ones), which may not have IPython.
    `.vscode/` is gitignored, so redo this step after a fresh clone.
+
+   **If Shift+Enter fails with `/usr/bin/python3: No module named IPython`**
+   (it happened on Cuddles): VS Code started Ubuntu's own Python. The cause
+   was a line `"python-envs.defaultEnvManager": "ms-python.python:system"`
+   in `.vscode/settings.json`. The Python Environments extension ranks that
+   setting above both `python.defaultInterpreterPath` and the interpreter
+   chosen in step 1. Delete the line, run **Developer: Reload Window**,
+   trash the old Python terminal (bin icon), and press Shift+Enter again.
 3. After a Python version change: `pixi run register-kernel` (for Quarto).
 
 ## Working interactively, R-style
@@ -363,6 +383,17 @@ grep -h "^repeat" runs/*_ensemble.log | tail -3           # the latest finished 
 grep -H "FAILED\|checks passed" runs/*_verify_ensemble.log   # each ensemble's checks, once verified
 ```
 
+The U-Net (`unet.yaml`) runs the same way, all four steps in one go, on
+the GPU (about 13 hours for the grid search, an hour for the ensemble),
+then its check:
+
+```bash
+nohup setsid bash -c 'pixi run -e cuda python -m edf_dnn.train.run configs/experiments/unet.yaml > runs/unet.log 2>&1
+  pixi run -e cuda python manual_zone/scratch/verify_ensemble.py runs/unet > runs/unet_verify_ensemble.log 2>&1
+' > /dev/null 2>&1 < /dev/null &
+grep -h "^repeat" runs/unet.log | tail -3
+```
+
 Each log prints start 1 beside the grid search's own training of that fold
 (the same seed and pixels). On the same device they match: `cnn_patch`'s
 grid search ran on this GPU. The MLPs' ran on the laptop's CPU, whose
@@ -391,7 +422,7 @@ WSL (NOTES 2026-12-16). Times are on the laptop's CPU.
 10. `figures_folds.py`: the folds at 200 km as figures, in `runs/scratch_fold_figures/`: where one round's pixels go (test, validation, training kept and dropped by balancing) for `test_fraction` 0.1 and 0.2 with 5 or 4 folds; a map of every round; one round on a block grid shifted 100 km (under a minute)
 11. `time_cnn_epoch.py`: one CNN epoch on this machine's device (`cnn_patch.yaml`, repeat 1, fold 1, trained for 1 epoch and then 2: one epoch, the fixed cost per training, an estimate for the whole grid, peak memory). For choosing where `cnn_patch` runs; written for hansenws2's GPU (`pixi run -e cuda python manual_zone/scratch/time_cnn_epoch.py`), not run yet (about 5 minutes on the laptop CPU)
 
-12. The U-Net (planned; NOTES 2026-12-22): `reprex_unet_tiles.py` (tiles by hand on a made-up 12 x 16 grid: cutting them, the loss mask, stitching predictions back; a second); `reprex_unet_layers.py` (pooling, bilinear upsampling by hand, the skip, the whole U-Net's shapes and weights, how far one output sees, a masked label never moving the weights; a few seconds); `prototype_unet_folds.py` (a self-contained U-Net on repeat 1's four folds of the real data, variants of the plan's settings, into `runs/scratch_unet/`; about 35 minutes on hansenws2's GPU, resumes); `summarise_unet_prototype.py` (it beside the MLP and the CNN on the same folds); `distance_curves_ensembles.py` (ROC AUC by distance to training for the ensembles and the prototype, with a figure)
+12. The U-Net (NOTES 2026-12-22 and 2026-12-23; in the package: `models/unet.py`, `TileDataset`, `MaskedBCEWithLogitsLoss`, `configs/experiments/unet.yaml`): `reprex_unet_tiles.py` (tiles by hand on a made-up 12 x 16 grid: cutting them, the loss mask, stitching predictions back; a second); `reprex_unet_layers.py` (pooling, bilinear upsampling by hand, the skip, the whole U-Net's shapes and weights, how far one output sees, a masked label never moving the weights; a few seconds); `prototype_unet_folds.py` (a self-contained U-Net on repeat 1's four folds of the real data, variants of the plan's settings, into `runs/scratch_unet/`; about 35 minutes on hansenws2's GPU, resumes); `summarise_unet_prototype.py` (it beside the MLP and the CNN on the same folds); `distance_curves_ensembles.py` (ROC AUC by distance to training for the ensembles and the prototype, with a figure); `check_unet_package.py` (the package's U-Net on the prototype's folds beside the prototype, and three ways to balance it, into `runs/scratch_unet_package/`; about 30 minutes on the GPU, resumes; `... check_unet_package.py summary` prints the comparison alone)
 
 The tests for one stage: `pixi run pytest tests/test_splits.py -v`.
 

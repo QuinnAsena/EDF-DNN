@@ -11,7 +11,9 @@ import pytest
 import torch
 from sklearn.preprocessing import MinMaxScaler
 
-from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid, table_to_tensors
+from edf_dnn.data.batching import (IGNORED_LABEL, PatchDataset, TileDataset, batch_loader, table_to_grid,
+                                  table_to_tensors)
+from edf_dnn.train.loop import predict_probabilities
 
 # Ten pixels built so every row can be checked: elevation = 10 x cell_id,
 # and the even cell_ids burned
@@ -255,3 +257,121 @@ def test_patch_batches_keep_each_patch_with_its_label():
 def test_even_patch_size_is_refused():
     with pytest.raises(ValueError, match="odd"):
         PatchDataset(make_grid(), PATCH_TABLE, patch_size=4)
+
+
+# ---------------------------------------------------------------------------
+# Tiles (TileDataset), on a 10 x 12 grid with 8-cell tiles: a tile every 4
+# cells, reaching 2 cells (a quarter tile) beyond its central 4 x 4 square.
+# Cells 1, 2, 13, 60 and 61 are sea (not in the table). elevation is
+# cell_id / 100, so every value on a tile says which cell it came from, and
+# stays small enough for sigmoid to tell values apart (stitching test)
+# ---------------------------------------------------------------------------
+TILE_GRID_SHAPE = (10, 12)
+TILE = 8
+TILE_TABLE = pd.DataFrame({"cell_id": [cell for cell in range(1, 121) if cell not in [1, 2, 13, 60, 61]]})
+TILE_TABLE["elevation"] = TILE_TABLE["cell_id"] / 100
+TILE_TABLE["burned01"] = (TILE_TABLE["cell_id"] % 3 == 0).astype(float)
+
+
+def make_tile_grid():
+    return table_to_grid(TILE_TABLE, ["elevation"], UNCHANGED, TILE_GRID_SHAPE)
+
+
+def all_tiles(dataset):
+    """Every tile of a dataset at once: (tiles, labels, cell_ids)."""
+    return dataset[list(range(len(dataset)))]
+
+
+def test_tiles_are_cut_from_the_grid_where_they_lie():
+    # An independent cut: pad the grid with numpy far enough on every side,
+    # then slice each tile from its corner (the dataset cuts without padding)
+    grid = make_tile_grid()
+    dataset = TileDataset(grid, TILE_TABLE, TILE, training=True)
+    padded = np.pad(grid.numpy(), ((0, 0), (TILE, TILE), (TILE, TILE)))
+
+    tiles, _, _ = all_tiles(dataset)
+
+    assert tiles.shape == (len(dataset), 2, TILE, TILE)         # elevation + valid
+    for tile, (top, left) in zip(tiles, dataset.corners.tolist()):
+        expected = padded[:, top + TILE:top + 2 * TILE, left + TILE:left + 2 * TILE]
+        assert np.array_equal(tile.numpy(), expected)
+    # Tiles reach past the grid's edge, where they are 0 in every channel
+    assert dataset.corners.min() == -TILE // 4
+
+
+def test_training_tiles_carry_the_training_pixels_labels_and_no_others():
+    # The left half trains; the right half's labels (another fold's, or the
+    # test set's) must not be on any tile, even where tiles overlap it
+    grid = make_tile_grid()
+    training = TILE_TABLE[(TILE_TABLE["cell_id"] - 1) % 12 < 6]
+    dataset = TileDataset(grid, training, TILE, training=True)
+
+    tiles, labels, cell_ids = all_tiles(dataset)
+
+    labelled = labels != IGNORED_LABEL
+    assert sorted(set(cell_ids[labelled].tolist())) == sorted(training["cell_id"])
+    own_label = dict(zip(training["cell_id"], training["burned01"]))
+    assert labels[labelled].tolist() == [own_label[cell] for cell in cell_ids[labelled].tolist()]
+    assert (cell_ids[~labelled] == 0).all()
+    # Tiles overlap the right half (they show its predictors), but its cells carry no label
+    assert (tiles[:, 0][~labelled] > 0.06).any()
+
+
+def test_training_tiles_are_those_holding_a_training_pixel():
+    # Training pixels only in the top-left corner: only the tiles reaching
+    # them are cut, and each holds at least one labelled cell
+    grid = make_tile_grid()
+    training = TILE_TABLE[TILE_TABLE["cell_id"].isin([3, 4, 15, 16])]   # rows 0-1, columns 2-3
+    dataset = TileDataset(grid, training, TILE, training=True)
+
+    _, labels, _ = all_tiles(dataset)
+
+    assert ((labels != IGNORED_LABEL).flatten(1).sum(1) > 0).all()
+    # By hand: tiles start at rows -2, 2 and 6 (and the same columns), and
+    # are 8 cells wide. Only the tiles starting at row -2 (rows -2 to 5)
+    # reach rows 0-1; those starting at column -2 (-2 to 5) or 2 (2 to 9)
+    # reach columns 2-3. The full lattice has 9 tiles
+    assert sorted(map(tuple, dataset.corners.tolist())) == [(-2, -2), (-2, 2)]
+    assert len(TileDataset(grid, TILE_TABLE, TILE, training=True)) == 9
+
+
+def test_every_pixel_is_predicted_once_from_the_central_part_of_a_tile():
+    grid = make_tile_grid()
+    dataset = TileDataset(grid, TILE_TABLE, TILE, training=False)
+    step, margin = TILE // 2, TILE // 4
+
+    _, _, cell_ids = all_tiles(dataset)
+
+    answered = cell_ids[cell_ids > 0].tolist()
+    assert sorted(answered) == sorted(TILE_TABLE["cell_id"])    # every pixel, exactly once
+    for tile_cell_ids, (top, left) in zip(cell_ids, dataset.corners.tolist()):
+        for row, column in (tile_cell_ids > 0).nonzero().tolist():
+            # Answered only from the central square, which is where the pixel sits on the grid
+            assert margin <= row < margin + step and margin <= column < margin + step
+            grid_row, grid_column = divmod(tile_cell_ids[row, column].item() - 1, TILE_GRID_SHAPE[1])
+            assert (grid_row, grid_column) == (top + row, left + column)
+
+
+def test_stitching_gives_every_pixel_its_own_value_back():
+    # A stand-in model whose logit for each cell is that cell's elevation
+    # (a 1 x 1 convolution: weight 1 on elevation, 0 on valid, no bias). Put
+    # back together from the tiles, every pixel, edge pixels included, must
+    # get sigmoid(its own elevation): stitching puts each pixel in its place
+    model = torch.nn.Conv2d(2, 1, kernel_size=1)
+    with torch.no_grad():
+        model.weight.copy_(torch.tensor([1.0, 0.0]).reshape(1, 2, 1, 1))
+        model.bias.zero_()
+    dataset = TileDataset(make_tile_grid(), TILE_TABLE, TILE, training=False)
+
+    predictions = predict_probabilities(model, batch_loader(dataset, batch_size=3, shuffle=False),
+                                        torch.device("cpu"))
+
+    assert sorted(predictions["cell_id"]) == sorted(TILE_TABLE["cell_id"])
+    expected = torch.sigmoid(torch.tensor(predictions["cell_id"].to_numpy() / 100, dtype=torch.float32))
+    assert np.allclose(predictions["probability"], expected.numpy())
+    assert predictions["label"].tolist() == (predictions["cell_id"] % 3 == 0).astype(float).tolist()
+
+
+def test_tile_size_must_divide_by_4():
+    with pytest.raises(ValueError, match="divisible by 4"):
+        TileDataset(make_tile_grid(), TILE_TABLE, tile_size=6)

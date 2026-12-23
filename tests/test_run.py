@@ -1,6 +1,6 @@
 """Tests for edf_dnn.train.run: run folder, configs, pixel table, splits (step a),
 training on the folds and saving the results (step b), the final model (step c),
-the ensemble of random starts (step d).
+the ensemble of random starts (step d); the same for the U-Net.
 
 All writing goes to pytest's temporary folders, never to the real runs/.
 Run with:  pixi run test
@@ -17,11 +17,11 @@ from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import MinMaxScaler
 
 import edf_dnn.train.run as run
-from edf_dnn.data.batching import batch_loader, table_to_tensors
+from edf_dnn.data.batching import IGNORED_LABEL, batch_loader, table_to_tensors
 from edf_dnn.data.blocks import assign_blocks
 from edf_dnn.data.normalise import load_scaler
 from edf_dnn.models import ARCHITECTURES, get_architecture
-from edf_dnn.train.loop import predict_probabilities
+from edf_dnn.train.loop import MaskedBCEWithLogitsLoss, predict_probabilities
 from edf_dnn.train.run import (
     REPO_ROOT,
     cross_validate,
@@ -512,7 +512,7 @@ def make_finished_run(run_dir, monkeypatch, experiment=TWO_SETTINGS):
         yaml.safe_dump({"experiment": experiment, "data": FOLD_DATA}, file)
     (run_dir / "data_file.txt").write_text(DATA_FILE_RECORD)
     save_splits(pool, test, folds, run_dir)
-    grid_pixels = historical_data if run.uses_patches(experiment) else None
+    grid_pixels = historical_data if run.uses_grid(experiment) else None
     cross_validate(pool, folds, experiment, FOLD_DATA, CPU, run_dir, grid_pixels=grid_pixels)
     monkeypatch.setattr(run, "load_pixel_table", lambda data: historical_data)
     monkeypatch.setattr(run, "data_file_record", lambda data: DATA_FILE_RECORD)
@@ -1129,3 +1129,122 @@ def test_main_ensemble_only_runs_step_d_alone(tmp_path, monkeypatch):
 
     assert len(pd.read_csv(run_dir / "ensemble_folds.csv")) == 2 * 3 * 1
     assert not (run_dir / "model.pt").exists()
+
+
+# ---------------------------------------------------------------------------
+# The U-Net: tiles of 16 cells on the 20 x 20 made-up grid (9 tiles), no
+# downsampling, the masked loss; the same steps and files as the others
+# ---------------------------------------------------------------------------
+UNET_EXPERIMENT = {
+    "name": "unet_run", "device": "cpu",
+    "model": {"architecture": "UNet", "base_maps": [4], "tile_size": [16], "dropout": [0.0]},
+    "training": {"learning_rate": [0.01], "weight_decay": [0.0, 0.1], "batch_size": 512,
+                 "max_epochs": 3, "patience": 2},
+}
+
+
+def labelled_cells(loader):
+    """The cell_ids that carry a label on any of a tile loader's tiles (read from its dataset, no shuffling)."""
+    dataset = loader.dataset
+    _, labels, cell_ids = dataset[list(range(len(dataset)))]
+    return set(cell_ids[labels != IGNORED_LABEL].tolist())
+
+
+def answered_cells(loader):
+    """The cell_ids a prediction loader's tiles answer for, as many times as they do."""
+    dataset = loader.dataset
+    _, _, cell_ids = dataset[list(range(len(dataset)))]
+    return sorted(cell_ids[cell_ids > 0].tolist())
+
+
+def test_grid_searches_base_maps_and_tile_size_for_the_unet():
+    settings = grid_settings(UNET_EXPERIMENT)
+
+    assert len(settings) == 2                        # 1 x 1 x 1 x 1 x 2 weight decays
+    assert set(settings[0]) == {"base_maps", "tile_size", "dropout", "learning_rate", "weight_decay"}
+    no_tile_size = {**UNET_EXPERIMENT, "model": {**UNET_EXPERIMENT["model"]}}
+    del no_tile_size["model"]["tile_size"]
+    with pytest.raises(ValueError, match="needs tile_size"):
+        grid_settings(no_tile_size)
+
+
+def test_a_unet_gets_the_valid_channel_the_masked_loss_and_its_weight_decay():
+    unet, optimizer, loss_function = run.new_model(grid_settings(UNET_EXPERIMENT)[1], UNET_EXPERIMENT,
+                                                   FOLD_DATA, CPU)
+
+    first_convolution = next(layer for layer in unet.modules() if isinstance(layer, torch.nn.Conv2d))
+    assert first_convolution.in_channels == 2 + 1     # two variables + valid
+    assert first_convolution.out_channels == 4        # base_maps
+    assert isinstance(loss_function, MaskedBCEWithLogitsLoss)
+    assert optimizer.param_groups[0]["weight_decay"] == 0.1
+
+
+def test_a_unet_fold_learns_from_every_training_pixel_and_stops_on_half_1(monkeypatch):
+    pixels = make_pixels()
+    pool, _, folds = make_splits(pixels, FOLD_DATA)
+    training, validation = fold_split(pool, folds, 1, 2, FOLD_DATA)
+    seen = {}
+    real_fit = run.fit
+
+    def recording_fit(model, training_loader, validation_loader, *arguments):
+        seen["labelled"] = labelled_cells(training_loader)
+        seen["watched"] = answered_cells(validation_loader)
+        seen["tiles"] = tuple(next(iter(training_loader))[0].shape)
+        return real_fit(model, training_loader, validation_loader, *arguments)
+
+    monkeypatch.setattr(run, "fit", recording_fit)
+    _, best_epoch, predictions = train_one_fold(training, validation, grid_settings(UNET_EXPERIMENT)[0],
+                                                UNET_EXPERIMENT, FOLD_DATA, CPU, grid_pixels=pixels)
+
+    # Every training pixel, burned and unburned (not downsampled: the made-up
+    # pixels are about 40% burned), and no pixel of another fold or the test set
+    assert seen["labelled"] == set(training["cell_id"])
+    assert (training["burned01"] == 0).sum() > (training["burned01"] == 1).sum()
+    assert seen["tiles"] == (2, 3, 16, 16)            # 512 cells per batch = 2 tiles of 16 x 16
+    assert seen["watched"] == sorted(validation.loc[validation["half"] == 1, "cell_id"])
+    assert sorted(predictions["cell_id"]) == sorted(validation["cell_id"])   # each pixel once
+    assert 1 <= best_epoch <= 3
+
+
+def test_a_unet_run_trains_its_final_model_and_ensemble_from_the_saved_files(tmp_path, monkeypatch):
+    run_dir = tmp_path / "unet_run"
+    pool, test = make_finished_run(run_dir, monkeypatch, experiment=UNET_EXPERIMENT)
+    trained_on = recording_training_tables(monkeypatch)
+
+    test_results = train_final_model(run_dir, CPU)
+    ensemble_results = train_ensemble(run_dir, CPU, n_starts=2)
+
+    # Step (c): the whole pool, not downsampled; step (d): each fold's training pixels
+    assert sorted(trained_on[0]["cell_id"]) == sorted(pool["cell_id"])
+    assert all(set(test["cell_id"]).isdisjoint(table["cell_id"]) for table in trained_on)
+    assert test_results["tile_size"] == 16 and test_results["base_maps"] == 4
+    assert ensemble_results["n_models"] == 2 * 3 * 2
+    for file in ("test_predictions.parquet", "ensemble_test_predictions.parquet"):
+        saved = pd.read_parquet(run_dir / file)
+        assert sorted(saved["cell_id"]) == sorted(test["cell_id"])   # every test pixel once
+        assert saved["probability"].between(0, 1).all()
+
+    # Start 1 of each fold is the grid search's training of the best setting
+    best_setting = pd.read_csv(run_dir / "cv_results.csv").loc[0, "setting"]
+    cv_predictions = pd.read_parquet(run_dir / "cv_predictions.parquet")
+    cv_predictions = cv_predictions[cv_predictions["setting"] == best_setting]
+    start_1 = pd.read_parquet(run_dir / "ensemble_predictions.parquet").query("start == 1")
+    paired = start_1.merge(cv_predictions, on=["repeat", "fold", "cell_id"], suffixes=("", "_searched"))
+    assert len(paired) == len(cv_predictions)
+    assert np.allclose(paired["probability"], paired["probability_searched"])
+
+    # Rebuilt from the saved files alone, as predict.py will: each fold's
+    # scaler scales the grid, every model of the fold predicts the test tiles
+    setting = {"base_maps": 4, "tile_size": 16, "dropout": 0.0, "learning_rate": 0.01,
+               "weight_decay": ensemble_results["weight_decay"]}
+    by_model = []
+    for fold_dir in sorted((run_dir / "ensemble").iterdir()):
+        scaler = load_scaler(fold_dir)
+        grid = run.table_to_grid(make_pixels(), FOLD_DATA["variables"], scaler, (20, 20))
+        loader = run.make_loader(test, scaler, grid, setting, UNET_EXPERIMENT, FOLD_DATA)
+        for start in (1, 2):
+            model = get_architecture("UNet")(2 + 1, 4, 0.0)
+            model.load_state_dict(torch.load(fold_dir / f"start{start}.pt"))
+            by_model.append(predict_probabilities(model, loader, CPU).set_index("cell_id")["probability"])
+    saved = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet").set_index("cell_id")
+    assert np.allclose(saved["probability"], pd.concat(by_model, axis=1).mean(axis=1).loc[saved.index])

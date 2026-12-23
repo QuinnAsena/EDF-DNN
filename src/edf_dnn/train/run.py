@@ -31,6 +31,13 @@ stopping) and half 2 gives the scores: the scores then come from pixels
 that had no say in the epoch, so they are not flattered by that choice
 (NOTES 2026-12-17; reports/modelling_process.qmd).
 
+Three kinds of model, the same steps for each: the MLPs see one pixel's
+row of the table; the CNNs a patch cut from the predictor grid around
+the pixel; the U-Net a tile of that grid, predicting all of its cells at
+once (its labels only on the pixels it may learn from: TileDataset, and
+MaskedBCEWithLogitsLoss). Every model's predictions come out one row per
+pixel, so the steps and files below are the same for all of them.
+
 With n_repeats > 1 (repeated spatial cross-validation) the pool is dealt
 into folds and halves again on block grids shifted by a fraction of a
 block, while the test set stays put. Every setting is trained on every
@@ -85,15 +92,16 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import ParameterGrid
 from sklearn.preprocessing import MinMaxScaler
 
-from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid, table_to_tensors
+from edf_dnn.data.batching import PatchDataset, TileDataset, batch_loader, table_to_grid, table_to_tensors
 from edf_dnn.data.blocks import (assign_block_folds, assign_blocks, distance_to_training_km,
                                  hold_out_test_blocks)
 from edf_dnn.data.grid import read_pixel_table
 from edf_dnn.data.normalise import save_scaler
 from edf_dnn.data.source import REPO_ROOT, describe_file, historical_table_path
 from edf_dnn.data.splits import downsample
-from edf_dnn.models import PATCH_ARCHITECTURES, get_architecture
-from edf_dnn.train.loop import choose_device, fit, predict_probabilities, train_one_epoch
+from edf_dnn.models import PATCH_ARCHITECTURES, TILE_ARCHITECTURES, get_architecture
+from edf_dnn.train.loop import (MaskedBCEWithLogitsLoss, choose_device, fit, predict_probabilities,
+                                train_one_epoch)
 from edf_dnn.train.metrics import compute_metrics
 
 # The two halves of every validation fold: early stopping watches half 1,
@@ -104,12 +112,17 @@ STOPPING_HALF, SCORING_HALF = 1, 2
 # batches are cheap, and the predictions are the same at any batch size
 # (evaluation mode: dropout off, batch norm on its saved averages)
 PREDICTION_BATCH_SIZE = 4096
+# The same for tiles, in cells: 64 tiles of 64 x 64 cells, or 256 of 32 x 32
+PREDICTION_TILE_CELLS = 64 * 64 * 64
 
 # Step (d): random starts of the best setting on every fold. One network is
 # partly luck: the start alone moves the CNN's half-2 ROC AUC by about 0.02
 # and how high its probabilities run. Averaging 5 starts' predictions raised
 # the CNN from 0.765 to 0.790 and FeedforwardTwo from 0.769 to 0.773 (NOTES 2026-12-22)
 N_STARTS = 5
+
+# The settings that count cells or units: read back from a CSV file as whole numbers
+WHOLE_NUMBER_SETTINGS = ("hidden_size", "patch_size", "base_maps", "tile_size")
 
 
 def load_configs(experiment_path):
@@ -296,14 +309,38 @@ def uses_patches(experiment):
     return experiment["model"]["architecture"] in PATCH_ARCHITECTURES
 
 
+def uses_tiles(experiment):
+    """True for the U-Net, whose samples are tiles cut from the grid, every cell predicted at once."""
+    return experiment["model"]["architecture"] in TILE_ARCHITECTURES
+
+
+def uses_grid(experiment):
+    """True for the models that read the predictor grid (CNNs and the U-Net); False for the MLPs."""
+    return uses_patches(experiment) or uses_tiles(experiment)
+
+
 def grid_settings(experiment):
     """Every combination of the listed hyperparameter values, like expand.grid() in R.
 
-    Always hidden_size, dropout and learning_rate; also patch_size (CNNs,
-    required) and weight_decay where the config lists them.
+    Always dropout and learning_rate; hidden_size, and patch_size for a
+    CNN (required), or for the U-Net base_maps and tile_size (both
+    required); weight_decay where the config lists it.
 
     Returns a list of dicts, e.g. {"dropout": 0.1, "hidden_size": 128, "learning_rate": 0.001}.
     """
+    if uses_tiles(experiment):
+        # The U-Net's size: its width (feature maps at the first level) and
+        # its tiles; it has no hidden layer
+        for name in ("base_maps", "tile_size"):
+            if name not in experiment["model"]:
+                raise ValueError(f"{experiment['model']['architecture']} needs {name} in the config's "
+                                 "model section")
+        grid = {"base_maps": experiment["model"]["base_maps"], "tile_size": experiment["model"]["tile_size"],
+                "dropout": experiment["model"]["dropout"],
+                "learning_rate": experiment["training"]["learning_rate"]}
+        if "weight_decay" in experiment["training"]:
+            grid["weight_decay"] = experiment["training"]["weight_decay"]
+        return list(ParameterGrid(grid))
     grid = {"hidden_size": experiment["model"]["hidden_size"],
             "dropout": experiment["model"]["dropout"],
             "learning_rate": experiment["training"]["learning_rate"]}
@@ -316,13 +353,17 @@ def grid_settings(experiment):
     return list(ParameterGrid(grid))
 
 
-def prepare_inputs(training, experiment, data, grid_pixels=None):
-    """The scaler, from the training pixels; for a CNN also the scaled predictor grid.
+def prepare_inputs(training, experiment, data, grid_pixels=None, device=None):
+    """The scaler, from the training pixels; for a CNN or the U-Net also the scaled predictor grid.
 
     One recipe for every fold and for the final model. `training` is a
-    fold's training pixels (or the whole pool). `grid_pixels` (CNNs only):
-    every pixel whose predictors a patch may show, i.e. the whole table, test
-    pixels included; only predictors go on the grid, never labels.
+    fold's training pixels (or the whole pool). `grid_pixels` (CNNs and
+    the U-Net): every pixel whose predictors a patch or tile may show, i.e.
+    the whole table, test pixels included; only predictors go on the grid,
+    never labels. device: where the U-Net's grid goes. It is moved there
+    once (about 2 GB on the real data) and every tile is cut from it there:
+    copying the tiles to the GPU batch by batch would take longer than the
+    training. A CNN's grid stays on the CPU (each PatchDataset keeps its own copy).
 
     Returns (scaler, grid); grid is None for an MLP
     """
@@ -330,18 +371,31 @@ def prepare_inputs(training, experiment, data, grid_pixels=None):
     # downsampling), then applied unchanged to everything else
     scaler = MinMaxScaler().fit(training[data["variables"]])
     grid = None
-    if uses_patches(experiment):
+    if uses_grid(experiment):
         grid_shape = (data["grid"]["n_rows"], data["grid"]["n_columns"])
         grid = table_to_grid(grid_pixels, data["variables"], scaler, grid_shape)
+    if uses_tiles(experiment) and device is not None:
+        grid = grid.to(device)
     return scaler, grid
 
 
 def make_loader(table, scaler, grid, setting, experiment, data, training=False):
-    """Mini-batches of a table's pixels: rows of scaled predictors (MLP) or patches cut from the grid (CNN).
+    """Mini-batches of a table's pixels: rows of scaled predictors (MLP), patches (CNN) or tiles (U-Net).
 
-    training=True: the config's batch_size, in a new random order every
-    epoch. Otherwise PREDICTION_BATCH_SIZE pixels at a time, in order.
+    Patches and tiles are cut from the grid. training=True: the config's
+    batch_size, in a new random order every epoch; for the U-Net, the tiles
+    holding the table's pixels (labels on those pixels only). Otherwise
+    PREDICTION_BATCH_SIZE pixels (or PREDICTION_TILE_CELLS cells of tiles)
+    at a time, in order; for the U-Net, the tiles that centre the table's pixels.
+    batch_size counts pixels for every model: for the U-Net, cells, so a
+    batch holds batch_size / tile_size^2 tiles (65,536 cells: 16 tiles of
+    64 x 64, or 64 of 32 x 32), the same amount of map at either tile size.
     """
+    if uses_tiles(experiment):
+        tile_cells = setting["tile_size"] ** 2
+        dataset = TileDataset(grid, table, setting["tile_size"], data["target"], training=training)
+        cells = experiment["training"]["batch_size"] if training else PREDICTION_TILE_CELLS
+        return batch_loader(dataset, max(1, cells // tile_cells), shuffle=training)
     if grid is None:
         dataset = table_to_tensors(table, data["variables"], scaler, data["target"])
     else:
@@ -361,7 +415,10 @@ def new_model(setting, experiment, data, device, seed=None):
     # whatever order the settings and folds run in, so any one can be rerun alone
     torch.manual_seed(data["random_seed"] if seed is None else seed)
     architecture = get_architecture(experiment["model"]["architecture"])
-    if uses_patches(experiment):
+    if uses_tiles(experiment):
+        # The variables plus the valid channel; one logit per cell of the tile
+        model = architecture(len(data["variables"]) + 1, setting["base_maps"], setting["dropout"]).to(device)
+    elif uses_patches(experiment):
         # The variables plus the valid channel (1 where a cell has data)
         model = architecture(len(data["variables"]) + 1, setting["patch_size"],
                              setting["hidden_size"], setting["dropout"]).to(device)
@@ -373,7 +430,10 @@ def new_model(setting, experiment, data, device, seed=None):
     # weight_decay 0, the default here, it is exactly Adam
     optimizer = torch.optim.AdamW(model.parameters(), lr=setting["learning_rate"],
                                   weight_decay=setting.get("weight_decay", 0.0))
-    loss_function = torch.nn.BCEWithLogitsLoss()
+    # Binary cross-entropy on the logits, sigmoid inside. A U-Net's tiles
+    # also hold cells it may not learn from (label -1): the masked version
+    # leaves them out
+    loss_function = MaskedBCEWithLogitsLoss() if uses_tiles(experiment) else torch.nn.BCEWithLogitsLoss()
     return model, optimizer, loss_function
 
 
@@ -382,14 +442,17 @@ def train_model_on_fold(training, validation, setting, experiment, data, device,
 
     seed: the random start (new_model). Downsampling keeps data.yaml's
     random_seed whatever the start, so every start trains on the same pixels.
+    The U-Net is not downsampled: a tile is a solid piece of map, so it
+    trains on every training pixel, burned and unburned, at their real
+    shares (decision D4, NOTES 2026-12-22).
 
     Returns (model, scaler, grid, history, best_epoch, predictions): the last
     three as train_one_fold's; grid is None for an MLP
     """
     training_settings = experiment["training"]
     stopping = validation[validation["half"] == STOPPING_HALF]
-    scaler, grid = prepare_inputs(training, experiment, data, grid_pixels)
-    balanced = downsample(training, data["target"], data["random_seed"])
+    scaler, grid = prepare_inputs(training, experiment, data, grid_pixels, device)
+    balanced = training if uses_tiles(experiment) else downsample(training, data["target"], data["random_seed"])
     training_loader = make_loader(balanced, scaler, grid, setting, experiment, data, training=True)
     stopping_loader = make_loader(stopping, scaler, grid, setting, experiment, data)
     model, optimizer, loss_function = new_model(setting, experiment, data, device, seed)
@@ -400,7 +463,8 @@ def train_model_on_fold(training, validation, setting, experiment, data, device,
     # fit() calls its metrics validation_...; here they are on half 1 only
     history = history.rename(columns=lambda name: name.replace("validation_", "stopping_half_"))
     # A CNN's patch datasets each hold a padded copy of the grid (about 2 GB
-    # on the real data): let them go before the next one is made
+    # on the real data): let them go before the next one is made. (A U-Net's
+    # tile datasets share the grid, and hold only its labels and cell_ids)
     del training_loader, stopping_loader
 
     # The whole fold, both halves, with the same scaler: half 2 for the
@@ -415,7 +479,7 @@ def train_one_fold(training, validation, setting, experiment, data, device, grid
     """Train a fresh model on `training`, stopping early on half 1 of `validation`; predict all of `validation`.
 
     `training` and `validation` come from fold_split; `grid_pixels` is for
-    CNNs (prepare_inputs). The same steps as
+    CNNs and the U-Net (prepare_inputs). The same steps as
     manual_zone/scratch/walkthrough_mlp.py, sections 3 to 7, with the
     validation fold split in two.
 
@@ -427,7 +491,7 @@ def train_one_fold(training, validation, setting, experiment, data, device, grid
     predictions : cell_id, label, probability and half for every validation pixel
     """
     # The grid search keeps only the scores and predictions: the model, its
-    # scaler and the CNN's grid (about 2 GB) are let go straight away
+    # scaler and the grid of a CNN or U-Net (about 2 GB) are let go straight away
     _, _, _, history, best_epoch, predictions = train_model_on_fold(training, validation, setting, experiment,
                                                                      data, device, grid_pixels)
     return history, best_epoch, predictions
@@ -502,7 +566,7 @@ def cross_validate(pool, folds, experiment, data, device, run_dir, resume=False,
     `folds` is make_splits' table: each pool pixel's fold and half, per repeat.
     With resume=True, the trainings already in run_dir's cv_ files are kept
     and skipped (main checks first that the configs and data are unchanged).
-    grid_pixels: for CNNs, every pixel's predictors (prepare_inputs).
+    grid_pixels: for CNNs and the U-Net, every pixel's predictors (prepare_inputs).
 
     Returns the per-setting summary (as in cv_results.csv), best mean validation ROC AUC first.
     """
@@ -593,7 +657,7 @@ def finished_run(run_dir):
     # The winner: cv_results.csv is sorted best mean validation ROC AUC first.
     # Its values may come back as decimals (256.0): sizes back to whole numbers
     best_row = pd.read_csv(run_dir / "cv_results.csv").iloc[0]
-    setting = {name: int(best_row[name]) if name in ("hidden_size", "patch_size") else float(best_row[name])
+    setting = {name: int(best_row[name]) if name in WHOLE_NUMBER_SETTINGS else float(best_row[name])
                for name in grid_settings(experiment)[0]}
     return experiment, data, best_row, setting
 
@@ -619,10 +683,11 @@ def train_final_model(run_dir, device):
     # The same recipe as one fold: the whole pool takes the place of the
     # training folds, the test set the place of the validation fold
     print(f"Final model: setting {int(best_row['setting'])} {setting}, {epochs} epochs "
-          f"on all {len(pool):,} pool pixels (downsampled)", flush=True)
-    # (for a CNN, the grid shows every pixel's predictors, scaled with the pool's scaler)
-    scaler, grid = prepare_inputs(pool, experiment, data, historical_data)
-    balanced = downsample(pool, data["target"], data["random_seed"])
+          f"on all {len(pool):,} pool pixels{'' if uses_tiles(experiment) else ' (downsampled)'}",
+          flush=True)
+    # (for a CNN or the U-Net, the grid shows every pixel's predictors, scaled with the pool's scaler)
+    scaler, grid = prepare_inputs(pool, experiment, data, historical_data, device)
+    balanced = pool if uses_tiles(experiment) else downsample(pool, data["target"], data["random_seed"])
     training_loader = make_loader(balanced, scaler, grid, setting, experiment, data, training=True)
     model, optimizer, loss_function = new_model(setting, experiment, data, device)
 
@@ -696,8 +761,8 @@ def train_ensemble(run_dir, device, n_starts=None):
     historical_data = load_pixel_table(data)
     pool, test = read_saved_splits(historical_data, run_dir)
     folds = pd.read_parquet(run_dir / "folds.parquet")
-    # A CNN's grid shows every pixel's predictors (test pixels' too, never labels)
-    grid_pixels = historical_data[["cell_id", *data["variables"]]] if uses_patches(experiment) else None
+    # A CNN's or the U-Net's grid shows every pixel's predictors (test pixels' too, never labels)
+    grid_pixels = historical_data[["cell_id", *data["variables"]]] if uses_grid(experiment) else None
     del historical_data
     # The grid search's training of this setting on each fold, to compare with start 1
     cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
@@ -725,7 +790,7 @@ def train_ensemble(run_dir, device, n_starts=None):
                 # The test set, with this fold's scaler (and the grid scaled by it)
                 test_predictions = predict_probabilities(
                     model, make_loader(test, scaler, grid, setting, experiment, data), device)
-                del grid   # a CNN's grid is about 2 GB: let it go before the next start builds its own
+                del grid   # a grid is about 2 GB: let it go before the next start builds its own
                 minutes = (time.perf_counter() - started) / 60
                 scored = predictions[predictions["half"] == SCORING_HALF]
                 chose = predictions[predictions["half"] == STOPPING_HALF]
@@ -863,9 +928,9 @@ def main(experiment_path, final_only=False, resume=False, ensemble_only=False):
         record_data_file(data, run_dir)
         pool, test, folds = make_splits(historical_data, data)
         save_splits(pool, test, folds, run_dir)
-    # A CNN's grid shows every pixel's predictors (test pixels' too, never
-    # labels); an MLP needs only pool and test. Free the rest
-    grid_pixels = historical_data[["cell_id", *data["variables"]]] if uses_patches(experiment) else None
+    # A CNN's or the U-Net's grid shows every pixel's predictors (test
+    # pixels' too, never labels); an MLP needs only pool and test. Free the rest
+    grid_pixels = historical_data[["cell_id", *data["variables"]]] if uses_grid(experiment) else None
     del historical_data
 
     print(f"Run folder: {run_dir}")

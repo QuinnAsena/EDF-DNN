@@ -46,13 +46,13 @@ says what will go there.
 | `data/splits.py` | Downsampling of the training pixels (used by `run.py`); the random, stratified test set and folds, kept for scratch scripts (`run.py` uses `data/blocks.py`) |
 | `data/blocks.py` | Spatial blocks (shifted for repeats), the test set and folds of whole blocks, distance to training; `run.py`'s split (`make_splits`) |
 | `data/normalise.py` | Save and load the `MinMaxScaler` fitted on training pixels (`scaler.pkl` in each run) |
-| `data/batching.py` | Pixels to tensors (`table_to_tensors`); scaled predictors back on the grid (`table_to_grid`) and one patch per pixel for the CNN (`PatchDataset`); mini-batches (`batch_loader`); later tiles for the U-Net |
+| `data/batching.py` | Pixels to tensors (`table_to_tensors`); scaled predictors back on the grid (`table_to_grid`) and one patch per pixel for the CNN (`PatchDataset`); overlapping tiles for the U-Net, labelled only where they may learn, and stitched back at prediction (`TileDataset`); mini-batches (`batch_loader`) |
 | `models/mlp.py` | The MLPs from geocomp-2025 (single, two-layer, tapered) |
 | `models/cnn.py` | `PatchCNN`: two convolution blocks, 3 x 3 max pooling, the MLPs' dense head; `CentreContextCNN`: the same blocks, global average pooling plus the centre pixel's values, dense head. One logit per patch |
-| `models/unet.py` | U-Net (planned) |
-| `train/loop.py` | `choose_device`, `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
+| `models/unet.py` | `UNet`: three levels of two convolution blocks and 2 x 2 pooling down, bilinear upsampling and skip connections up; one logit per cell of the tile |
+| `train/loop.py` | `choose_device` (and `set_float_precision`: TF32 for convolutions only), `MaskedBCEWithLogitsLoss` (the U-Net's loss, over labelled cells only), `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |
-| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs and the patch CNNs; blocked folds with validation halves and repeats, `--resume` after a stop, `--final-only`; step (d), the ensemble of 5 random starts on every fold (`--ensemble-only`) |
+| `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs, the patch CNNs and the U-Net; blocked folds with validation halves and repeats, `--resume` after a stop, `--final-only`; step (d), the ensemble of 5 random starts on every fold (`--ensemble-only`) |
 | `report/runs.py` | What a run folder holds, as numbers: progress, ranked settings, the fold table, and the metric calculations behind the report's figures (confusion counts, threshold sweep, calibration bins, no-skill scores), on `compute_metrics`' definitions |
 | `report/figures.py` | The reports' figures (fold maps, learning curves, ROC and precision-recall curves, confusion matrix, threshold and calibration plots), in the scratch figures' dark colours |
 | `report/sections.py` | Blocks of markdown that a report's `output: asis` chunks print: one line in the `.qmd` per table or set of tabs |

@@ -19,7 +19,7 @@ from edf_dnn.report.runs import (EXPERIMENTS, EXPLORE, GLOSSARY, METRIC_LABELS, 
                                  hyperparameter_names, load_experiment, metric_table, no_skill_scores,
                                  paired_differences, ranked_settings, read_glossary, repeat_offsets_km, run_record,
                                  run_status, same_data_file, same_split, threshold_sweep)
-from edf_dnn.train.run import grid_settings, new_model
+from edf_dnn.train.run import grid_settings, new_model, uses_tiles
 
 # The glossary row behind each metric tab (docs/glossary.md's term column)
 METRIC_GLOSSARY_TERMS = {
@@ -65,6 +65,11 @@ def print_glossary(terms, glossary_path=GLOSSARY):
         print(f"| {term_cell} | {meaning} | {analogy} |")
 
 
+# The settings that change a model's number of weights, as the model
+# description names them
+MODEL_SIZE_LABELS = {"hidden_size": "hidden size", "patch_size": "patch", "base_maps": "base maps"}
+
+
 def print_model_structures(names, experiments_dir=EXPERIMENTS):
     """One tab per experiment: its grid, fixed settings, size in learned weights, and the model as PyTorch prints it."""
     for name in names:
@@ -79,19 +84,24 @@ def print_model_structures(names, experiments_dir=EXPERIMENTS):
              "values searched": ", ".join(f"{value:g}" for value in sorted({setting[key] for setting in settings}))}
             for key in hyperparameters])) + "\n")
         training = experiment["training"]
-        print(f"Fixed: batch size {training['batch_size']}, at most {training['max_epochs']} epochs, "
+        # The U-Net's batches are counted in cells of its tiles (run.make_loader)
+        batch_unit = " cells" if uses_tiles(experiment) else ""
+        print(f"Fixed: batch size {training['batch_size']}{batch_unit}, at most {training['max_epochs']} epochs, "
               f"patience {training['patience']}, optimizer AdamW "
               f"({'weight decay as searched' if 'weight_decay' in training else 'weight decay 0, i.e. Adam'}).\n")
-        # Learned weights by size (hidden size, and patch size for a CNN),
-        # counted on the models run.py builds
+        # Learned weights by the settings that set them (hidden size, and patch
+        # size for a CNN; base maps for the U-Net, whose tile size changes no
+        # weight), counted on the models run.py builds
+        size_names = [name for name in MODEL_SIZE_LABELS if name in settings[0]]
         sizes = {}
         for setting in settings:
-            size = (setting["hidden_size"], setting.get("patch_size"))
+            size = tuple(setting[name] for name in size_names)
             if size not in sizes:
                 model = new_model(setting, experiment, data, "cpu")[0]
                 sizes[size] = sum(parameter.numel() for parameter in model.parameters())
-        print("Learned weights: " + "; ".join(f"{count:,} at hidden size {hidden}" + (f", patch {patch}" if patch else "")
-                                              for (hidden, patch), count in sizes.items()) + ".\n")
+        print("Learned weights: " + "; ".join(
+            f"{count:,} at " + ", ".join(f"{MODEL_SIZE_LABELS[name]} {value}" for name, value in zip(size_names, size))
+            for size, count in sizes.items()) + ".\n")
         print("```\n" + str(new_model(settings[0], experiment, data, "cpu")[0]) + "\n```\n")
         print(f"Printed at the first setting ({describe_setting(settings[0], hyperparameters)}). PyTorch lists "
               f"the layers in the order they are defined, not the order they run: that order is in the "

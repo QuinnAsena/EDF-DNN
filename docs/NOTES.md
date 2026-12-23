@@ -2753,3 +2753,123 @@ time. 44 trainings in about 35 minutes on hansenws2's GPU.
   stopping, stitched prediction) is a working draft for steps 3-5; `run.py`
   would add the tile path to its split, fold, scaler and ensemble
   machinery. TF32 (TODO) to decide first: the U-Net is all convolutions.
+
+**The user's decisions (2026-12-23):**
+- Tile size (32, 64) and maps (16, 32) go in the grid; the grid can grow
+  further if needed, since trainings are cheap.
+- Unweighted loss, no balancing (D4). The user will read up on why that is
+  fine; the short case: ROC AUC and average precision depend only on the
+  ranking, which balancing barely changes (weighting gave no ranking gain in
+  the prototype); a tile can't drop its unburned pixels anyway; and
+  unbalanced training leaves the probabilities at the real burned share
+  (0.17-0.20 against 0.169), where 1:1 training doubles them.
+- Learning rates 1e-3/5e-4/1e-4, to be widened if needed.
+- Patience 30, to be raised if it proves too short.
+- The full grid (72 settings, about 10 hours) is fine.
+- Still open, to settle once the U-Net has progressed: TF32 (before any U-Net
+  package code), the `print_ensemble` report piece, the quoted values in both
+  reports (before colleagues see them again), the U-Net report figure.
+
+## U-Net in the package: plan (2026-12-23)
+
+Moves the prototype (`manual_zone/scratch/prototype_unet_folds.py`) into
+`src/edf_dnn`, so `run.py` runs the U-Net like the other models: the same
+split, folds, halves and scalers, grid search, steps (c) and (d), files and
+checker. Settings as the user decided (end of the previous entry).
+
+**The principle:** the U-Net goes in where the CNN did. Its predictions come
+out as one row per pixel (cell_id, label, probability), so everything after
+them (metrics, halves, the cv_ and ensemble files, the report,
+`verify_ensemble.py`) works unchanged. The MLPs and the CNN must give the
+same numbers as before, to the last digit: their tests stay as they are and
+must pass.
+
+**What changes**
+
+| Where | Change |
+|---|---|
+| `train/loop.py`, `choose_device` | TF32 set explicitly: convolutions in TF32, matrix products in full float32 (`torch.backends.cudnn.conv.fp32_precision = "tf32"`, `torch.backends.cuda.matmul.fp32_precision = "ieee"`). These are PyTorch 2.14's defaults today, so the CNN runs still repeat; written down so a newer PyTorch or another GPU can't change them silently |
+| `models/unet.py` | `UNet(input_channels, base_maps, dropout, levels=3)`: the prototype's SmallUNet. Refuses a tile whose size 2^levels (8) doesn't divide. Added to `ARCHITECTURES`, and a new `TILE_ARCHITECTURES` |
+| `data/batching.py` | `TileDataset`, the prototype's Tiling: tiles of tile_size cells every tile_size / 2 cells, on the grid padded so every cell is in some tile's central part. *Training:* the tiles holding any training pixel; labels are the training pixels' own, -1 everywhere else. *Predicting:* the tiles whose central part holds a pixel to predict; a tile answers only for the pixels in its central part (cell_id 0 elsewhere), so every pixel is predicted once, from the tile it sits most centrally in. The padded grid is made once per training and kept on the GPU (2 GB of 8), shared by the training, stopping and prediction tiles, which are cut there, as in the prototype (0.9 s per epoch) |
+| `train/loop.py` | `MaskedBCEWithLogitsLoss`: the cross-entropy of the cells labelled 0 or 1, averaged over them; -1 cells count for nothing (PyTorch's multi-class loss has this as `ignore_index`; the binary one lacks it). `train_one_epoch` averages the epoch's loss over the counted cells, and `predict_probabilities` keeps the cells with a cell_id; for the MLPs and the CNN both are every pixel, as now |
+| `train/run.py` | `uses_tiles`, and `uses_grid` (CNN or U-Net: both read the predictor grid); `grid_settings` takes base_maps and tile_size (required for a U-Net) in place of hidden_size and patch_size; `new_model` builds a U-Net with the masked loss; `make_loader` builds TileDatasets. `batch_size` counts cells for every model: 65,536 = 16 tiles of 64 × 64 or 64 of 32 × 32, as in the prototype. Tiles are not downsampled (D4). `finished_run` reads tile_size and base_maps back as whole numbers |
+| `configs/experiments/unet.yaml` | base_maps [16, 32], tile_size [32, 64], dropout [0.1, 0.3, 0.5], learning rate [1e-3, 5e-4, 1e-4], weight decay [1e-2, 1e-1]; batch_size 65536, max_epochs 1000, patience 30. 72 settings, 864 trainings |
+| `report/sections.py`, `verify_ensemble.py` | the report's model description counts weights by whichever settings set the size (base maps for the U-Net); the checker asks `uses_grid` |
+| Docs | glossary rows (U-Net, Loss mask, Tile, stitching) point to the package; repo-description (`unet.py`, `unet.yaml`); runbook (the commands); TODO |
+
+**Tests** (a tiny made-up grid, on the CPU):
+1. UNet: one logit per cell of the tile, at tiles 32 and 64; 463,713 weights at 90 channels and 16 maps (the prototype's count); a 36-cell tile refused.
+2. TileDataset, training: every training pixel is in at least one tile; no validation or test pixel's label is on any tile (theirs are -1); tiles without a training pixel are not cut.
+3. TileDataset, predicting: every pixel comes out exactly once. With a stand-in model whose logit is each cell's first channel, every pixel gets its own value back, edge pixels included, so stitching puts each pixel in its place.
+4. Masked loss: equals `BCEWithLogitsLoss` on the counted cells alone; changing an ignored cell's logit or label changes neither the loss nor any gradient.
+5. The MLPs and the CNN: every existing test passes unchanged.
+6. run.py on a tiny U-Net: steps (a) to (d) end to end; nothing downsampled; early stopping sees only half 1; no test label on a training tile; start 1 repeats the grid search; the saved weights and scalers reproduce the test probabilities; `--resume` and `--ensemble-only`.
+7. TF32: after `choose_device`, both precisions are as set.
+
+**Real-data check before the long run** (a scratch script on the GPU, repeat 1's folds only, the test set untouched): the package's U-Net at the prototype's base setting, 3 starts. It should land in the prototype's range (3-start average 0.783, mean probability about 0.20) at about 0.9 s per epoch. It also times the setup per training (scaling and padding the grid). If that is a large share of a one-minute training, each fold's grid is kept between settings (4 folds x 2 GB of memory).
+
+**Order:** TF32, UNet, TileDataset, loss and loop, run.py, then the config, report, checker and docs; the real-data check; the user reviews and commits; then the background run. The run: the grid search (about 13 hours: 864 trainings, patience 30 adds about 10 epochs to the prototype's, so about 0.75 minutes each at 16 maps and 1.1 at 32), step (c), step (d) (60 models, about an hour), then `verify_ensemble.py`.
+
+**Not in this step:** flips and rotations (D8), weighting burned pixels (D4's fallback), a deeper U-Net, the report's U-Net results and figure (after the run), future maps (`predict.py`).
+
+## The U-Net in the package: checked on the real data, and three ways to balance it (2026-12-23)
+
+Done as planned (previous entry): `set_float_precision` (called by
+`choose_device`), `models/unet.py`, `TileDataset`, `MaskedBCEWithLogitsLoss`,
+the U-Net path in `run.py`, `configs/experiments/unet.yaml`, the report's
+model description and `verify_ensemble.py`. 249 tests pass (22 new). The
+MLP and CNN paths give bit-identical histories and predictions before and
+after (one fold of the test data, each). The package's UNet is the
+prototype's network (its weights load and give the same logits), and
+TileDataset cuts the same tiles as the prototype's Tiling (made-up grid of
+230 x 228 cells, tiles 32 and 64). Eight deliberate breaks were each caught
+by a test, after one more test was added (losing the skip connections
+changes no weight count; a test now checks the kept maps reach the decoder).
+
+**The data file moved.** On 2026-12-23 at 10:18 the colleague renamed
+`Datasets/model_ds_2010_2024.csv` into `Datasets/archive/` as
+`model_ds_2010_2024_topo_singlepoint.csv` (`cmp`: byte for byte our copy in
+`data/`, the file every run read). `data.yaml` names the old path, so a run
+now stops at the start ("Can't find the source"). The name suggests a new
+table with topography done another way. The check below read the copy.
+
+**Check** (`manual_zone/scratch/check_unet_package.py`, `runs/scratch_unet_package/`):
+the prototype's base setting (tile 64, 16 maps, learning rate 1e-3, weight
+decay 0.01, dropout 0.1) and its patience (20), repeat 1's four folds, 3
+starts (seeds 1984-1986), scored on half 2; the test set untouched.
+
+| Balancing | One start, ROC AUC | 3-start average: ROC AUC | Average precision | Brier skill | Log loss | Mean probability (burned 0.169) |
+|---|---|---|---|---|---|---|
+| none (run.py's own path) | 0.777 | 0.793 | 0.446 | +0.16 | 0.37 | 0.179 |
+| weight (`pos_weight` ~5) | 0.780 | 0.790 | 0.422 | -0.39 | 0.55 | 0.405 |
+| mask (1:1, unburned left out of the loss) | 0.780 | 0.792 | 0.453 | -0.36 | 0.55 | 0.417 |
+| prototype, none | 0.773 | 0.783 | | | | 0.197 |
+
+- **The package works:** it lands where the prototype did (one start 0.777
+  against 0.773, averaged 0.793 against 0.783; the starts differ, the
+  shuffling code differs). 0.78 s per epoch and 0.47 minutes per training
+  while the machine was free; setting up a training (scaling the grid,
+  moving it to the GPU) takes 1-3 s, so no grid needs keeping between
+  settings.
+- **Balancing changes the ranking by nothing measurable** (ROC AUC within
+  0.003 of each other; the per-fold winners differ), and average precision
+  by little (mask +0.007, weight -0.024).
+- **It does change the probabilities:** balanced, they run at 2.4 times
+  the burned share, and the Brier skill score turns negative (worse than
+  predicting the burned share everywhere), as for the MLPs and the CNN.
+  Unbalanced, the average of 3 starts is at the real level (0.179 against
+  0.169). One start alone is not: 0.06 to 0.29, so the ensemble matters
+  for the level as well as the ranking.
+- So option 1 (no balancing, D4) stands. Repeat 1 only, 4 folds.
+
+**Speed under load:** from the middle of fold 3 on, epochs took 2.0 s
+instead of 0.78 s: the user's GAMs (six Rscript processes on the Windows
+side, about 100 GB of RAM between them; CPU use 11%) were squeezing the WSL
+VM. The grid search's estimate (about 11-13 hours) holds only on a free
+machine; with the GAMs running, roughly 2.5 times longer.
+
+**Decided (the user, 2026-12-23):** runs read the copy in `data/` for now
+(`data_dir` = `source_dir` = `data`), so the U-Net reads the same table as
+every other model. The colleague is aggregating the topographic variables
+over the cell, may drop ecoregion, and her PCA of the fire weather may be
+followed; a new table would mean rerunning every model. Balancing: none (D4).

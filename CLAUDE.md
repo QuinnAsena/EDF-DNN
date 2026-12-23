@@ -29,10 +29,11 @@ experiments and reference code.
   works from anywhere. Never use `sys.path.insert`.
 - `pixi run test` runs pytest. `pixi run register-kernel` registers the
   "EDF-DNN" Jupyter kernel for Quarto; re-run after a Python version change.
-- Runs read the historical table on the network drive itself (`data_dir` =
-  `source_dir` in `data.yaml`; Z:, mounted at `/mnt/z`, a mount that is gone
-  after WSL restarts: runbook, "The data"). `pixi run check-data` checks it is
-  there (or, if `data_dir` names a copy, that the copy matches it);
+- Runs read the historical table where `data_dir` in `data.yaml` says: the
+  colleague's source on the network drive (Z:, mounted at `/mnt/z`, a mount
+  that is gone after WSL restarts), or a copy in `data/` (runbook, "The
+  data", says which and why). `pixi run check-data` checks it is there (or,
+  if `data_dir` names a copy of `source_dir`, that the copy matches it);
   `pixi run explore` summarises the table into `runs/explore_data/`.
 
 ## Layout
@@ -49,7 +50,7 @@ experiments and reference code.
 | `runs/` | gitignored; one folder per experiment with config, metrics, checkpoints (its log beside it); `scratch_*` folders hold scratch-script results |
 | `cluster_jobs/` | PBS scripts for Casper/Derecho |
 | `reports/` | Quarto output; reads only from `runs/`, through `src/edf_dnn/report/` |
-| `data/` | gitignored; a copy of the historical table `model_ds_2010_2024.csv`, made from Windows, that the earlier runs read (their saved configs still name it, so `--final-only` on them needs it). Runs now read the definitive file, the colleague's on the network drive (`data_dir` in `data.yaml`) |
+| `data/` | gitignored; a copy of the historical table `model_ds_2010_2024.csv`, made from Windows, that the runs read (their saved configs name it, so `--final-only` and `--ensemble-only` on them need it). Whether runs read it or the colleague's file on the network drive: `data_dir` in `data.yaml` |
 | `docs/` | NOTES, TODO, plan snapshot, runbook, repo description, ML glossary |
 | `manual_zone/` | the user's area: `scratch/` (learning and verification scripts, on the real data), `artifacts/` (reference diagrams), `lora/` (the colleague's model report) |
 

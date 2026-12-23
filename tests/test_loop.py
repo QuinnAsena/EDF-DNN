@@ -8,7 +8,8 @@ from torch.utils.data import TensorDataset
 
 from edf_dnn.data.batching import batch_loader
 from edf_dnn.models.mlp import FeedforwardSingle
-from edf_dnn.train.loop import choose_device, fit, predict_probabilities, train_one_epoch
+from edf_dnn.train.loop import (MaskedBCEWithLogitsLoss, choose_device, fit, predict_probabilities,
+                               train_one_epoch)
 from edf_dnn.train.metrics import compute_metrics
 
 CPU = torch.device("cpu")
@@ -126,3 +127,73 @@ def test_every_training_batch_runs_with_dropout_on():
     assert all(training_batches)               # dropout on in every one, epochs 2 and 3 included
     predicting_batches = [in_training_mode for in_training_mode, with_gradients in passes if not with_gradients]
     assert len(predicting_batches) == 3 * 4 and not any(predicting_batches)   # and off when predicting
+
+
+# ---------------------------------------------------------------------------
+# TF32, and the U-Net's masked loss
+# ---------------------------------------------------------------------------
+def test_choose_device_fixes_the_gpu_s_number_precision():
+    choose_device("cpu")
+
+    assert torch.backends.cudnn.conv.fp32_precision == "tf32"    # convolutions: TF32
+    assert torch.backends.cuda.matmul.fp32_precision == "ieee"   # matrix products: full float32
+
+
+def make_cells():
+    """Logits and labels for 2 tiles of 4 x 4 cells; about a third of the cells labelled -1 (ignored)."""
+    torch.manual_seed(1984)
+    logits = torch.randn(2, 4, 4, requires_grad=True)
+    labels = (torch.rand(2, 4, 4) > 0.5).float()
+    labels[torch.rand(2, 4, 4) < 0.35] = -1.0
+    return logits, labels
+
+
+def test_masked_loss_is_the_usual_loss_on_the_labelled_cells():
+    logits, labels = make_cells()
+    labelled = labels >= 0
+
+    loss = MaskedBCEWithLogitsLoss()(logits, labels)
+
+    assert 0 < labelled.sum() < labels.numel()
+    assert torch.isclose(loss, torch.nn.BCEWithLogitsLoss()(logits[labelled], labels[labelled]))
+    # With every cell labelled, it is BCEWithLogitsLoss itself (the MLPs and the CNN)
+    all_labelled = labels.clamp(min=0)
+    assert torch.isclose(MaskedBCEWithLogitsLoss()(logits, all_labelled),
+                         torch.nn.BCEWithLogitsLoss()(logits, all_labelled))
+
+
+def test_ignored_cells_change_neither_the_loss_nor_any_gradient():
+    logits, labels = make_cells()
+    ignored = labels < 0
+    loss = MaskedBCEWithLogitsLoss()(logits, labels)
+    loss.backward()
+
+    # An ignored cell's logit gets no gradient, so it moves no weight
+    assert (logits.grad[ignored] == 0).all()
+    assert (logits.grad[~ignored] != 0).all()
+    # Whatever an ignored cell's logit is, the loss stays the same
+    changed = logits.detach().clone()
+    changed[ignored] = 100.0
+    assert torch.equal(MaskedBCEWithLogitsLoss()(changed, labels), loss.detach())
+
+
+def test_epoch_loss_is_averaged_over_the_labelled_cells():
+    # A model that hands its input back as its logits (a 1 x 1 convolution
+    # with weight 1 and no bias), and learning rate 0 so it stays that way:
+    # the epoch's loss must then be the loss of every labelled cell of both
+    # batches together, not the mean of the two batches' losses
+    logits, labels = make_cells()
+    model = torch.nn.Conv2d(1, 1, kernel_size=1)
+    with torch.no_grad():
+        model.weight.fill_(1.0)
+        model.bias.zero_()
+    tiles = logits.detach().unsqueeze(1)                     # (2 tiles, 1 channel, 4, 4)
+    loader = [(tiles[:1], labels[:1], None), (tiles[1:], labels[1:], None)]   # one tile per batch
+    assert (labels[0] >= 0).sum() != (labels[1] >= 0).sum()  # batches of unequal counted cells
+
+    epoch_loss = train_one_epoch(model, loader, MaskedBCEWithLogitsLoss(),
+                                 torch.optim.SGD(model.parameters(), lr=0.0), CPU)
+
+    labelled = labels >= 0
+    expected = torch.nn.BCEWithLogitsLoss()(logits.detach()[labelled], labels[labelled]).item()
+    assert abs(epoch_loss - expected) < 1e-6

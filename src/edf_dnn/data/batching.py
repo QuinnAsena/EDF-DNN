@@ -9,6 +9,9 @@ Contents
                      cell_id, plus a valid channel (the CNN's input map).
 - PatchDataset     : one sample = the square window around one pixel, cut from
                      that grid on the fly (the patch CNN's view).
+- TileDataset      : one sample = a square tile of that grid, every cell of
+                     which the U-Net predicts at once; labels only on the
+                     pixels a tile may learn from (IGNORED_LABEL elsewhere).
 - batch_loader     : hands a dataset out in mini-batches, shuffled for training
                      or in order for evaluation.
 
@@ -18,11 +21,13 @@ Training on mini-batches instead of all pixels at once (full-batch, as in
 geocomp-2025) gives many small weight updates per epoch, and is what lets the
 CNN fit in memory: every patch stored at once would take about 13 GB.
 
-The patch steps are the ones in manual_zone/scratch/reprex_patches.py.
+The patch steps are the ones in manual_zone/scratch/reprex_patches.py; the
+tile steps the ones in reprex_unet_tiles.py.
 """
 
 import numpy as np
 import torch
+from torch.nn import functional
 from torch.utils.data import (
     BatchSampler,
     DataLoader,
@@ -200,20 +205,147 @@ class PatchDataset(Dataset):
         return patches, self.labels[samples], self.cell_ids[samples]
 
 
+# The label of every cell a U-Net may not learn from: cells without data, and
+# pixels of other folds and of the test set, whose labels never go on a tile.
+# MaskedBCEWithLogitsLoss (train/loop.py) leaves these cells out of the loss
+IGNORED_LABEL = -1.0
+
+
+class TileDataset(Dataset):
+    """One sample per tile: a square of the grid, every cell of which a U-Net predicts at once.
+
+    Parameters
+    ----------
+    grid      : from table_to_grid, (channels, rows, columns). Shared, never
+                copied: move it to the GPU once (grid.to(device)), and every
+                TileDataset made from it cuts its tiles there
+    table     : the pixels to train on or to predict, e.g. one fold's training
+                pixels, or its validation pixels
+    tile_size : side of a tile in cells, divisible by 4 (and by 8 for a
+                U-Net with three poolings)
+    target    : name of the label column
+    training  : True for the tiles to train on, False for the tiles to predict from (below)
+
+    The tiles are laid every half tile, so neighbours overlap by half, on
+    the grid extended by a quarter tile on the top and left (and as far as
+    needed on the bottom and right; outside the grid every channel is 0,
+    valid included). Each tile's central part, half a tile square, is then
+    one square of a lattice that covers the grid, every cell exactly once.
+
+    training=True: the tiles holding any of the table's pixels. A tile's
+    labels are those pixels' own, and IGNORED_LABEL everywhere else: cells
+    without data, and pixels of other folds and of the test set, whose
+    labels are never put on a tile, so no loss can learn from them. Each
+    pixel sits in about four tiles.
+
+    training=False: the tiles whose central part holds any of the table's
+    pixels. A tile answers only for the pixels in its central part: its
+    cell_ids are 0 everywhere else, and predict_probabilities keeps only
+    the cells with a cell_id. So every pixel is predicted once, from the
+    tile it sits most centrally in, where it sees at least a quarter tile
+    on every side (stitching; manual_zone/scratch/reprex_unet_tiles.py).
+
+    dataset[list of tile numbers] is (tiles, labels, cell_ids): tiles of
+    shape (n, channels, tile_size, tile_size), labels and cell_ids
+    (n, tile_size, tile_size), on the grid's device.
+    """
+
+    def __init__(self, grid, table, tile_size, target="burned01", training=False):
+        if tile_size % 4:
+            raise ValueError(f"tile_size must be divisible by 4 (tiles every half tile, a quarter tile "
+                             f"of margin); got {tile_size}")
+        self.grid, self.tile_size, self.training = grid, tile_size, training
+        step, margin = tile_size // 2, tile_size // 4
+        n_rows, n_columns = grid.shape[1:]
+        device = grid.device
+
+        # The table's labels and cell_ids on the grid, by cell_id, the way
+        # table_to_grid puts the predictors there; IGNORED_LABEL and 0 on
+        # every other cell. Flat first (cell_id - 1 is the position), then
+        # unflattened into rows x columns
+        # torch.tensor copies the values (pandas may hand out a read-only array)
+        positions = torch.tensor(table["cell_id"].to_numpy() - 1, device=device)
+        labels = torch.full((n_rows * n_columns,), IGNORED_LABEL, device=device)
+        labels[positions] = torch.tensor(table[target].to_numpy(), dtype=torch.float32, device=device)
+        cell_ids = torch.zeros(n_rows * n_columns, dtype=torch.int64, device=device)
+        cell_ids[positions] = positions + 1
+        self.labels, self.cell_ids = labels.reshape(n_rows, n_columns), cell_ids.reshape(n_rows, n_columns)
+
+        # The lattice: tile (i, j)'s central part is grid rows i x step to
+        # i x step + step - 1 (and the same for columns); the tile itself
+        # reaches a quarter tile (margin) further on every side
+        tile_rows, tile_columns = -(-n_rows // step), -(-n_columns // step)   # ceiling division
+        in_table = (self.cell_ids > 0).float()[None, None]   # (1, 1, rows, columns), as max_pool2d wants
+        if training:
+            # Any of the table's pixels anywhere in the tile: the largest
+            # value of in_table over each tile's window, the windows laid
+            # every step cells on the extended grid (pad sizes go left,
+            # right, top, bottom)
+            extended = functional.pad(in_table, (margin, (tile_columns - 1) * step + tile_size - margin - n_columns,
+                                                 margin, (tile_rows - 1) * step + tile_size - margin - n_rows))
+            held = functional.max_pool2d(extended, kernel_size=tile_size, stride=step)
+        else:
+            # Any of the table's pixels in the central part: the same over
+            # the lattice's squares (the grid extended on the bottom and right only)
+            extended = functional.pad(in_table, (0, tile_columns * step - n_columns, 0, tile_rows * step - n_rows))
+            held = functional.max_pool2d(extended, kernel_size=step, stride=step)
+        # Each kept tile's top-left cell on the grid, (row, column); negative
+        # where the tile starts above or left of the grid
+        self.corners = (held[0, 0].nonzero() * step - margin).cpu()
+        # The central part, as a tile-sized True/False mask
+        self.central = torch.zeros(tile_size, tile_size, dtype=torch.bool, device=device)
+        self.central[margin:margin + step, margin:margin + step] = True
+
+    def __len__(self):
+        """Number of samples: one per tile."""
+        return len(self.corners)
+
+    def __getitem__(self, samples):
+        """Tile number(s) -> (tiles, labels, cell_ids), each tile cut from the grid where it lies.
+
+        Where a tile reaches past the grid's edge it is 0 in every channel,
+        with IGNORED_LABEL and cell_id 0, like a cell without data.
+        """
+        if isinstance(samples, int):   # one tile: a batch of one, without the batch dimension
+            return tuple(values[0] for values in self[[samples]])
+        corners = self.corners[samples].tolist()
+        side = self.tile_size
+        n_channels, n_rows, n_columns = self.grid.shape
+        tiles = self.grid.new_zeros((len(corners), n_channels, side, side))
+        labels = self.labels.new_full((len(corners), side, side), IGNORED_LABEL)
+        cell_ids = self.cell_ids.new_zeros((len(corners), side, side))
+        for number, (top, left) in enumerate(corners):
+            # The part of the tile that lies on the grid: grid rows
+            # first_row to last_row - 1, which are tile rows
+            # first_row - top onwards (and the same for columns)
+            first_row, last_row = max(top, 0), min(top + side, n_rows)
+            first_column, last_column = max(left, 0), min(left + side, n_columns)
+            on_tile = (slice(first_row - top, last_row - top), slice(first_column - left, last_column - left))
+            on_grid = (slice(first_row, last_row), slice(first_column, last_column))
+            tiles[number, :, on_tile[0], on_tile[1]] = self.grid[:, on_grid[0], on_grid[1]]
+            labels[number, on_tile[0], on_tile[1]] = self.labels[on_grid]
+            cell_ids[number, on_tile[0], on_tile[1]] = self.cell_ids[on_grid]
+        if not self.training:
+            cell_ids = cell_ids * self.central   # each tile answers only for its central part
+        return tiles, labels, cell_ids
+
+
 def batch_loader(dataset, batch_size, shuffle):
     """Hand out a dataset in mini-batches, one batch per step of a for loop.
 
     Parameters
     ----------
-    dataset    : from table_to_tensors (pixels) or a PatchDataset (patches)
-    batch_size : pixels per batch; the last batch holds whatever is left over
+    dataset    : from table_to_tensors (pixels), a PatchDataset (patches) or a TileDataset (tiles)
+    batch_size : samples per batch (pixels, patches or tiles); the last batch
+                 holds whatever is left over
     shuffle    : True for training (a new random order every epoch), False for
                  evaluation (the dataset's own order)
 
     Returns
     -------
     A DataLoader: `for features, labels, cell_ids in loader:` gives one batch per step
-    (for a PatchDataset, the features are the batch's patches).
+    (for a PatchDataset, the features are the batch's patches; for a TileDataset,
+    its tiles, with labels and cell_ids one per cell).
     """
     # The order to visit the rows in: random, like sample(n) in R, or 0, 1, 2...
     # like seq_len(n). The random order is redrawn every epoch from torch's

@@ -1,4 +1,5 @@
-"""Tests for edf_dnn.models: the MLPs and the patch CNNs return one logit per sample and are found by name.
+"""Tests for edf_dnn.models: the MLPs and the patch CNNs return one logit per sample, the U-Net one per
+cell of its tile; all are found by name.
 
 Run with:  pixi run test
 """
@@ -12,6 +13,7 @@ from edf_dnn.data.batching import PatchDataset, batch_loader, table_to_grid
 from edf_dnn.models import get_architecture
 from edf_dnn.models.cnn import CentreContextCNN, PatchCNN
 from edf_dnn.models.mlp import FeedforwardSingle, FeedforwardTapered, FeedforwardTwo
+from edf_dnn.models.unet import UNet
 from edf_dnn.train.loop import predict_probabilities, train_one_epoch
 
 
@@ -244,3 +246,73 @@ def test_cnns_refuse_patches_of_the_wrong_size(architecture):
     with pytest.raises(ValueError, match="built for 9 x 9"):
         model(torch.zeros(2, 26, 10, 10))
     assert model(torch.zeros(2, 26, 9, 9)).shape == (2, 1)
+
+
+# ---------------------------------------------------------------------------
+# The U-Net
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("side", [16, 32, 64])
+def test_unet_gives_one_logit_per_cell_of_the_tile(side):
+    # The constructor run.py relies on: (input_channels, base_maps, dropout)
+    model = UNet(input_channels=3, base_maps=4, dropout=0.1)
+
+    logits = model(torch.rand(2, 3, side, side))   # 2 tiles, 3 channels
+
+    assert logits.shape == (2, 1, side, side)
+
+
+def test_unet_has_the_prototype_s_weights():
+    # 90 channels (89 variables + valid): the counts in NOTES 2026-12-22 and
+    # reprex_unet_layers.py; one too many or too few layers would change them
+    assert sum(weight.numel() for weight in UNet(90, 16, 0.1).parameters()) == 463_713
+    assert sum(weight.numel() for weight in UNet(90, 32, 0.1).parameters()) == 1_824_449
+    assert get_architecture("UNet") is UNet
+
+
+@pytest.mark.parametrize("shape", [(36, 36), (32, 16)])
+def test_unet_refuses_tiles_it_cannot_halve_three_times(shape):
+    # 36 / 8 is not whole, so the upsampled maps would not line up with the
+    # kept ones; tiles are square
+    with pytest.raises(ValueError, match="divides by 8"):
+        UNet(3, 4, 0.0)(torch.rand(2, 3, *shape))
+
+
+def test_unet_cell_sees_its_neighbourhood_and_its_own_values():
+    # One cell's logit changes when cells 20 away change (the poolings reach
+    # that far; PatchCNN at patch 9 sees 4), and when its own value changes.
+    # Untrained, the network passes only a faint signal that far (about
+    # 1e-7), so the test asks for any change at all, not a large one
+    torch.manual_seed(1984)
+    model = UNet(1, 4, 0.0).eval()
+    tiles = torch.rand(1, 1, 64, 64)
+    far_away, own = tiles.clone(), tiles.clone()
+    far_away[0, 0, 32:36, 52:56] = 5.0      # a block, so max pooling can't hide it
+    own[0, 0, 32, 32] = 5.0
+
+    def cell(tile):
+        return model(tile)[0, 0, 32, 32]
+
+    assert cell(far_away) != cell(tiles)
+    assert cell(own) != cell(tiles)
+
+
+def test_unet_stacks_each_level_s_maps_onto_the_decoder_s():
+    # The skip connections: what each level computed on the way down is
+    # stacked, unchanged, behind the upsampled maps going into that level's
+    # merge on the way up. Hooks record each layer's output as the tile
+    # passes through (register_forward_hook: a function PyTorch calls after
+    # the layer runs)
+    torch.manual_seed(1984)
+    model = UNet(3, 4, 0.0).eval()
+    went_down, merged_in = [], []
+    for block in model.down:
+        block.register_forward_hook(lambda layer, inputs, output: went_down.append(output))
+    for block in model.merge:
+        block.register_forward_hook(lambda layer, inputs, output: merged_in.append(inputs[0]))
+
+    model(torch.rand(2, 3, 32, 32))
+
+    # Merges run deepest first: merge 1 gets level 3's maps, merge 3 level 1's
+    for merge_input, kept in zip(merged_in, reversed(went_down)):
+        assert merge_input.shape[1] == 2 * kept.shape[1]
+        assert torch.equal(merge_input[:, kept.shape[1]:], kept)
