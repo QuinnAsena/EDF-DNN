@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from edf_dnn.data.blocks import (assign_block_folds, assign_blocks, distance_to_training_km,
-                                 hold_out_test_blocks)
+                                 hold_out_named_blocks, hold_out_test_blocks)
 
 # 10,000 pixels in terra's cell order (row by row from the top-left corner),
 # with pixel centres in metres like the real grid
@@ -89,6 +89,38 @@ def test_test_blocks_follow_the_seed():
     _, other = hold_out_test_blocks(GRID, "burned01", test_fraction=0.1, seed=1985)
     assert first["cell_id"].tolist() == again["cell_id"].tolist()
     assert set(first["block_id"]) != set(other["block_id"])
+
+
+def test_named_test_blocks_are_held_out_whole():
+    # GRID's 10 km blocks: column x // 10 km (0 to 9, west to east), row
+    # y // 10 km (0 to 9, south to north). Two of them named
+    pool, test = hold_out_named_blocks(GRID, 10, [[0, 0], [3, 7]])
+
+    # Their 200 pixels, every one of them, and nothing else
+    columns, rows = GRID["x"] // 10_000, GRID["y"] // 10_000
+    wanted = ((columns == 0) & (rows == 0)) | ((columns == 3) & (rows == 7))
+    assert test["cell_id"].tolist() == GRID.loc[wanted, "cell_id"].tolist()
+    assert len(test) == 200 and len(pool) + len(test) == len(GRID)
+    # Whole blocks (GRID's hand-numbered ids say the same), in map order
+    assert set(pool["block_id"]).isdisjoint(test["block_id"])
+    assert pool["cell_id"].is_monotonic_increasing and test["cell_id"].is_monotonic_increasing
+
+
+def test_named_test_blocks_stay_put_when_a_few_pixels_change():
+    # Dealt, the test set depends on every block's counts; named, a changed
+    # label elsewhere leaves it alone
+    _, test = hold_out_named_blocks(GRID, 10, [[0, 0], [3, 7]])
+    changed = GRID.copy()
+    changed.loc[changed.index[-5:], "burned01"] = 1 - changed.loc[changed.index[-5:], "burned01"]
+
+    _, test_again = hold_out_named_blocks(changed, 10, [[0, 0], [3, 7]])
+
+    assert test_again["cell_id"].tolist() == test["cell_id"].tolist()
+
+
+def test_a_named_test_block_without_pixels_is_refused():
+    with pytest.raises(ValueError, match=r"\(12, 0\)"):
+        hold_out_named_blocks(GRID, 10, [[0, 0], [12, 0]])
 
 
 def test_every_pixel_gets_one_fold_and_blocks_stay_whole():

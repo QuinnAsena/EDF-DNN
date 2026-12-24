@@ -214,6 +214,20 @@ def test_splits_are_whole_blocks_in_test_folds_and_halves():
         assert (one_repeat.groupby("block_id")[["fold", "half"]].nunique() == 1).all().all()
 
 
+def test_named_test_blocks_replace_the_dealt_test_set():
+    # make_pixels' 2 km blocks: column x // 2 km and row y // 2 km, 0 to 9
+    pixels = make_pixels()
+    named = {**FOLD_DATA, "test_blocks": [[0, 0], [4, 5], [9, 9]]}
+
+    pool, test, folds = make_splits(pixels, named)
+
+    # The three blocks of 4 pixels, and the rest dealt into folds as before
+    assert len(test) == 12
+    assert set(zip(test["x"] // 2000, test["y"] // 2000)) == {(0, 0), (4, 5), (9, 9)}
+    assert sorted([*pool["cell_id"], *test["cell_id"]]) == pixels["cell_id"].tolist()
+    assert sorted(folds.loc[folds["repeat"] == 1, "cell_id"]) == sorted(pool["cell_id"])
+
+
 def test_repeats_deal_shifted_blocks_and_keep_the_test_set():
     pixels = make_pixels()
 

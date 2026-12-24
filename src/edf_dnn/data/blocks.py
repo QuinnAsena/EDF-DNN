@@ -4,6 +4,7 @@ Contents
 --------
 - assign_blocks          : the id of the square block each pixel falls in.
 - hold_out_test_blocks   : split off a test set of whole blocks, scored once at the end.
+- hold_out_named_blocks  : the same, with the test blocks named (data.yaml's test_blocks).
 - assign_block_folds     : give every pool pixel a fold number, whole blocks at a time.
 - distance_to_training_km: distance from each pixel to its nearest training pixel.
 
@@ -93,6 +94,37 @@ def hold_out_test_blocks(table, target, test_fraction, seed):
         splitter.split(table, table[target], groups=table["block_id"]))
     # split() returns positions in increasing order, so map order is kept
     return table.iloc[pool_positions], table.iloc[test_positions]
+
+
+def hold_out_named_blocks(table, block_size_km, test_blocks):
+    """Split pixels into a training pool and a test set made of the listed blocks.
+
+    test_blocks are [column, row] pairs on the unshifted block grid: column
+    x // block size and row y // block size, in metres, the blocks
+    assign_blocks gives with offset 0. Dealing the blocks
+    (hold_out_test_blocks) depends on every block's pixel counts, so a few
+    pixels more can hand the test set to another group of blocks (the table
+    of 2026-12-23: NOTES 2026-12-23); named, the test set stays the same
+    place whatever the table.
+
+    Returns
+    -------
+    (pool, test): two pixel tables, each in the original (map) row order
+
+    Refuses (ValueError) a listed block with no pixels: a typo, or a table
+    that doesn't cover it.
+    """
+    block_size_m = block_size_km * 1000
+    columns = (table["x"] // block_size_m).astype(int)
+    rows = (table["y"] // block_size_m).astype(int)
+    listed = {(int(column), int(row)) for column, row in test_blocks}
+    # Each pixel's (column, row) pair looked up in the list, like
+    # paste(column, row) %in% listed in R
+    in_test = pd.MultiIndex.from_arrays([columns, rows]).isin(listed)
+    empty = listed - set(zip(columns[in_test], rows[in_test]))
+    if empty:
+        raise ValueError(f"test_blocks with no pixels: {sorted(empty)}")
+    return table[~in_test], table[in_test]
 
 
 def assign_block_folds(table, target, n_folds, seed):

@@ -194,6 +194,17 @@ variables:
 # her test set and folds 2-5 a 4-fold cross-validation (the user, 2026-12-16;
 # NOTES 2026-12-16)
 test_fraction: 0.2    # held-out test set; scored once at the very end
+# The test set: these 14 blocks, [column, row] on the unshifted block grid
+# (x // 200 km, y // 200 km, in metres). They are the blocks test_fraction
+# and the seed dealt from the table of 2026-12-10 (262,251 pixels, 17.6%
+# burned), named here because dealing again can hand the test set to
+# another group of blocks after a change of a few pixels: the table of
+# 2026-12-23 (5 more pixels in one block) handed it the old fold 1, a place
+# every comparison so far validated on. Named, the test set stays the place
+# scored only on final models, and the folds and halves come out exactly as
+# before (NOTES 2026-12-23). Without test_blocks, the blocks are dealt
+test_blocks: [[-12, 19], [-11, 18], [-10, 16], [-9, 9], [-9, 14], [-9, 15], [-9, 17],
+              [-8, 12], [-8, 16], [-7, 11], [-6, 8], [-5, 9], [-5, 10], [-3, 11]]
 n_folds: 4            # cross-validation folds of what's left (the pool): each validates once
 random_seed: 1984
 

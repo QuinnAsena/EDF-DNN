@@ -94,7 +94,7 @@ from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import PatchDataset, TileDataset, batch_loader, table_to_grid, table_to_tensors
 from edf_dnn.data.blocks import (assign_block_folds, assign_blocks, distance_to_training_km,
-                                 hold_out_test_blocks)
+                                 hold_out_named_blocks, hold_out_test_blocks)
 from edf_dnn.data.grid import read_pixel_table
 from edf_dnn.data.normalise import save_scaler
 from edf_dnn.data.source import REPO_ROOT, describe_file, historical_table_path
@@ -247,6 +247,10 @@ def deal_folds(pool, data):
 def make_splits(historical_data, data):
     """Step (a): the test set of whole blocks; the rest, the pool, dealt into folds and halves.
 
+    The test set is data.yaml's test_blocks where it lists them (so it stays
+    the same place when the table changes), and otherwise dealt
+    (test_fraction).
+
     With n_repeats > 1 the pool is dealt again on shifted block grids:
     repeat r shifts the grid by (r - 1) x block_size_km / n_repeats in x and
     y, so its blocks, folds and halves are new. Repeat 1 is the unshifted
@@ -260,7 +264,10 @@ def make_splits(historical_data, data):
     """
     target, seed, block_size_km = data["target"], data["random_seed"], data["block_size_km"]
     with_blocks = historical_data.assign(block_id=assign_blocks(historical_data, block_size_km))
-    pool, test = hold_out_test_blocks(with_blocks, target, data["test_fraction"], seed)
+    if data.get("test_blocks"):
+        pool, test = hold_out_named_blocks(with_blocks, block_size_km, data["test_blocks"])
+    else:
+        pool, test = hold_out_test_blocks(with_blocks, target, data["test_fraction"], seed)
 
     folds = []
     for repeat in range(1, data["n_repeats"] + 1):

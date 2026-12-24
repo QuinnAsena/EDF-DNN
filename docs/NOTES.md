@@ -2947,3 +2947,27 @@ the results), to be updated with the new runs' results; two of the user's
 old walkthroughs (`manual_zone/scratch/verify_grid.py`,
 `verify_read_pixel_table.py`) read `Slope`, `Elevation` and `NA_L3NAME`,
 so they now run only on the old table.
+
+**The test set moved, and is now named (2026-12-23, evening).** The rerun
+queue started from c0543e7 and was stopped after 3 trainings: step (a)
+printed a test set of 255,962 pixels (15.6% burned), which was the old
+repeat 1, fold 1, while the old test set (262,251 pixels in 14 blocks,
+17.6% burned) had become fold 1. The 5 new pixels add 5 unburned pixels to
+one block, (-14, 20) on the west coast, and no new block. But
+`hold_out_test_blocks` (StratifiedGroupKFold) sorts the blocks by their
+pixel counts and deals them greedily, so that block moved in the order and
+the same five groups of blocks came out in a different order, another one
+first. Accepting it would have made the test set the place every
+development comparison validated on (the scratch experiments and the U-Net
+checks used repeat 1's folds), and turned the old test set into training
+data.
+
+So `data.yaml` now names the test set: `test_blocks`, the 14 blocks as
+[column, row] on the unshifted 200 km grid, and `make_splits` takes them
+when listed (`hold_out_named_blocks` in `data/blocks.py`; dealt as before
+when not). Checked on the new table with run.py's own `make_splits`: the
+test set is the old one, cell for cell, and every pool pixel keeps its old
+fold, half and distance in all three repeats (the 5 new pixels join the
+pool: folds 2, 1 and 4 in repeats 1-3). Three new tests in
+`test_blocks.py` and one in `test_run.py`. A future table (her PCA, say)
+keeps this test set too, as long as it covers those blocks.
