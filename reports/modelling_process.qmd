@@ -14,7 +14,8 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 "After cross-validation" is run.py's final step. Numbers: the historical table of 2026-12-10, data.yaml of 2026-12-16
 (89 variables, test_fraction 0.2, 4 folds, 200 km blocks), unless marked. Updated 2026-12-26 for the
 table of 2026-12-23 (99 variables: topography summarised over each cell; 5 more pixels; the same test
-blocks, now named in data.yaml) and the runs of 2026-12-25.
+blocks, now named in data.yaml) and the runs of 2026-12-25. 2026-12-28: "Calibration" and "From
+probabilities to maps" added.
 -->
 
 ## Overview
@@ -385,6 +386,127 @@ may change); or a fitted calibration (above).
 - van den Goorbergh, van Smeden, Timmerman & Van Calster (2022). The harm of
   class imbalance corrections for risk prediction models. *JAMIA* 29(9):
   1525–1534. [PMC](https://pmc.ncbi.nlm.nih.gov/articles/PMC9382395)
+
+## From probabilities to maps
+
+**In short:** the map to keep is the calibrated probability itself. The
+other answers (risk classes, an expected number of burned cells, a yes/no
+map, a change map) are read off it, and which one to show depends on the
+question. A threshold is a choice about how the map is used, not about the
+model.
+
+**What the probability means.** For each 1.2 km cell: the chance that more
+than half of it burns within a 15-year period like 2010–2024, given its
+drivers. For a future map: the same chance under the future drivers.
+Calibration (above) is what makes the number mean this. The correction
+undoes how the training pixels were sampled, so the same correction applies
+to the future maps; it doesn't need the future burned share.
+
+**Why map the probability itself**
+
+- It keeps all the information. A yes/no map at 0.2 puts a cell at 0.21
+  with one at 0.9, and splits it from one at 0.19.
+- It adds up. The sum of the probabilities is the number of cells expected
+  to burn. On half 2 of the 12 folds (calibrated ensembles) that sum is 0.91
+  (FeedforwardTwo), 0.96 (CNN) and 1.05 (U-Net) times the number that
+  burned. A yes/no map counts every flagged cell as burned, so its total
+  depends on the threshold.
+- It is the standard product in wildfire risk assessment: burn probability
+  is the likelihood part of risk, later combined with fire intensity and
+  with what is at stake (Finney 2005; Scott et al. 2013).
+- A threshold builds in a judgement about costs (how bad is a missed burn
+  compared with a false alarm?). That judgement belongs to whoever uses the
+  map, not to the model.
+
+**Answers read off the one probability map**
+
+| Question | View of the map | Note |
+|---|---|---|
+| How likely is a burn here? | the probability, on a continuous colour scale | the main map |
+| How many cells burn in a region? | the sum of the probabilities | no threshold; × 1.44 km² for their area |
+| How does this cell compare with the average? | relative risk: probability ÷ the burned share (16.6%) | 2 = twice the average cell |
+| Where is the risk highest? | the top 10% or 20% of cells | a ranking: flags the same share of cells in any climate |
+| Which cells are at high risk? | fixed probability classes, e.g. < 5%, 5–15%, 15–30%, > 30% | the limits are a choice; fixed limits show change |
+| Burned or not? | a yes/no map at a threshold (below) | only for a stated use |
+| How does the risk change? | future minus historical probability, or their ratio | the same models and correction for both |
+
+**For future maps: absolute, not relative.** A rule that flags a fixed
+share of the cells (the top 10%) flags the same area whatever the climate,
+so it hides an overall rise in risk. Fixed probability classes, and a
+threshold chosen once on the historical validation pixels and then kept,
+let the high-risk area grow or shrink with the drivers. Rankings suit
+"where first?" within one period; fixed limits suit "how much is changing?".
+
+**Thresholds, if a yes/no map is wanted.** A threshold changes nothing in
+training or in the probability map; it is chosen afterwards from the saved
+validation predictions. The usual rules (compared for species distribution
+models by Liu et al. 2005 and Freeman & Moisen 2008):
+
+1. **0.5, more likely than not.** Flags few cells, because calibrated
+   probabilities rarely pass 0.5 when 17% of cells burn.
+2. **As many as burned (prevalence):** flag the riskiest cells until their
+   number equals the number that burned. The flagged area is right; which
+   cells, only partly.
+3. **Maximum TSS** (true skill statistic: recall + specificity − 1; Allouche
+   et al. 2006). For calibrated probabilities it lands near the burned
+   share. It catches most burned cells and flags many unburned ones.
+4. **Cost ratio:** if a missed burn costs c times a false alarm, flag cells
+   with p > 1 / (1 + c) (Elkan 2001). This only works with calibrated
+   probabilities; c = 4 gives 0.2.
+
+Chosen on half 1 (all 12 folds pooled), scored on half 2 (16.7% burned),
+calibrated CNN ensemble:
+
+| Rule | Threshold | Cells flagged | Burned cells caught (recall) | Flagged cells that burned (precision) | TSS |
+|---|---|---|---|---|---|
+| 0.5 | 0.500 | 9% | 28% | 54% | 0.23 |
+| As many as burned | 0.336 | 16% | 45% | 46% | 0.34 |
+| Maximum TSS | 0.135 | 36% | 72% | 34% | 0.44 |
+| Cost ratio 4 | 0.200 | 27% | 62% | 38% | 0.42 |
+
+- No rule is right in general: each trades missed burns against false
+  alarms. Maximum TSS and cost ratio 4 catch most burned cells but flag a
+  quarter to a third of the map, about two thirds of it falsely.
+- Flagging as many cells as burned catches 42–45% of the burned cells for
+  all three model families, close to the colleague's XGBoost on her test
+  set (41%). How many burned cells can be caught at a given flagged area
+  is set by the information in the drivers more than by the model.
+- FeedforwardTwo and the U-Net are within 0.04 of the CNN's TSS on rules 2
+  to 4. At 0.5 they flag only 5–6% of cells and catch 17–19%.
+- For the maps: the probability map, plus at most one or two yes/no
+  versions with the rule stated. The rule, or the cost ratio, is for the
+  users of the map to choose (the colleague, EDF).
+
+**Caveats**
+
+- Above about 0.4 the probabilities run high (see "Calibration": the CNN's
+  0.75 bin burned 61%). The top class means "highest risk" rather than its
+  face value.
+- The 60 models' spread for each cell can be mapped beside their mean. It
+  shows where the models disagree, not all the uncertainty: the future
+  climate drivers carry their own.
+- Code: `manual_zone/scratch/thresholds_check.py` (validation pixels only;
+  writes `runs/scratch_thresholds/thresholds.csv`).
+
+**References** (Elkan 2001: see "Calibration")
+
+- Allouche, Tsoar & Kadmon (2006). Assessing the accuracy of species
+  distribution models: prevalence, kappa and the true skill statistic
+  (TSS). *Journal of Applied Ecology* 43(6): 1223–1232.
+  [DOI](https://doi.org/10.1111/j.1365-2664.2006.01214.x)
+- Finney (2005). The challenge of quantitative risk analysis for wildland
+  fire. *Forest Ecology and Management* 211(1–2): 97–108.
+  [DOI](https://doi.org/10.1016/j.foreco.2005.02.010)
+- Freeman & Moisen (2008). A comparison of the performance of threshold
+  criteria for binary classification in terms of predicted prevalence and
+  kappa. *Ecological Modelling* 217(1–2): 48–58.
+  [Treesearch](https://research.fs.usda.gov/treesearch/30644)
+- Liu, Berry, Dawson & Pearson (2005). Selecting thresholds of occurrence in
+  the prediction of species distributions. *Ecography* 28(3): 385–393.
+  [DOI](https://doi.org/10.1111/j.0906-7590.2005.03957.x)
+- Scott, Thompson & Calkin (2013). A wildfire risk assessment framework for
+  land and resource management. USDA Forest Service, RMRS-GTR-315.
+  [DOI](https://doi.org/10.2737/rmrs-gtr-315)
 
 ## The U-Net
 

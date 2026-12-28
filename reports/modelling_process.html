@@ -56,6 +56,7 @@ ul.task-list li input[type="checkbox"] {
   <li><a href="#what-cross-validation-produces" id="toc-what-cross-validation-produces" class="nav-link" data-scroll-target="#what-cross-validation-produces">What cross-validation produces</a></li>
   <li><a href="#after-cross-validation" id="toc-after-cross-validation" class="nav-link" data-scroll-target="#after-cross-validation">After cross-validation</a></li>
   <li><a href="#calibration" id="toc-calibration" class="nav-link" data-scroll-target="#calibration">Calibration</a></li>
+  <li><a href="#from-probabilities-to-maps" id="toc-from-probabilities-to-maps" class="nav-link" data-scroll-target="#from-probabilities-to-maps">From probabilities to maps</a></li>
   <li><a href="#the-u-net" id="toc-the-u-net" class="nav-link" data-scroll-target="#the-u-net">The U-Net</a></li>
   </ul>
 </nav>
@@ -95,7 +96,8 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 "After cross-validation" is run.py's final step. Numbers: the historical table of 2026-12-10, data.yaml of 2026-12-16
 (89 variables, test_fraction 0.2, 4 folds, 200 km blocks), unless marked. Updated 2026-12-26 for the
 table of 2026-12-23 (99 variables: topography summarised over each cell; 5 more pixels; the same test
-blocks, now named in data.yaml) and the runs of 2026-12-25.
+blocks, now named in data.yaml) and the runs of 2026-12-25. 2026-12-28: "Calibration" and "From
+probabilities to maps" added.
 -->
 <section id="overview" class="level2">
 <h2 class="anchored" data-anchor-id="overview">Overview</h2>
@@ -414,6 +416,153 @@ blocks, now named in data.yaml) and the runs of 2026-12-25.
 <li>Prentice &amp; Pyke (1979). Logistic disease incidence models and case-control studies. <em>Biometrika</em> 66(3): 403–411.</li>
 <li>Saerens, Latinne &amp; Decaestecker (2002). Adjusting the outputs of a classifier to new a priori probabilities: a simple procedure. <em>Neural Computation</em> 14(1): 21–41. <a href="https://dipot.ulb.ac.be/dspace/bitstream/2013/68391/1/Decaestecker_NeuralComp02.pdf">ULB</a></li>
 <li>van den Goorbergh, van Smeden, Timmerman &amp; Van Calster (2022). The harm of class imbalance corrections for risk prediction models. <em>JAMIA</em> 29(9): 1525–1534. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9382395">PMC</a></li>
+</ul>
+</section>
+<section id="from-probabilities-to-maps" class="level2">
+<h2 class="anchored" data-anchor-id="from-probabilities-to-maps">From probabilities to maps</h2>
+<p><strong>In short:</strong> the map to keep is the calibrated probability itself. The other answers (risk classes, an expected number of burned cells, a yes/no map, a change map) are read off it, and which one to show depends on the question. A threshold is a choice about how the map is used, not about the model.</p>
+<p><strong>What the probability means.</strong> For each 1.2 km cell: the chance that more than half of it burns within a 15-year period like 2010–2024, given its drivers. For a future map: the same chance under the future drivers. Calibration (above) is what makes the number mean this. The correction undoes how the training pixels were sampled, so the same correction applies to the future maps; it doesn’t need the future burned share.</p>
+<p><strong>Why map the probability itself</strong></p>
+<ul>
+<li>It keeps all the information. A yes/no map at 0.2 puts a cell at 0.21 with one at 0.9, and splits it from one at 0.19.</li>
+<li>It adds up. The sum of the probabilities is the number of cells expected to burn. On half 2 of the 12 folds (calibrated ensembles) that sum is 0.91 (FeedforwardTwo), 0.96 (CNN) and 1.05 (U-Net) times the number that burned. A yes/no map counts every flagged cell as burned, so its total depends on the threshold.</li>
+<li>It is the standard product in wildfire risk assessment: burn probability is the likelihood part of risk, later combined with fire intensity and with what is at stake (Finney 2005; Scott et al.&nbsp;2013).</li>
+<li>A threshold builds in a judgement about costs (how bad is a missed burn compared with a false alarm?). That judgement belongs to whoever uses the map, not to the model.</li>
+</ul>
+<p><strong>Answers read off the one probability map</strong></p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Question</th>
+<th>View of the map</th>
+<th>Note</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>How likely is a burn here?</td>
+<td>the probability, on a continuous colour scale</td>
+<td>the main map</td>
+</tr>
+<tr class="even">
+<td>How many cells burn in a region?</td>
+<td>the sum of the probabilities</td>
+<td>no threshold; × 1.44 km² for their area</td>
+</tr>
+<tr class="odd">
+<td>How does this cell compare with the average?</td>
+<td>relative risk: probability ÷ the burned share (16.6%)</td>
+<td>2 = twice the average cell</td>
+</tr>
+<tr class="even">
+<td>Where is the risk highest?</td>
+<td>the top 10% or 20% of cells</td>
+<td>a ranking: flags the same share of cells in any climate</td>
+</tr>
+<tr class="odd">
+<td>Which cells are at high risk?</td>
+<td>fixed probability classes, e.g.&nbsp;&lt; 5%, 5–15%, 15–30%, &gt; 30%</td>
+<td>the limits are a choice; fixed limits show change</td>
+</tr>
+<tr class="even">
+<td>Burned or not?</td>
+<td>a yes/no map at a threshold (below)</td>
+<td>only for a stated use</td>
+</tr>
+<tr class="odd">
+<td>How does the risk change?</td>
+<td>future minus historical probability, or their ratio</td>
+<td>the same models and correction for both</td>
+</tr>
+</tbody>
+</table>
+<p><strong>For future maps: absolute, not relative.</strong> A rule that flags a fixed share of the cells (the top 10%) flags the same area whatever the climate, so it hides an overall rise in risk. Fixed probability classes, and a threshold chosen once on the historical validation pixels and then kept, let the high-risk area grow or shrink with the drivers. Rankings suit “where first?” within one period; fixed limits suit “how much is changing?”.</p>
+<p><strong>Thresholds, if a yes/no map is wanted.</strong> A threshold changes nothing in training or in the probability map; it is chosen afterwards from the saved validation predictions. The usual rules (compared for species distribution models by Liu et al.&nbsp;2005 and Freeman &amp; Moisen 2008):</p>
+<ol type="1">
+<li><strong>0.5, more likely than not.</strong> Flags few cells, because calibrated probabilities rarely pass 0.5 when 17% of cells burn.</li>
+<li><strong>As many as burned (prevalence):</strong> flag the riskiest cells until their number equals the number that burned. The flagged area is right; which cells, only partly.</li>
+<li><strong>Maximum TSS</strong> (true skill statistic: recall + specificity − 1; Allouche et al.&nbsp;2006). For calibrated probabilities it lands near the burned share. It catches most burned cells and flags many unburned ones.</li>
+<li><strong>Cost ratio:</strong> if a missed burn costs c times a false alarm, flag cells with p &gt; 1 / (1 + c) (Elkan 2001). This only works with calibrated probabilities; c = 4 gives 0.2.</li>
+</ol>
+<p>Chosen on half 1 (all 12 folds pooled), scored on half 2 (16.7% burned), calibrated CNN ensemble:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+<col style="width: 16%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Rule</th>
+<th>Threshold</th>
+<th>Cells flagged</th>
+<th>Burned cells caught (recall)</th>
+<th>Flagged cells that burned (precision)</th>
+<th>TSS</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>0.5</td>
+<td>0.500</td>
+<td>9%</td>
+<td>28%</td>
+<td>54%</td>
+<td>0.23</td>
+</tr>
+<tr class="even">
+<td>As many as burned</td>
+<td>0.336</td>
+<td>16%</td>
+<td>45%</td>
+<td>46%</td>
+<td>0.34</td>
+</tr>
+<tr class="odd">
+<td>Maximum TSS</td>
+<td>0.135</td>
+<td>36%</td>
+<td>72%</td>
+<td>34%</td>
+<td>0.44</td>
+</tr>
+<tr class="even">
+<td>Cost ratio 4</td>
+<td>0.200</td>
+<td>27%</td>
+<td>62%</td>
+<td>38%</td>
+<td>0.42</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>No rule is right in general: each trades missed burns against false alarms. Maximum TSS and cost ratio 4 catch most burned cells but flag a quarter to a third of the map, about two thirds of it falsely.</li>
+<li>Flagging as many cells as burned catches 42–45% of the burned cells for all three model families, close to the colleague’s XGBoost on her test set (41%). How many burned cells can be caught at a given flagged area is set by the information in the drivers more than by the model.</li>
+<li>FeedforwardTwo and the U-Net are within 0.04 of the CNN’s TSS on rules 2 to 4. At 0.5 they flag only 5–6% of cells and catch 17–19%.</li>
+<li>For the maps: the probability map, plus at most one or two yes/no versions with the rule stated. The rule, or the cost ratio, is for the users of the map to choose (the colleague, EDF).</li>
+</ul>
+<p><strong>Caveats</strong></p>
+<ul>
+<li>Above about 0.4 the probabilities run high (see “Calibration”: the CNN’s 0.75 bin burned 61%). The top class means “highest risk” rather than its face value.</li>
+<li>The 60 models’ spread for each cell can be mapped beside their mean. It shows where the models disagree, not all the uncertainty: the future climate drivers carry their own.</li>
+<li>Code: <code>manual_zone/scratch/thresholds_check.py</code> (validation pixels only; writes <code>runs/scratch_thresholds/thresholds.csv</code>).</li>
+</ul>
+<p><strong>References</strong> (Elkan 2001: see “Calibration”)</p>
+<ul>
+<li>Allouche, Tsoar &amp; Kadmon (2006). Assessing the accuracy of species distribution models: prevalence, kappa and the true skill statistic (TSS). <em>Journal of Applied Ecology</em> 43(6): 1223–1232. <a href="https://doi.org/10.1111/j.1365-2664.2006.01214.x">DOI</a></li>
+<li>Finney (2005). The challenge of quantitative risk analysis for wildland fire. <em>Forest Ecology and Management</em> 211(1–2): 97–108. <a href="https://doi.org/10.1016/j.foreco.2005.02.010">DOI</a></li>
+<li>Freeman &amp; Moisen (2008). A comparison of the performance of threshold criteria for binary classification in terms of predicted prevalence and kappa. <em>Ecological Modelling</em> 217(1–2): 48–58. <a href="https://research.fs.usda.gov/treesearch/30644">Treesearch</a></li>
+<li>Liu, Berry, Dawson &amp; Pearson (2005). Selecting thresholds of occurrence in the prediction of species distributions. <em>Ecography</em> 28(3): 385–393. <a href="https://doi.org/10.1111/j.0906-7590.2005.03957.x">DOI</a></li>
+<li>Scott, Thompson &amp; Calkin (2013). A wildfire risk assessment framework for land and resource management. USDA Forest Service, RMRS-GTR-315. <a href="https://doi.org/10.2737/rmrs-gtr-315">DOI</a></li>
 </ul>
 </section>
 <section id="the-u-net" class="level2">

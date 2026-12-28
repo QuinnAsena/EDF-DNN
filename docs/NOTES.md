@@ -3097,12 +3097,20 @@ calibration, above). 262 tests pass.
   map is the main product). On the calibrated CNN ensemble, chosen on half
   1 (all folds pooled) and scored on half 2 (16.7% burned): 0.5 flags 9%
   of pixels and catches 28% of the burned ones (TSS 0.23); flagging as many
-  as burned (t = 0.34) flags 16% and catches 45% (0.35); maximum TSS (t =
+  as burned (t = 0.34) flags 16% and catches 45% (0.34); maximum TSS (t =
   0.14, near the burned share, as expected for calibrated probabilities)
   flags 36% and catches 72% (0.44); a cost ratio of 4 (t = 0.2) flags 27%
   and catches 62% (0.42). The U-Net and FeedforwardTwo are within a few
   points. References: Liu et al. 2005 (Ecography 28: 385-393), Freeman &
   Moisen 2008 (Ecological Modelling 217: 48-58), Elkan 2001.
+- *Maps (the user: burn-risk maps are wanted):* the calibrated probability
+  is the main map; thresholds give optional yes/no versions. Written up in
+  `modelling_process.qmd`, "From probabilities to maps", with
+  `manual_zone/scratch/thresholds_check.py` (validation pixels only). New
+  there: the summed calibrated probabilities give 0.91 (FeedforwardTwo),
+  0.96 (CNN) and 1.05 (U-Net) times the number of burned cells on half 2;
+  and for future maps, a share-of-cells rule (top 10%) would hide an
+  overall rise in risk, so classes and thresholds stay fixed.
 - *Why balance at all:* the MLPs and the CNN followed the colleague's 1:1
   design (her XGBoost), and a balanced epoch is 3 times cheaper. The U-Net
   can't drop pixels from a tile, and its weighting and masking options
