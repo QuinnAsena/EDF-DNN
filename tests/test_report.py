@@ -10,6 +10,7 @@ import matplotlib
 
 matplotlib.use("Agg")   # draw without a screen
 
+import os
 import shutil
 
 import matplotlib.pyplot as plt
@@ -20,12 +21,15 @@ from matplotlib.figure import Figure
 
 from edf_dnn.report import figures, sections
 from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibrated_ensemble, calibration_table,
-                                 chosen_fold_scores, chosen_setting, has_ensemble, load_experiment,
+                                 chosen_fold_scores, chosen_setting, chosen_threshold, has_ensemble, load_experiment,
+                                 out_of_fold_predictions, threshold_rules_table,
                                  paired_differences, trained_downsampled, training_burned_shares,
                                  confusion_counts, explored_burned_percent, fold_table, metric_table,
                                  no_skill_scores, ranked_settings, read_glossary, repeat_offsets_km, run_record,
                                  run_status, same_data_file, same_split, threshold_sweep)
+from edf_dnn.train.calibration import undo_downsampling
 from edf_dnn.train.metrics import compute_metrics
+from edf_dnn.train.thresholds import OUTCOMES, threshold_rules
 
 NAME = "mlp_single"      # a real experiment config, so hyperparameters and expected counts are real
 SETTINGS = [{"setting": 1, "dropout": 0.1, "hidden_size": 128, "learning_rate": 0.001},
@@ -467,6 +471,99 @@ def test_calibration_corrects_each_fold_with_its_own_training_share(tmp_path, ca
     assert (f"{cross_validation['mean_probability']:.3f} → {cross_validation['mean_probability_corrected']:.3f} "
             f"({cross_validation['burned_share']:.3f})") in printed
     assert "fixed (trained 1:1)" in printed and "ensemble not finished yet" in printed
+
+
+
+def test_out_of_fold_predictions_average_the_starts_and_correct_each_round(tmp_path):
+    run_dir = make_run_folder(tmp_path)
+    add_ensemble(run_dir)
+    pixels = out_of_fold_predictions(NAME, runs_dir=tmp_path)
+    # Every pool pixel once in its repeat, with its half
+    assert len(pixels) == 1000 and pixels["cell_id"].is_unique
+    halves = pd.read_parquet(run_dir / "folds.parquet").set_index("cell_id")["half"]
+    assert (pixels.set_index("cell_id")["half"] == halves.loc[pixels["cell_id"]].to_numpy()).all()
+    # The ensemble: the mean of the two starts, pixel by pixel
+    predictions = pd.read_parquet(run_dir / "ensemble_predictions.parquet")
+    by_hand = predictions.groupby("cell_id")["probability"].mean()
+    assert pixels.set_index("cell_id")["probability"].sort_index().to_numpy() == pytest.approx(by_hand.to_numpy())
+    # Calibrated with each round's own training share: round 1 trains on fold 2, round 2 on fold 1
+    labels = predictions[predictions["start"] == 1].set_index("fold")["label"]
+    for fold, other in [(1, 2), (2, 1)]:
+        rows = pixels[pixels["fold"] == fold]
+        assert rows["calibrated"].to_numpy() == pytest.approx(
+            undo_downsampling(rows["probability"].to_numpy(), labels[other].mean()))
+    # A rewritten file is read again, not taken from the cache
+    predictions["probability"] = 0.5
+    predictions.to_parquet(run_dir / "ensemble_predictions.parquet")
+    modified = (run_dir / "ensemble_predictions.parquet").stat().st_mtime + 100
+    os.utime(run_dir / "ensemble_predictions.parquet", (modified, modified))
+    assert (out_of_fold_predictions(NAME, runs_dir=tmp_path)["probability"] == 0.5).all()
+
+
+def test_threshold_rules_table_chooses_on_half_1_and_scores_half_2(tmp_path):
+    run_dir = make_run_folder(tmp_path)
+    add_ensemble(run_dir)
+    pixels = out_of_fold_predictions(NAME, runs_dir=tmp_path)
+    half_1, half_2 = pixels[pixels["half"] == 1], pixels[pixels["half"] == 2]
+    table = threshold_rules_table(NAME, runs_dir=tmp_path)
+    pd.testing.assert_frame_equal(table, threshold_rules(half_1["label"], half_1["calibrated"], half_2["label"],
+                                                         half_2["calibrated"], cost_ratio=4))
+    thresholds = table.set_index("rule")["threshold"]
+    assert chosen_threshold(NAME, "maximum TSS", runs_dir=tmp_path) == thresholds["maximum TSS"]
+    assert chosen_threshold(NAME, "cost ratio", cost_ratio=4, runs_dir=tmp_path) == thresholds["cost ratio 4"]
+
+
+def test_maps_paint_each_cell_in_place_and_count_the_outcomes():
+    # A 5 x 4 grid, every cell with a value: 0 at the top left (cell 1) up to 1 at the bottom right (cell 20)
+    grid = {"cell_size_m": 1200, "x_first_column": 600, "y_top_row": 6000, "n_rows": 5, "n_columns": 4}
+    cell_ids = pd.Index(np.arange(1, 21), name="cell_id")
+    probabilities = pd.Series(np.linspace(0, 1, 20), index=cell_ids)
+
+    def drawn(figure):
+        return [axis.get_images()[0] for axis in figure.axes if axis.get_images()]
+
+    images = drawn(figures.probability_map({"a": probabilities, "b": probabilities}, grid))
+    assert len(images) == 2
+    assert images[0].get_array()[0, 0] == 0 and images[0].get_array()[4, 3] == 1
+    # Four panels as 2 x 2, classes, and a window in km
+    figure = figures.probability_map({name: probabilities for name in "abcd"}, grid, classes=(0.05, 0.15, 0.3),
+                                     window=(0, 3, 1, 6))
+    assert len(drawn(figure)) == 4 and figure.axes[0].get_xlim() == (0, 3)
+    assert len({round(axis.get_position().y0, 3) for axis in figure.axes if axis.get_images()}) == 2
+
+    # Outcomes: 3 caught, 1 missed, 2 false alarms, 14 correctly left out
+    names = ["caught"] * 3 + ["missed"] + ["false alarm"] * 2 + ["correctly left out"] * 14
+    figure = figures.outcome_map({"model": pd.Series(names, index=cell_ids)}, grid)
+    title = figure.axes[0].get_title(loc="left")
+    assert "caught 75% of the burned cells" in title and "flagged 25% of all cells" in title
+    # Each cell's colour code is its outcome's place in OUTCOMES
+    assert drawn(figure)[0].get_array()[0, 0] == OUTCOMES.index("caught")
+    assert len(drawn(figures.change_map({"change": probabilities - 0.5}, grid))) == 1
+    plt.close("all")
+
+
+def test_threshold_and_map_pieces_print(tmp_path, capsys, monkeypatch):
+    shown = []
+    monkeypatch.setattr(sections, "show", shown.append)
+    run_dir = make_run_folder(tmp_path)
+    copy_as_second_run(tmp_path)        # mlp_tapered: finished, but without an ensemble
+    add_ensemble(run_dir)
+    architecture = load_experiment(NAME)[0]["model"]["architecture"]
+
+    sections.print_threshold_rules([NAME, "mlp_tapered"], runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    assert "as many as burned" in printed and "cost ratio 4" in printed and "ensemble not finished yet" in printed
+    assert printed.count("<tr") == 6        # the header, 4 rules and the run still waiting
+
+    sections.print_probability_maps([NAME, "mlp_tapered"], runs_dir=tmp_path)
+    assert "not mapped: FeedforwardTapered" in capsys.readouterr().out
+    titles = [axis.get_title(loc="left") for axis in shown[-1].axes if axis.get_images()]
+    assert titles == ["burned 2010-2024", architecture]
+
+    sections.print_outcome_maps([NAME], rule="cost ratio", runs_dir=tmp_path)
+    assert '"cost ratio 4"' in capsys.readouterr().out
+    assert shown[-1].axes[0].get_title(loc="left").startswith(f"{architecture} (threshold 0.200)")
+    plt.close("all")
 
 
 def test_final_model_line_says_how_the_pool_was_balanced(tmp_path, capsys):

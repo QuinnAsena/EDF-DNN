@@ -238,10 +238,31 @@ half 1, raised the CNN's cross-validation score from 0.765 to 0.790
    probabilities, scored on half 2.
 3. Test set: all 60 models predict every test pixel; each pixel's 60
    probabilities are averaged, and the average is scored once.
-4. Future maps: the same 60 models, averaged.
+4. Future maps: the same 60 models, averaged (each round's starts first,
+   corrected for 1:1 training, then the rounds; see "Calibration").
 
 No model is trained without early stopping. Each saw three quarters of the
 pool; together they cover all of it.
+
+**Is "ensemble" the right word?** Yes. In machine learning an ensemble is
+any set of models whose predictions are combined; they can be of one kind
+or of several. Ours are 60 fits of the same network, differing in their
+random start and in the folds they trained on: a "deep ensemble"
+(Lakshminarayanan et al. 2017), a cousin of the random forest, which
+averages many trees. Climate science uses the word the same way: a
+multi-model ensemble puts different climate models side by side (CMIP6),
+and an initial-condition ensemble runs one model many times from slightly
+different starting states (Kay et al. 2015). Ours is the second kind.
+Joining different models into one system, such as a climate model driving
+a vegetation model, is coupling, not an ensemble.
+
+- Kay et al. (2015). The Community Earth System Model (CESM) Large Ensemble
+  Project. *Bulletin of the American Meteorological Society* 96(8):
+  1333–1349. [DOI](https://doi.org/10.1175/BAMS-D-13-00255.1)
+- Lakshminarayanan, Pritzel & Blundell (2017). Simple and scalable
+  predictive uncertainty estimation using deep ensembles. *Advances in
+  Neural Information Processing Systems* 30: 6402–6413.
+  [NeurIPS](https://proceedings.neurips.cc/paper/2017/hash/9ef2ed4b7fd2c810847ffa5fa85bce38-Abstract.html)
 
 Result (2026-12-25, new table): on the test set, single final model →
 ensemble, the CNN goes from 0.693 to 0.793 and the U-Net from 0.718 to
@@ -278,11 +299,45 @@ probability of 0.2 becomes 0.047, 0.5 becomes 0.164 and 0.8 becomes 0.44.
 
 - It keeps the order of the pixels, so ROC AUC and average precision don't
   change; only the level of the probabilities moves.
-- Each cross-validation round uses its own training folds' share. The final
-  ensemble uses the mean over the 12 rounds (0.164; the rounds span 0.158
-  to 0.169, which moves a probability of 0.5 by at most 0.006).
 - Code: `undo_downsampling` in `src/edf_dnn/train/calibration.py`; the
-  check below in `manual_zone/scratch/calibration_check.py`.
+  shares and the corrected predictions in `src/edf_dnn/report/runs.py`
+  (`training_burned_shares`, `out_of_fold_predictions`,
+  `calibrated_ensemble`); the check below in
+  `manual_zone/scratch/calibration_check.py`.
+
+**Step by step, with the repeats, folds and starts** (the 60 models of the
+ensemble; see "After cross-validation"):
+
+1. **One share per round.** Each of the 12 rounds (3 repeats × 4 folds)
+   trains on the other three folds of its repeat. s is the burned share of
+   those training pixels before downsampling: 12 values, 0.158 to 0.169,
+   each with its own β = s / (1 − s).
+2. **A round's 5 starts share its β.** They train on the same downsampled
+   pixels, so the same correction applies to all five.
+3. **Cross-validation scores.** For each round, the 5 starts' probabilities
+   are averaged pixel by pixel, the average is corrected with the round's
+   β, and half 2 is scored. The 12 rounds' scores are then averaged, like
+   every other score.
+4. **Maps of the validation pixels.** Within one repeat, every pool pixel is
+   predicted once, by the round that didn't train on it (out-of-fold), so
+   its four rounds' corrected predictions make one complete map. The
+   threshold rules and the report's maps use these.
+5. **Test set (the report).** All 60 models' probabilities are averaged,
+   and the average is corrected with the mean of the 12 shares (0.164).
+   The shares are close, so this moves a probability of 0.5 by at most
+   0.006 against the exact way (step 6).
+6. **Future maps (`predict.py`, planned).** Each round's 5 starts averaged
+   and corrected with that round's own β, then the 12 corrected rounds
+   averaged.
+7. **The single final model.** It trains on the whole pool, so it is
+   corrected with the pool's share (0.164).
+8. **Not corrected:** the U-Net, and any run with `balance: false` (the
+   unbalanced CNN): they trained at the real share.
+9. **Never the share of the pixels being predicted.** The correction undoes
+   how the training pixels were sampled, so it uses their share. The
+   predicted pixels' share is what the corrected probabilities are checked
+   against: the test blocks burned 17.6%, more than the pool's 16.4%, so the
+   corrected test probabilities sit a little low on average, as they should.
 
 **Standard practice, with a long history:**
 
@@ -560,6 +615,8 @@ encoder                                          decoder
   sees at least 19 km in every direction. The result is one probability per
   pixel, scored like every other model: the same folds, halves, repeats and
   test set.
+
+![](../runs/scratch_model_figures/unets.png)
 
 **Why try it, and the risk**
 

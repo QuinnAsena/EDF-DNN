@@ -15,12 +15,14 @@ from IPython.display import display
 from edf_dnn.report import figures
 from edf_dnn.report.runs import (EXPERIMENTS, EXPLORE, GLOSSARY, METRIC_LABELS, PERFECT_SCORES, RUNS,
                                  best_finished_run, calibrated_ensemble, calibration_table, chosen_fold_scores,
-                                 chosen_setting, trained_downsampled,
+                                 chosen_setting, chosen_threshold, out_of_fold_predictions, threshold_rules_table,
+                                 trained_downsampled,
                                  confusion_counts, describe_setting, expected_trainings, fold_table, has_ensemble,
                                  hyperparameter_names, load_experiment, metric_table, no_skill_scores,
                                  paired_differences, ranked_settings, read_glossary, repeat_offsets_km, run_record,
                                  run_status, same_data_file, same_split, threshold_sweep)
 from edf_dnn.train.run import grid_settings, new_model, uses_tiles
+from edf_dnn.train.thresholds import flagged, outcomes
 
 # The glossary row behind each metric tab (docs/glossary.md's term column)
 METRIC_GLOSSARY_TERMS = {
@@ -36,6 +38,9 @@ METRIC_GLOSSARY_TERMS = {
     "calibration": "Calibration",
 }
 THRESHOLD_METRICS = ["recall", "specificity", "precision", "true_skill_statistic"]
+# Under the maps of out-of-fold predictions: why they show straight lines
+SEAMS = ("Straight seams can follow the 200 km block edges: neighbouring blocks are predicted by different "
+         "rounds' models. The future maps will average all 60 models, so they won't have them.")
 
 
 def html_table(frame):
@@ -402,6 +407,93 @@ def print_calibration(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
           "Ranking scores (ROC AUC, average precision) don't change. Cross-validation: the ensembles' half 2, "
           "mean over the 12 folds; test set: the ensembles.\n")
     print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
+
+
+
+def print_threshold_rules(names, cost_ratio=4, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """One row per ensemble and threshold rule: the threshold, chosen on half 1, and what it flags on half 2.
+
+    Calibrated ensembles (out_of_fold_predictions), all folds of all repeats
+    pooled; validation pixels only, the test set isn't read. The rules:
+    train/thresholds.py; reports/modelling_process.qmd, "From probabilities to maps".
+    """
+    rows = []
+    for name in names:
+        experiment, _ = load_experiment(name, experiments_dir)
+        architecture = experiment["model"]["architecture"]
+        if run_status(runs_dir / name) != "done" or not has_ensemble(runs_dir / name):
+            rows.append({"model": architecture, "rule": "ensemble not finished yet"})
+            continue
+        for rule in threshold_rules_table(name, cost_ratio, runs_dir, experiments_dir).itertuples():
+            rows.append({"model": architecture, "rule": rule.rule, "threshold": f"{rule.threshold:.3f}",
+                         "cells flagged": f"{rule.flagged_share:.0%}",
+                         "burned cells caught (recall)": f"{rule.recall:.0%}",
+                         "flagged cells that burned (precision)": f"{rule.precision:.0%}",
+                         "TSS": f"{rule.true_skill_statistic:.2f}"})
+    print("Calibrated ensembles. Each threshold is chosen on half 1 of the 12 folds (pooled) and scored on half 2 "
+          "(validation pixels only). A cell is flagged when its probability is above the threshold.\n")
+    print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
+
+
+def _out_of_fold_maps(names, repeat, runs_dir, experiments_dir):
+    """For the maps: {name: (architecture, one repeat's out-of-fold pixels indexed by cell_id)} of the finished
+    ensembles, the architectures still waiting, and the data config (its grid)."""
+    models, waiting, data = {}, [], None
+    for name in names:
+        experiment, data = load_experiment(name, experiments_dir)
+        architecture = experiment["model"]["architecture"]
+        if run_status(runs_dir / name) != "done" or not has_ensemble(runs_dir / name):
+            waiting.append(architecture)
+            continue
+        pixels = out_of_fold_predictions(name, runs_dir, experiments_dir)
+        models[name] = (architecture, pixels[pixels["repeat"] == repeat].set_index("cell_id"))
+    if waiting:
+        print(f"Ensemble not finished yet, so not mapped: {', '.join(waiting)}.\n")
+    return models, data
+
+
+def print_probability_maps(names, repeat=1, classes=None, vmax=0.6, window=None, runs_dir=RUNS,
+                           experiments_dir=EXPERIMENTS):
+    """The calibrated ensembles' burn probability, one map each, beside a map of what burned.
+
+    One repeat's out-of-fold predictions: every pool pixel, predicted by the
+    round that didn't train on it (out_of_fold_predictions); the test
+    blocks stay blank. classes, vmax, window: figures.probability_map
+    (window in km, e.g. (-2400, -2100, 1900, 2200)).
+    """
+    models, data = _out_of_fold_maps(names, repeat, runs_dir, experiments_dir)
+    if not models:
+        return
+    first_pixels = next(iter(models.values()))[1]
+    panels = {"burned 2010-2024": first_pixels["label"],
+              **{architecture: pixels["calibrated"] for architecture, pixels in models.values()}}
+    print(f"Calibrated burn probability. Repeat {repeat}'s validation predictions: each pixel predicted by the "
+          f"round that didn't train on it; the test blocks are blank. {SEAMS}\n")
+    show(figures.probability_map(panels, data["grid"], classes, vmax, window))
+
+
+def print_outcome_maps(names, rule="as many as burned", cost_ratio=4, repeat=1, window=None, runs_dir=RUNS,
+                       experiments_dir=EXPERIMENTS):
+    """Where each ensemble's yes/no map is right and wrong, at one rule's threshold, chosen on half 1.
+
+    rule: one of train/thresholds.py's RULES ("as many as burned" makes every
+    model flag the right number of cells, so the map shows only whether they
+    are the right ones). Mapped on one repeat's out-of-fold predictions, as
+    print_probability_maps; window: figures.outcome_map.
+    """
+    models, data = _out_of_fold_maps(names, repeat, runs_dir, experiments_dir)
+    if not models:
+        return
+    panels = {}
+    for name, (architecture, pixels) in models.items():
+        threshold = chosen_threshold(name, rule, cost_ratio, runs_dir, experiments_dir)
+        panels[f"{architecture} (threshold {threshold:.3f})"] = pd.Series(
+            outcomes(pixels["label"], flagged(pixels["calibrated"], threshold)), index=pixels.index)
+    rule_text = f"cost ratio {cost_ratio:g}" if rule == "cost ratio" else rule
+    print(f"Yes/no maps at the threshold rule \"{rule_text}\", each model's threshold chosen on half 1 (all folds "
+          f"pooled), mapped on repeat {repeat}'s validation predictions. The shares under each title count every "
+          f"cell mapped, not only the window shown. {SEAMS}\n")
+    show(figures.outcome_map(panels, data["grid"], window))
 
 
 def print_metric(metric, names, runs_dir=RUNS, experiments_dir=EXPERIMENTS, glossary_path=GLOSSARY, threshold=0.5,

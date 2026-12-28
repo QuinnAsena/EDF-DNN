@@ -9,7 +9,8 @@ import pytest
 from sklearn.preprocessing import MinMaxScaler
 
 from edf_dnn.data.batching import table_to_grid
-from edf_dnn.data.grid import aspect_components, read_pixel_table, transformed_from
+from edf_dnn.data.grid import (aspect_components, cell_ids_from_xy, grid_array, read_pixel_table,
+                               transformed_from)
 
 # ---------------------------------------------------------------------------
 # read_pixel_table: the real data's format, points at the cell centres
@@ -200,4 +201,36 @@ def test_a_log_of_zero_is_refused(tmp_path):
 
     with pytest.raises(ValueError, match="flowacc_min_log10"):
         read_points(tmp_path / "points.csv", variables=["flowacc_min_log10"])
+
+
+# ---------------------------------------------------------------------------
+# grid_array: values by cell_id back onto the grid, for maps
+# ---------------------------------------------------------------------------
+
+def test_grid_array_puts_each_value_on_its_cell():
+    array = grid_array([1, 6, 12], [0.1, 0.2, 0.3], GRID)
+    assert array.shape == (3, 4)
+    # cell 1: top left; cell 6: row 1, column 1; cell 12: bottom right
+    assert array[0, 0] == 0.1 and array[1, 1] == 0.2 and array[2, 3] == 0.3
+    assert np.isnan(array).sum() == 9
+
+
+def test_grid_array_puts_a_point_back_where_its_x_and_y_are():
+    # The way back of cell_ids_from_xy: a value at a point's cell_id lands on the point's row and column
+    cells = [(0, 3), (2, 0), (1, 2)]
+    table = point_table(cells)
+    array = grid_array(cell_ids_from_xy(table["x"], table["y"], GRID), [10.0, 20.0, 30.0], GRID)
+    for (row, column), value in zip(cells, [10.0, 20.0, 30.0]):
+        assert array[row, column] == value
+
+
+@pytest.mark.parametrize("cell_ids, values, message", [
+    ([0], [1.0], "between 1 and"),
+    ([13], [1.0], "between 1 and"),
+    ([2, 2], [1.0, 2.0], "Repeated"),
+    ([1, 2], [1.0], "2 cell_ids but 1 values"),
+])
+def test_grid_array_refuses_cells_off_the_grid_repeated_or_unmatched(cell_ids, values, message):
+    with pytest.raises(ValueError, match=message):
+        grid_array(cell_ids, values, GRID)
 

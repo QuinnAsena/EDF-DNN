@@ -72,7 +72,7 @@ Building on the RF and XGBoost models, I am training deep neural networks (DNNs)
    - `PatchCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, pools (aggregates) the result to 3 × 3, then 'flattens' it (turns the matrix into a vector) for an MLP-like head. It keeps *where* things are in the patch, so it can learn spatial patterns in the data. The filters are shared across the patch, so most of its weights are in the head; in total it has about 4 times as many as the chosen `FeedforwardTwo` (121,505 against 29,441).
 3. U-Net is a CNN variant that predicts every pixel of a tile at once (64 × 64 cells, 77 km across), rather than the centre pixel only
 
-The expected benefits are that MLPs can learn non-linear relationships between the variables, and CNNs can learn spatial patterns in the data.
+The expected benefits of the DNNs are that MLPs can learn non-linear relationships between the variables, and CNNs can learn spatial patterns in the data.
 
 Matching Lora's design
 
@@ -93,7 +93,7 @@ What is different:
 
 The full pipeline as a diagram:
 
-![The pipeline of one experiment, as `run.py` runs it (from `manual_zone/scratch/figures_models.py`).](../runs/scratch_model_figures/pipeline.png)
+![The pipeline of one experiment.](../runs/scratch_model_figures/pipeline.png)
 
 Glossary because there are a million acronyms and terms that I can barely keep track of...
 
@@ -108,7 +108,7 @@ Glossary because there are a million acronyms and terms that I can barely keep t
 print_glossary([
     "Training / validation / test set", "Spatial block CV (cross-validation)", "Cross-validation, fold, k",
     "Validation halves (stopping half, scoring half)", "Repeated (spatial) cross-validation",
-    "Downsampling", "Min-max scaling", "MLP (multilayer perceptron)", "CNN (convolutional neural network)",
+    "Downsampling", "Min-max scaling", "MLP (multilayer perceptron)", "CNN (convolutional neural network)", "U-Net",
     "Hidden layer, `hidden_size`", "Dropout", "Logit", "Loss function", "Epoch", "Learning rate",
     "Weight decay, AdamW (Adam with decoupled weight decay)", "Hyperparameter", "Grid search", "Overfitting",
     "Early stopping, patience", "Threshold", "Confusion matrix",
@@ -126,7 +126,7 @@ print_glossary([
 
 
 ::: {.callout-note}
-## Terms used in this section (from `docs/glossary.md`)
+## Terms used in this section
 
 ```{python}
 #| output: asis
@@ -134,12 +134,12 @@ print_glossary([
 # The glossary's own rows, so this document and the glossary never define a
 # term two ways. Add or remove terms here; a term the glossary lacks stops the render
 print_glossary([
- "MLP (multilayer perceptron)", "CNN (convolutional neural network)",
+ "MLP (multilayer perceptron)", "CNN (convolutional neural network)", "U-Net",
 ])
 ```
 :::
 
-### MLPs, CNN and U-Net {#sec-mlpcnn}
+### MLPs, CNN and U-Net {#sec-mods}
 
 Below is the code of each model structure and flow charts of the design.
 
@@ -167,42 +167,26 @@ print_model_structures(ALL_RUNS)
 
 ![](../runs/scratch_model_figures/unets.png)
 
-#### U-Net tiles
-
-![](../runs/scratch_model_figures/tiles.png)
 
 :::
 
-- An MLP sees one pixel at a time: its `{python} n_variables` values. The CNN sees a patch around the
-  pixel: 9 × 9 cells (10.8 km across), `{python} n_variables + 1` channels (the variables plus a "valid"
-  channel, 1 where a cell has data).
-- The U-Net sees a 64 × 64-cell tile (77 km across) with the same channels and predicts every cell of it.
-  Each pixel is taken from the tile where it sits most centrally, so it sees at least 19 km in every
-  direction.
-- U-Net training: only training pixels carry labels; validation, test and no-data cells are masked out of
-  the loss. Labels are never an input.
-- Every model searches the same 3 learning rates × 3 dropouts; the MLPs also 2 hidden sizes, the CNN 2
-  weight decays instead: 18 settings each, 216 trainings each. The U-Net searches 2 base maps × 2 tile
-  sizes × 2 weight decays as well: 72 settings, 864 trainings.
-- Only `PatchCNN` is trained. CentreContextCNN (in `cnns.png`) was dropped: in the comparison it could not be
-  told apart from `PatchCNN`, and it varied more between seeds.
-- No model ends in a sigmoid: each returns a logit, and `BCEWithLogitsLoss` applies the sigmoid inside the
-  loss.
 
 ## Repeat k-fold spatial cross validation
 
-- Repeated spatial k-fold cross-validation runs the whole k-fold cross-validation several times, each on a shifted block grid, and averages the scores: each setting gets 12 half-2 scores (3 repeats × 4 folds), and the best mean wins. One grid is one arbitrary choice of block edges, and a setting could win by the luck of where they fall; three shifted grids score each setting on different groupings of places.
+- Repeated spatial k-fold cross-validation runs the whole k-fold cross-validation $r$ times, each on a shifted block grid, and averages the scores. Since one block selection is one arbitrary choice of locations, results could be influenced by the luck of where they fall; three shifted grids score each setting on different groupings of places.
 - During repeated spatial k-fold cross-validation, the best epoch (i.e., the best set of weights from the iterative training process) is chosen on one half of the validation fold and scored on the other half. This keeps the luck of picking the epoch out of the reported score.
 
 
+
+> For repeat r of R = 3, with blocks of B = 200 km:
+>
+> - x shift = y shift = (r − 1) × B / R
+> - repeat 1: no shift; repeat 2: shifted 66.7 km; repeat 3: shifted 133.3 km
+>
+> B / R apart keeps every repeat's block edges at least 67 km from the others' edges, the most three grids can manage.
+
 Fold distributions after 3 repeats. 3 repeats are used, shifting the block grid diagonally:
 
-For repeat r of R = 3, with blocks of B = 200 km:
-
-- x shift = y shift = (r − 1) × B / R
-- repeat 1: no shift; repeat 2: shifted 66.7 km; repeat 3: shifted 133.3 km
-
-B / R apart keeps every repeat's block edges at least 67 km from the others' edges, the most three grids can manage.
 
 ::: {.panel-tabset}
 
@@ -224,9 +208,18 @@ print_split_checks(ALL_RUNS, folds, REFERENCE_RUN)
 ```
 
 
-## Training
+## Training {#sec-training}
 
-First, a set of hyper-parameters needs to be chosen by running a grid search over dropout, hidden sizes, and learning rate (@sec-mlpcnn). Basically, this is testing the number of neurons in the hidden layers of the MLP (the CNN tries two weight decays instead), the proportion of neurons that are randomly dropped out during training, and the size of each weight update (the learning rate).
+
+**Hyper-parameter tuning**
+
+First, a set of hyper-parameters needs to be chosen by running a grid search over (see @sec-mods):
+
+- MLPs: dropout, hidden sizes, and learning rate. 
+- CNNs: dropout, weight decay, and learning rate.
+- U-Nets: dropout, weight decay, learning rate, tile size, and number of base maps.
+
+Basically, this is testing the number of neurons in the hidden layers of the MLP (the CNN tries two weight decays instead), the proportion of neurons that are randomly dropped out during training, and the size of each weight update (the learning rate).
 
 
 
@@ -240,10 +233,7 @@ First, a set of hyper-parameters needs to be chosen by running a grid search ove
 # term two ways. Add or remove terms here; a term the glossary lacks stops the render
 print_glossary([
     "Hidden layer, `hidden_size`", "Dropout", "Learning rate",
-    "ROC AUC (area under the receiver operating characteristic curve)",
-    "ROC (receiver operating characteristic) curve",
-    "Average precision (PR AUC: area under the precision-recall curve)",
-    "Brier skill score", "Log loss", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
+    "Weight decay, AdamW (Adam with decoupled weight decay)" "Tile, stitching", "base maps",
 ])
 ```
 :::
@@ -270,6 +260,24 @@ for name in MLP_RUNS:
 :::
 
 ### Comparison of MLP results
+
+::: {.callout-note}
+## Terms used in this section
+
+```{python}
+#| output: asis
+#| echo: false
+# The glossary's own rows, so this document and the glossary never define a
+# term two ways. Add or remove terms here; a term the glossary lacks stops the render
+print_glossary([
+    "Hidden layer, `hidden_size`", "Dropout", "Learning rate",
+    "ROC AUC (area under the receiver operating characteristic curve)",
+    "ROC (receiver operating characteristic) curve",
+    "Average precision (PR AUC: area under the precision-recall curve)",
+    "Brier skill score", "Log loss", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
+])
+```
+:::
 
 ```{python}
 #| output: asis

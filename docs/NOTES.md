@@ -3110,7 +3110,10 @@ calibration, above). 262 tests pass.
   there: the summed calibrated probabilities give 0.91 (FeedforwardTwo),
   0.96 (CNN) and 1.05 (U-Net) times the number of burned cells on half 2;
   and for future maps, a share-of-cells rule (top 10%) would hide an
-  overall rise in risk, so classes and thresholds stay fixed.
+  overall rise in risk, so classes and thresholds stay fixed. The user adds
+  that the future maps will need novelty maps (the area of applicability,
+  parked in 2026-12, now wanted: in time rather than space) and maps of
+  where the climate models agree (TODO, under `predict.py`).
 - *Why balance at all:* the MLPs and the CNN followed the colleague's 1:1
   design (her XGBoost), and a balanced epoch is 3 times cheaper. The U-Net
   can't drop pixels from a tile, and its weighting and masking options
@@ -3130,3 +3133,62 @@ calibration, above). 262 tests pass.
   worktree `~/projects/EDF-DNN-side-runs`, links to `data/` and `runs/`;
   runbook, "Running while you edit"), so the user can edit the reports
   while it runs.
+
+## Thresholds and maps in the package (2026-12-28)
+
+The user asked for the threshold and map functions, and how well the models
+find the right burned cells.
+
+**Code.** `train/thresholds.py`: `choose_threshold` (0.5, as many as burned,
+maximum TSS on steps of 0.005, a cost ratio), `threshold_rules` (chosen on
+one set, scored on another), `outcomes`, and `confusion_counts`, moved here
+from `report/runs.py` (which still imports it), so one rule decides what
+"flagged" means: above the threshold, as in `compute_metrics`.
+`report/runs.py`: `out_of_fold_predictions` (every pool pixel's calibrated
+ensemble prediction from the round that didn't train on it, once per
+repeat; cached while the file is unchanged, since the report asks for it
+several times; `calibrated_ensemble` now reads it), `threshold_rules_table`
+and `chosen_threshold` (half 1 chooses, half 2 scores, all folds pooled).
+`data/grid.py`: `grid_array` (values by `cell_id` onto the grid).
+`report/figures.py`: `probability_map` (continuous or classes),
+`outcome_map`, `change_map`, with a zoom window in km. Report pieces:
+`print_threshold_rules`, `print_probability_maps`, `print_outcome_maps`.
+`manual_zone/scratch/thresholds_check.py` now uses the package functions:
+the same numbers as before, to 3 decimals. Tests in `tests/test_thresholds.py`
+and new tests in `test_grid.py` and `test_report.py`.
+
+**Colours** from the report's palette (the dataviz skill's dark steps),
+checked with its validator: the outcome colours (aqua caught, orange
+missed, blue false alarm) pass every pair, as a map needs, under
+colour-blind simulation and normal vision; four probability classes pass
+as an ordered scale. Probability on one blue ramp, dark (low) to light
+(high); change blue to red through grey.
+
+**What the maps show** (repeat 1's out-of-fold predictions):
+- Seams along 200 km block edges, sharpest for the CNN and the U-Net:
+  neighbouring blocks are predicted by different rounds' models, and those
+  differ more for the jumpier models. The captions say so; future maps
+  average all 60 models and won't have them.
+- A ring about 150 km across near x = -1080, y = 2280 km in all three
+  models, not in the burns: probably drawn by a driver (TODO).
+
+**How well the models find the right burned cells** (`manual_zone/scratch/
+right_cells_check.py`, all 3 repeats, validation pixels only):
+
+| | FeedforwardTwo | PatchCNN | U-Net |
+|---|---|---|---|
+| Burned cells caught, flagging as many as burned (random: 16%) | 43% | 45% | 44% |
+| ... in burned patches of 1-9 cells (2.5% of burned cells) | 19% | 12% | 12% |
+| ... 10-99 cells (13%) | 24% | 22% | 19% |
+| ... 100-999 cells (34%) | 29% | 32% | 30% |
+| ... 1,000+ cells (51%) | 59% | 60% | 61% |
+| r, predicted vs burned share, 1.2 km cells | 0.38 | 0.40 | 0.40 |
+| ... 12 km squares | 0.49 | 0.51 | 0.50 |
+| ... 60 km squares | 0.67 | 0.68 | 0.66 |
+
+The models find the big fire landscapes and miss small fires; the CNN and
+U-Net smooth more, so they miss more lone burned cells than the MLP. The
+regions are more right than the cells, but even at 60 km the models explain
+under half of the variation. The colleague's XGBoost caught 41% at the
+matched area on her test set: the same level.
+

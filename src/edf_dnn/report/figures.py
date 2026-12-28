@@ -9,12 +9,14 @@ before drawing, as a report's setup chunk does.
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.colors import ListedColormap
+from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColormap, Normalize
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from sklearn.metrics import precision_recall_curve, roc_curve
 
+from edf_dnn.data.grid import grid_array
 from edf_dnn.report.runs import METRIC_LABELS, confusion_counts, describe_setting, repeat_offsets_km
+from edf_dnn.train.thresholds import OUTCOMES
 
 SURFACE, INK, INK_SECONDARY, FRAME_LINE = "#191919", "#efefef", "#9c9c9c", "#5a5a5a"
 TRAINING, VALIDATION, TEST = "#338ced", "#e76624", "#00a888"
@@ -380,4 +382,160 @@ def paired_differences_figure(differences, reference, metric="roc_auc", order=No
                          Line2D([], [], color=INK, marker="|", markersize=10, markeredgewidth=2, linestyle="",
                                 label="mean")],
                 loc="lower left", ncols=2)
+    return figure
+
+
+# ---------------------------------------------------------------------------
+# Maps
+# ---------------------------------------------------------------------------
+# Colours from the same reference palette as the role colours above (its dark
+# steps), checked with its validator for colour-blind readers (2026-12-28):
+# - probability: its sequential blue ramp, from dark (low) to light (high),
+#   so low values sit back on the dark surface and high ones stand out;
+# - probability classes: steps of that ramp as an ordered scale, starting
+#   light enough that the lowest class still shows (four classes checked);
+# - outcomes: its first three categorical colours, the only three that stay
+#   apart for every pair, as they must on a map, where any two can touch;
+#   the cells correctly left out in a grey that recedes;
+# - change: blue (lower) to red (higher) through a grey midpoint (no change).
+# Cells without a pixel (too little forest, outside the domain, or not in the
+# set mapped, like the test blocks) keep the colour of the surface.
+PROBABILITY_RAMP = ["#0e3d7e", "#0f4a96", "#1757ac", "#1b64be", "#2370cd", "#257de0", "#338ced",
+                    "#519ced", "#6aabf1", "#84b9f3", "#9dc8f7", "#b6d5f8", "#cce3fd"]    # steps 700 to 100
+CLASS_RAMP = PROBABILITY_RAMP[2:]                                                       # steps 600 to 100
+OUTCOME_COLOURS = {"caught": "#00a888", "missed": "#e76624", "false alarm": "#338ced",
+                   "correctly left out": "#383838"}
+CHANGE_COLOURS = ["#338ced", "#383838", "#eb6263"]
+PROBABILITY_LABEL = "probability of burning (more than half of the cell, within 15 years)"
+
+
+def _grid_extent_km(grid):
+    """The grid's outer edges in km, (left, right, bottom, top): imshow's extent, so the axes read km in the grid's CRS."""
+    cell_size = grid["cell_size_m"]
+    left = grid["x_first_column"] - cell_size / 2
+    top = grid["y_top_row"] + cell_size / 2
+    return (left / 1000, (left + grid["n_columns"] * cell_size) / 1000,
+            (top - grid["n_rows"] * cell_size) / 1000, top / 1000)
+
+
+def _window_around(cell_ids, grid, margin_km=12):
+    """The smallest window (x_min, x_max, y_min, y_max, in km) that holds these cells, plus a margin."""
+    positions = np.asarray(cell_ids) - 1
+    x = (grid["x_first_column"] + (positions % grid["n_columns"]) * grid["cell_size_m"]) / 1000
+    y = (grid["y_top_row"] - (positions // grid["n_columns"]) * grid["cell_size_m"]) / 1000
+    return (x.min() - margin_km, x.max() + margin_km, y.min() - margin_km, y.max() + margin_km)
+
+
+def _map_panels(panels, grid, window, panel_width=4.0):
+    """One map axis per panel, shaped like the window: up to three in a row, four as 2 x 2.
+
+    The window defaults to all the cells drawn. Returns the figure, the axes
+    in use (in the panels' order) and the window.
+    """
+    if window is None:
+        window = _window_around(np.unique(np.concatenate([values.index.to_numpy() for values in panels.values()])),
+                                grid)
+    width, height = window[1] - window[0], window[3] - window[2]
+    n_panels = len(panels)
+    n_columns = 2 if n_panels == 4 else min(n_panels, 3)
+    n_rows = -(-n_panels // n_columns)     # rounded up
+    figure, axes = plt.subplots(n_rows, n_columns, squeeze=False, layout="constrained",
+                                figsize=(panel_width * n_columns, (panel_width * height / width + 0.7) * n_rows + 0.6))
+    figure.set_dpi(150)    # 1.2 km cells: more pixels than the report's other figures
+    for row in axes:
+        row[0].set_ylabel("y (km)", fontsize=8)
+    for unused in axes.ravel()[n_panels:]:
+        unused.set_visible(False)
+    return figure, axes.ravel()[:n_panels], window
+
+
+def _draw_map(axis, values, grid, window, title, **imshow_options):
+    """One panel: the values (a Series indexed by cell_id) painted at their cells, zoomed to the window.
+
+    Shrunk to fit the page, several cells share one screen pixel: their
+    colours are blended (interpolation_stage="rgba"), never their values,
+    so a blend of two outcomes can't turn into a third.
+    """
+    image = axis.imshow(grid_array(values.index, values.to_numpy(dtype=float), grid), extent=_grid_extent_km(grid),
+                        interpolation="antialiased", interpolation_stage="rgba", **imshow_options)
+    axis.set_xlim(window[0], window[1])
+    axis.set_ylim(window[2], window[3])
+    axis.grid(False)
+    axis.tick_params(labelsize=7)
+    axis.set_xlabel("x (km)", fontsize=8)
+    axis.set_title(title, loc="left", fontsize=9)
+    return image
+
+
+def probability_map(panels, grid, classes=None, vmax=0.6, window=None):
+    """Burn-probability maps side by side, one per entry of `panels`, on one colour scale.
+
+    panels  : {title: pandas Series of probabilities indexed by cell_id}. A
+              0/1 Series of what burned draws in the scale's two end colours,
+              so it can sit beside the models.
+    classes : None for a continuous scale from 0 to vmax (values above it in
+              the top colour), or class limits, e.g. (0.05, 0.15, 0.3) for the
+              classes below 5%, 5-15%, 15-30% and above 30%.
+    window  : (x_min, x_max, y_min, y_max) in km in the grid's CRS
+              (ESRI:102001), like terra::ext() in km; default: all the cells drawn.
+    """
+    figure, axes, window = _map_panels(panels, grid, window)
+    if classes is None:
+        colours, norm = LinearSegmentedColormap.from_list("probability", PROBABILITY_RAMP), Normalize(0, vmax)
+    else:
+        limits = [0, *classes, 1]
+        # Steps spread evenly over the ramp, one per class
+        steps = np.round(np.linspace(0, len(CLASS_RAMP) - 1, len(limits) - 1)).astype(int)
+        colours = ListedColormap([CLASS_RAMP[step] for step in steps])
+        norm = BoundaryNorm(limits, colours.N)
+    colours = colours.with_extremes(bad=SURFACE)
+    for axis, (title, values) in zip(axes, panels.items()):
+        image = _draw_map(axis, values, grid, window, title, cmap=colours, norm=norm)
+    bar = figure.colorbar(image, ax=list(axes), location="bottom", shrink=0.6, aspect=45,
+                          extend="max" if classes is None else "neither")
+    if classes is not None:
+        bar.set_ticks(limits, labels=[f"{limit:.0%}" for limit in limits])
+    bar.set_label(PROBABILITY_LABEL, fontsize=8)
+    bar.ax.tick_params(labelsize=7)
+    return figure
+
+
+def outcome_map(panels, grid, window=None):
+    """Where a yes/no map is right and wrong, cell by cell: caught, missed, false alarm or correctly left out.
+
+    panels: {title: pandas Series of outcome names (outcomes() in
+    train/thresholds.py) indexed by cell_id}. Under each title: the share of
+    the burned cells it caught and of all its cells it flagged, counted over
+    every cell in the Series, not only the window.
+    """
+    figure, axes, window = _map_panels(panels, grid, window)
+    colours = ListedColormap([OUTCOME_COLOURS[outcome] for outcome in OUTCOMES]).with_extremes(bad=SURFACE)
+    codes = {outcome: code for code, outcome in enumerate(OUTCOMES)}
+    for axis, (title, values) in zip(axes, panels.items()):
+        counts = values.value_counts()
+        caught, missed, false_alarms = (counts.get(outcome, 0) for outcome in OUTCOMES[:3])
+        summary = (f"caught {caught / (caught + missed):.0%} of the burned cells\n" if caught + missed else "") + \
+                  f"flagged {(caught + false_alarms) / len(values):.0%} of all cells"
+        _draw_map(axis, values.map(codes), grid, window, f"{title}\n{summary}", cmap=colours, vmin=-0.5,
+                  vmax=len(OUTCOMES) - 0.5)
+    figure.legend(handles=[Patch(color=OUTCOME_COLOURS[outcome], label=outcome) for outcome in OUTCOMES],
+                  loc="outside lower center", ncols=len(OUTCOMES), fontsize=8)
+    return figure
+
+
+def change_map(panels, grid, limit=0.2, window=None):
+    """How the burn probability changes, one panel per entry: e.g. future minus historical.
+
+    panels: {title: pandas Series of differences indexed by cell_id}. Blue is
+    lower, red higher, grey about the same; the scale runs from -limit to
+    +limit, beyond which the end colours hold. The limits are fixed, so maps
+    of several climate models or periods compare directly.
+    """
+    figure, axes, window = _map_panels(panels, grid, window)
+    colours = LinearSegmentedColormap.from_list("change", CHANGE_COLOURS).with_extremes(bad=SURFACE)
+    for axis, (title, values) in zip(axes, panels.items()):
+        image = _draw_map(axis, values, grid, window, title, cmap=colours, norm=Normalize(-limit, limit))
+    bar = figure.colorbar(image, ax=list(axes), location="bottom", shrink=0.6, aspect=45, extend="both")
+    bar.set_label("change in the probability of burning", fontsize=8)
+    bar.ax.tick_params(labelsize=7)
     return figure

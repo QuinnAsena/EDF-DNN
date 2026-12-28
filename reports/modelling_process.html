@@ -318,9 +318,14 @@ probabilities to maps" added.
 <li>For the chosen setting, train 5 starts on every fold of every repeat (3 × 4 × 5 = 60 models), each stopped early on its fold’s half 1, and keep their weights.</li>
 <li>Cross-validation score: on each fold, the average of its 5 starts’ probabilities, scored on half 2.</li>
 <li>Test set: all 60 models predict every test pixel; each pixel’s 60 probabilities are averaged, and the average is scored once.</li>
-<li>Future maps: the same 60 models, averaged.</li>
+<li>Future maps: the same 60 models, averaged (each round’s starts first, corrected for 1:1 training, then the rounds; see “Calibration”).</li>
 </ol>
 <p>No model is trained without early stopping. Each saw three quarters of the pool; together they cover all of it.</p>
+<p><strong>Is “ensemble” the right word?</strong> Yes. In machine learning an ensemble is any set of models whose predictions are combined; they can be of one kind or of several. Ours are 60 fits of the same network, differing in their random start and in the folds they trained on: a “deep ensemble” (Lakshminarayanan et al.&nbsp;2017), a cousin of the random forest, which averages many trees. Climate science uses the word the same way: a multi-model ensemble puts different climate models side by side (CMIP6), and an initial-condition ensemble runs one model many times from slightly different starting states (Kay et al.&nbsp;2015). Ours is the second kind. Joining different models into one system, such as a climate model driving a vegetation model, is coupling, not an ensemble.</p>
+<ul>
+<li>Kay et al.&nbsp;(2015). The Community Earth System Model (CESM) Large Ensemble Project. <em>Bulletin of the American Meteorological Society</em> 96(8): 1333–1349. <a href="https://doi.org/10.1175/BAMS-D-13-00255.1">DOI</a></li>
+<li>Lakshminarayanan, Pritzel &amp; Blundell (2017). Simple and scalable predictive uncertainty estimation using deep ensembles. <em>Advances in Neural Information Processing Systems</em> 30: 6402–6413. <a href="https://proceedings.neurips.cc/paper/2017/hash/9ef2ed4b7fd2c810847ffa5fa85bce38-Abstract.html">NeurIPS</a></li>
+</ul>
 <p>Result (2026-12-25, new table): on the test set, single final model → ensemble, the CNN goes from 0.693 to 0.793 and the U-Net from 0.718 to 0.770; the MLPs gain 0.004 to 0.012. The single final model stays on record beside the ensemble. The MLP and CNN ensembles’ probabilities are then corrected for the 1:1 training (see “Calibration”).</p>
 </section>
 <section id="calibration" class="level2">
@@ -333,9 +338,20 @@ probabilities to maps" added.
 <p>or on the logit scale logit(p) = logit(p<sub>model</sub>) + log β: the intercept shift of case–control logistic regression. In R: <code>plogis(qlogis(p_model) + log(beta))</code>. With s = 0.164 (β = 0.196), a model probability of 0.2 becomes 0.047, 0.5 becomes 0.164 and 0.8 becomes 0.44.</p>
 <ul>
 <li>It keeps the order of the pixels, so ROC AUC and average precision don’t change; only the level of the probabilities moves.</li>
-<li>Each cross-validation round uses its own training folds’ share. The final ensemble uses the mean over the 12 rounds (0.164; the rounds span 0.158 to 0.169, which moves a probability of 0.5 by at most 0.006).</li>
-<li>Code: <code>undo_downsampling</code> in <code>src/edf_dnn/train/calibration.py</code>; the check below in <code>manual_zone/scratch/calibration_check.py</code>.</li>
+<li>Code: <code>undo_downsampling</code> in <code>src/edf_dnn/train/calibration.py</code>; the shares and the corrected predictions in <code>src/edf_dnn/report/runs.py</code> (<code>training_burned_shares</code>, <code>out_of_fold_predictions</code>, <code>calibrated_ensemble</code>); the check below in <code>manual_zone/scratch/calibration_check.py</code>.</li>
 </ul>
+<p><strong>Step by step, with the repeats, folds and starts</strong> (the 60 models of the ensemble; see “After cross-validation”):</p>
+<ol type="1">
+<li><strong>One share per round.</strong> Each of the 12 rounds (3 repeats × 4 folds) trains on the other three folds of its repeat. s is the burned share of those training pixels before downsampling: 12 values, 0.158 to 0.169, each with its own β = s / (1 − s).</li>
+<li><strong>A round’s 5 starts share its β.</strong> They train on the same downsampled pixels, so the same correction applies to all five.</li>
+<li><strong>Cross-validation scores.</strong> For each round, the 5 starts’ probabilities are averaged pixel by pixel, the average is corrected with the round’s β, and half 2 is scored. The 12 rounds’ scores are then averaged, like every other score.</li>
+<li><strong>Maps of the validation pixels.</strong> Within one repeat, every pool pixel is predicted once, by the round that didn’t train on it (out-of-fold), so its four rounds’ corrected predictions make one complete map. The threshold rules and the report’s maps use these.</li>
+<li><strong>Test set (the report).</strong> All 60 models’ probabilities are averaged, and the average is corrected with the mean of the 12 shares (0.164). The shares are close, so this moves a probability of 0.5 by at most 0.006 against the exact way (step 6).</li>
+<li><strong>Future maps (<code>predict.py</code>, planned).</strong> Each round’s 5 starts averaged and corrected with that round’s own β, then the 12 corrected rounds averaged.</li>
+<li><strong>The single final model.</strong> It trains on the whole pool, so it is corrected with the pool’s share (0.164).</li>
+<li><strong>Not corrected:</strong> the U-Net, and any run with <code>balance: false</code> (the unbalanced CNN): they trained at the real share.</li>
+<li><strong>Never the share of the pixels being predicted.</strong> The correction undoes how the training pixels were sampled, so it uses their share. The predicted pixels’ share is what the corrected probabilities are checked against: the test blocks burned 17.6%, more than the pool’s 16.4%, so the corrected test probabilities sit a little low on average, as they should.</li>
+</ol>
 <p><strong>Standard practice, with a long history:</strong></p>
 <ul>
 <li>Case–control studies and rare-event logistic regression: sample every event and a fraction of non-events, then correct the intercept (“prior correction”; Prentice &amp; Pyke 1979; King &amp; Zeng 2001).</li>

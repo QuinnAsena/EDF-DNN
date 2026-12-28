@@ -6,6 +6,7 @@ The metric functions use compute_metrics' definitions (train/metrics.py), so
 the report and the run folders never disagree on what "recall" means.
 """
 
+import functools
 import re
 
 import numpy as np
@@ -15,6 +16,8 @@ from sklearn.calibration import calibration_curve
 from edf_dnn.data.source import REPO_ROOT
 from edf_dnn.train.calibration import undo_downsampling
 from edf_dnn.train.metrics import compute_metrics
+# confusion_counts is imported here too, so the report's code finds every metric helper in this module
+from edf_dnn.train.thresholds import choose_threshold, confusion_counts, threshold_rules
 from edf_dnn.train.run import downsamples, grid_settings, load_configs
 
 RUNS = REPO_ROOT / "runs"
@@ -183,22 +186,6 @@ def read_glossary(path=GLOSSARY):
 # Metrics on a set of predictions
 # ---------------------------------------------------------------------------
 
-def confusion_counts(labels, probabilities, threshold=0.5):
-    """The confusion matrix at one threshold, counted as compute_metrics counts it.
-
-    A pixel is predicted burned when its probability is above the threshold.
-    Returns a dict of true_positives (burned, caught), false_positives (false
-    alarms), false_negatives (burned, missed) and true_negatives.
-    Like table(observed, predicted) in R.
-    """
-    burned = np.asarray(labels).ravel() == 1
-    predicted_burned = np.asarray(probabilities, dtype=float).ravel() > threshold
-    return {"true_positives": int(np.sum(predicted_burned & burned)),
-            "false_positives": int(np.sum(predicted_burned & ~burned)),
-            "false_negatives": int(np.sum(~predicted_burned & burned)),
-            "true_negatives": int(np.sum(~predicted_burned & ~burned))}
-
-
 def threshold_sweep(labels, probabilities, thresholds=None):
     """Recall, specificity, precision and TSS at each threshold, as compute_metrics would give at that threshold.
 
@@ -342,43 +329,104 @@ def training_burned_shares(run_dir):
     return pd.DataFrame(rows)
 
 
+def out_of_fold_predictions(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """Every pool pixel's ensemble prediction, once per repeat, from the round that didn't train on it; calibrated.
+
+    In one repeat every pool pixel is validated once, by the round whose
+    validation fold holds it, so the four rounds together make a complete map
+    of predictions that no model trained on: out-of-fold predictions (like
+    caret's saved resampling predictions). The 5 starts are averaged (the
+    ensemble), and `calibrated` undoes downsampling with the round's own
+    training share (train/calibration.py), or equals `probability` for a run
+    trained at the real share (the U-Net). The test set is not read.
+    Rows: repeat, fold, cell_id, half, label, probability,
+    training_burned_share, calibrated.
+    """
+    run_dir = runs_dir / name
+    experiment, _ = load_experiment(name, experiments_dir)
+    modified = (run_dir / "ensemble_predictions.parquet").stat().st_mtime
+    # A copy, so a caller that changes its table can't change the cached one
+    return _read_out_of_fold(run_dir, modified, trained_downsampled(experiment)).copy()
+
+
+@functools.lru_cache(maxsize=8)
+def _read_out_of_fold(run_dir, modified, downsampled):
+    """out_of_fold_predictions' reading, kept for reuse: the report asks for the same run in several places.
+
+    `modified` (the file's time) is only part of the cache's key, so a file
+    that changed is read again. Like memoise::memoise() in R.
+    """
+    predictions = pd.read_parquet(run_dir / "ensemble_predictions.parquet")
+    # The ensemble's prediction: the mean of the starts, pixel by pixel
+    pixels = predictions.groupby(["repeat", "fold", "cell_id"], as_index=False).agg(
+        label=("label", "first"), probability=("probability", "mean"))
+    halves = pd.read_parquet(run_dir / "folds.parquet", columns=["repeat", "cell_id", "half"])
+    pixels = pixels.merge(halves, on=["repeat", "cell_id"]).merge(training_burned_shares(run_dir),
+                                                                  on=["repeat", "fold"])
+    probabilities = pixels["probability"].to_numpy()
+    pixels["calibrated"] = (undo_downsampling(probabilities, pixels["training_burned_share"].to_numpy())
+                            if downsampled else probabilities)
+    return pixels
+
+
 def calibrated_ensemble(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
     """An ensemble's probability level before and after the fixed correction, in cross-validation and on the test set.
 
     Cross-validation: each fold's 5 starts averaged, scored on half 2, the
     mean over the folds; each fold corrected with its own round's training
-    share. Test set: the average of all the models, corrected with the mean
-    training share over the rounds (they span about 16% to 17%, so the
-    choice moves a probability of 0.5 by less than 0.01). A run that didn't
-    downsample (the U-Net) is left as it is: corrected equals as trained.
-    Returns one row per place ("cross-validation", "test set"): burned share,
-    and mean probability, Brier skill score and log loss as trained and corrected.
+    share (out_of_fold_predictions). Test set: the average of all the models,
+    corrected with the mean training share over the rounds (they span about
+    16% to 17%, so the choice moves a probability of 0.5 by less than 0.01).
+    A run that didn't downsample (the U-Net) is left as it is: corrected
+    equals as trained. Returns one row per place ("cross-validation",
+    "test set"): burned share, and mean probability, Brier skill score and
+    log loss as trained and corrected.
     """
     run_dir = runs_dir / name
     experiment, _ = load_experiment(name, experiments_dir)
-    downsampled = trained_downsampled(experiment)
-    shares = training_burned_shares(run_dir).set_index(["repeat", "fold"])["training_burned_share"]
-    predictions = pd.read_parquet(run_dir / "ensemble_predictions.parquet")
-    # The ensemble's prediction: the mean of the starts, pixel by pixel
-    averaged = predictions.groupby(["repeat", "fold", "cell_id"], as_index=False).agg(
-        label=("label", "first"), probability=("probability", "mean"))
-    halves = pd.read_parquet(run_dir / "folds.parquet", columns=["repeat", "cell_id", "half"])
-    scoring = averaged.merge(halves, on=["repeat", "cell_id"]).query("half == 2")
+    pixels = out_of_fold_predictions(name, runs_dir, experiments_dir)
+    scoring = pixels[pixels["half"] == 2]
 
-    def scores(labels, probabilities, share):
-        corrected = undo_downsampling(probabilities, share) if downsampled else probabilities
+    def scores(labels, probabilities, corrected):
         before, after = compute_metrics(labels, probabilities), compute_metrics(labels, corrected)
         return {"burned_share": before["burned_share"],
                 "mean_probability": np.mean(probabilities), "mean_probability_corrected": np.mean(corrected),
                 **{f"{key}{suffix}": metrics[key] for key in ("brier_skill_score", "log_loss")
                    for suffix, metrics in (("", before), ("_corrected", after))}}
 
-    folds = pd.DataFrame([scores(rows["label"].to_numpy(), rows["probability"].to_numpy(), shares[key])
-                          for key, rows in scoring.groupby(["repeat", "fold"])])
+    folds = pd.DataFrame([scores(rows["label"].to_numpy(), rows["probability"].to_numpy(),
+                                 rows["calibrated"].to_numpy())
+                          for _, rows in scoring.groupby(["repeat", "fold"])])
     test = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet", columns=["label", "probability"])
+    test_probabilities = test["probability"].to_numpy()
+    mean_share = pixels.groupby(["repeat", "fold"])["training_burned_share"].first().mean()
+    test_corrected = (undo_downsampling(test_probabilities, mean_share) if trained_downsampled(experiment)
+                      else test_probabilities)
     return pd.DataFrame([{"place": "cross-validation", **folds.mean().to_dict()},
-                         {"place": "test set", **scores(test["label"].to_numpy(), test["probability"].to_numpy(),
-                                                        shares.mean())}])
+                         {"place": "test set", **scores(test["label"].to_numpy(), test_probabilities,
+                                                        test_corrected)}])
+
+
+# ---------------------------------------------------------------------------
+# Thresholds: yes/no maps from the calibrated probabilities (train/thresholds.py)
+# ---------------------------------------------------------------------------
+
+def threshold_rules_table(name, cost_ratio=4, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """The threshold rules on an ensemble's calibrated validation predictions: chosen on half 1, scored on half 2.
+
+    All folds of all repeats pooled; the test set is not read. One row per
+    rule: threshold, and what it flags on half 2 (threshold_rules).
+    """
+    pixels = out_of_fold_predictions(name, runs_dir, experiments_dir)
+    choose, score = pixels[pixels["half"] == 1], pixels[pixels["half"] == 2]
+    return threshold_rules(choose["label"], choose["calibrated"], score["label"], score["calibrated"], cost_ratio)
+
+
+def chosen_threshold(name, rule, cost_ratio=4, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """One rule's threshold for an ensemble, chosen on half 1 as threshold_rules_table chooses it."""
+    pixels = out_of_fold_predictions(name, runs_dir, experiments_dir)
+    choose = pixels[pixels["half"] == 1]
+    return choose_threshold(choose["label"], choose["calibrated"], rule, cost_ratio)
 
 
 def paired_differences(fold_scores, reference):

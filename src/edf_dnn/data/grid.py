@@ -7,6 +7,8 @@ The real data (configs/data.yaml):
                       pixel, with cell_id, x/y and the configured columns.
 - cell_ids_from_xy  : each point's cell number on the grid in data.yaml,
                       from its x/y; refuses points that don't fit the grid.
+- grid_array        : the reverse: values by cell_id -> a 2-D array of the
+                      whole grid, for maps (and predict.py's GeoTIFF).
 - aspect_components : Aspect in degrees -> its east and north components.
 - TRANSFORMS, transformed_from : variables made on reading by a fixed
                       formula (a log) from one column of the file, named by
@@ -115,6 +117,31 @@ def cell_ids_from_xy(x, y, grid):
         raise ValueError(f"Cells with more than one point: {len(shared)} "
                          f"(the first cell_ids: {shared[:5].tolist()})")
     return cell_ids
+
+
+def grid_array(cell_ids, values, grid, fill=np.nan):
+    """Values of some cells as a 2-D array of the whole grid: like filling terra's rast() by cell number.
+
+    cell_id - 1 is a cell's position when the grid is read row by row from the
+    top left (data.yaml's numbering), so its row is (cell_id - 1) // n_columns
+    and its column (cell_id - 1) % n_columns. Cells without a value get
+    `fill`. In R: r <- rast(nrows, ncols); r[cell_ids] <- values.
+
+    Refuses cell_ids off the grid, and repeated ones, which would otherwise
+    overwrite each other without a sound.
+    """
+    cell_ids = np.asarray(cell_ids).ravel()
+    values = np.asarray(values, dtype=float).ravel()
+    n_cells = grid["n_rows"] * grid["n_columns"]
+    if len(cell_ids) != len(values):
+        raise ValueError(f"{len(cell_ids)} cell_ids but {len(values)} values")
+    if len(cell_ids) and (cell_ids.min() < 1 or cell_ids.max() > n_cells):
+        raise ValueError(f"cell_ids must lie between 1 and {n_cells:,} (the grid in data.yaml)")
+    if len(np.unique(cell_ids)) != len(cell_ids):
+        raise ValueError("Repeated cell_ids: one value per cell")
+    array = np.full(n_cells, fill, dtype=float)
+    array[cell_ids - 1] = values
+    return array.reshape(grid["n_rows"], grid["n_columns"])
 
 
 def aspect_components(aspect_degrees, slope_min):
