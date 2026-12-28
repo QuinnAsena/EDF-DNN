@@ -3027,3 +3027,98 @@ downsampled. 258 tests pass (3 new); every chunk of the report ran on the
 real runs; not test-rendered (that would move the committed HTML).
 `manual_zone/scratch/figures_models.py` now draws `unets.png` and
 `tiles.png` and the updated `pipeline.png`.
+
+## Calibration: the fixed correction for 1:1 training (2026-12-28)
+
+**The question (the user):** after the reruns, the U-Net's mean
+probability matched the burned share and the others' was twice it; is the
+U-Net then the clear winner? No: that comes from the training recipe (1:1
+downsampling for the MLPs and the CNN, the real share for the U-Net), and a
+fixed formula undoes it.
+
+**The correction** ("prior correction"): downsampling keeps every burned
+training pixel and a fraction beta = s / (1 - s) of the unburned ones (s:
+the training folds' burned share, 0.158-0.169 over the 12 rounds), so a
+model's odds come out 1 / beta (about 5) times too high. Multiplying them
+by beta, i.e. plogis(qlogis(p) + log(beta)), puts them back; ranks, ROC
+AUC and average precision don't change. References (searched and checked
+2026-12-28): Prentice & Pyke 1979; King & Zeng 2001; Elkan 2001; Saerens
+et al. 2002; Dal Pozzolo et al. 2015; Buda et al. 2018; Phelps & Woolford
+2021a, b; Phelps, Lizotte & Woolford (preprint: for random forests the
+formula can leave estimates high, so check on held-out data);
+van den Goorbergh et al. 2022; Carriero et al. 2025; Phillips & Elith 2013;
+Preisler et al. 2004. Full list with links: `modelling_process.qmd`,
+"Calibration".
+
+**Checked on the ensembles' validation predictions** (half 2, 12 folds,
+`manual_zone/scratch/calibration_check.py`, results in
+`runs/scratch_calibration/folds.csv`; the test set not read):
+
+| Model | Mean p: as trained -> corrected (16.6%) | Brier skill: as trained -> corrected | Platt on half 1 |
+|---|---|---|---|
+| FeedforwardSingle | 0.375 -> 0.148 | −0.287 -> 0.140 | 0.125 |
+| FeedforwardTwo | 0.379 -> 0.152 | −0.304 -> 0.139 | 0.129 |
+| FeedforwardTapered | 0.372 -> 0.149 | −0.282 -> 0.135 | 0.129 |
+| PatchCNN | 0.360 -> 0.158 | −0.265 -> 0.141 | 0.151 |
+| U-Net (no correction) | 0.176 | 0.129 | 0.132 |
+
+- Corrected, the CNN's Brier skill beats the U-Net's on 9 of 12 folds
+  (+0.012 on average, −0.12 to +0.11): a tie, like the ranking.
+- By bin (half 2 pooled): below about 0.4 (about 90% of pixels) within
+  0.03 of the observed share; above it every model predicts too high, the
+  uncorrected U-Net as well (CNN 0.75 -> 61%, U-Net 0.65 -> 56%):
+  overconfidence in unseen blocks, not the correction. The 2026-12-16
+  worry (the textbook correction over-corrected the colleague's bins) does
+  not hold for ours: the corrected means sit 5-10% under the share, not
+  far under.
+- Platt scaling (fitted on half 1, scored on half 2) did no better: MLPs
+  −0.005 to −0.015, CNN +0.010, each better on about half the folds. Not
+  worth a fitted step and its choices.
+- Test set (scored once with the correction, the recipe fixed above):
+  Brier skill corrected CNN 0.159, U-Net 0.144, MLPs 0.110-0.118; every
+  model's mean (0.12-0.16) is under the test blocks' 17.6%: those blocks
+  burned more than the pool (16.4%).
+
+**Decided (the user): route 1,** the fixed correction. Code:
+`undo_downsampling` in `src/edf_dnn/train/calibration.py` (tests in
+`tests/test_calibration.py`, one of them against run.py's own
+`downsample` on a made-up population); the report's `calibrated_ensemble`
+and `print_calibration` (each cross-validation round with its own training
+share; the test ensemble with the mean over the rounds, which moves a
+probability of 0.5 by at most 0.006 against either end). `predict.py` will
+apply it to the MLP and CNN ensembles. Not taken: route 2 (retrain without
+balancing, about 15 GPU hours; the user: worried unbalanced training
+would hurt; the U-Net shows it doesn't, for ranking) and route 3 (fitted
+calibration, above). 262 tests pass.
+
+**Addendum (2026-12-28, later): thresholds, why balance, and an unbalanced CNN.**
+
+- *Thresholds* (only if a burned/unburned map is wanted; the probability
+  map is the main product). On the calibrated CNN ensemble, chosen on half
+  1 (all folds pooled) and scored on half 2 (16.7% burned): 0.5 flags 9%
+  of pixels and catches 28% of the burned ones (TSS 0.23); flagging as many
+  as burned (t = 0.34) flags 16% and catches 45% (0.35); maximum TSS (t =
+  0.14, near the burned share, as expected for calibrated probabilities)
+  flags 36% and catches 72% (0.44); a cost ratio of 4 (t = 0.2) flags 27%
+  and catches 62% (0.42). The U-Net and FeedforwardTwo are within a few
+  points. References: Liu et al. 2005 (Ecography 28: 385-393), Freeman &
+  Moisen 2008 (Ecological Modelling 217: 48-58), Elkan 2001.
+- *Why balance at all:* the MLPs and the CNN followed the colleague's 1:1
+  design (her XGBoost), and a balanced epoch is 3 times cheaper. The U-Net
+  can't drop pixels from a tile, and its weighting and masking options
+  didn't change the ranking (NOTES 2026-12-23). So balancing is a workflow
+  choice, harmless once corrected, not a need.
+- *The correction with repeats, folds and starts:* each model with the
+  share of the pixels it trained on (never the share it predicts). A
+  round's 5 starts share one value; the 60-model test ensemble is
+  corrected with the mean over the rounds in the report, and `predict.py`
+  should correct each round's average with its own share, then average.
+- *An unbalanced CNN (side check):* `run.py` gets `downsamples(experiment)`:
+  `balance: false` under `training` turns downsampling off for an MLP or
+  CNN; the U-Net never downsamples and refuses `balance: true`. Config
+  `cnn_patch_unbalanced.yaml`: cnn_patch's setting 12 with `balance:
+  false`. The report's calibration reads `downsamples`, so that run is
+  left uncorrected. 5 new tests (267). Run from a separate checkout (git
+  worktree `~/projects/EDF-DNN-side-runs`, links to `data/` and `runs/`;
+  runbook, "Running while you edit"), so the user can edit the reports
+  while it runs.

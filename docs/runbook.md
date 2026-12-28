@@ -406,6 +406,33 @@ arithmetic differs slightly, so theirs land close (ROC AUC within about
 0.01) but not equal, and on a flat half-1 curve the best epoch can move far
 (14 against 74 in the pre-launch check, NOTES 2026-12-22).
 
+### Running while you edit: a separate checkout
+
+`run.py` records whether the tree is clean when a run starts and again
+when step (d) starts, hours later. To keep editing (a report, say) while a
+run goes, run it from a separate checkout of the commit instead: a git
+worktree, its own pixi environment (made from the pixi cache in seconds),
+and links to this tree's `data/` and `runs/`, so it reads the same data
+copy and writes its run folder here. The links aren't ignored by
+`.gitignore` (`/data/` matches folders only), so the run's git calls get an
+exclude file naming them through `GIT_CONFIG_*` variables:
+
+```bash
+git worktree add --detach ~/projects/EDF-DNN-side-runs <commit>
+cd ~/projects/EDF-DNN-side-runs
+ln -s ~/projects/EDF-DNN/data data && ln -s ~/projects/EDF-DNN/runs runs
+printf '/data\n/runs\n' > ~/projects/side-runs-exclude
+pixi install -e cuda
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0=~/projects/side-runs-exclude
+git status --porcelain                  # must print nothing
+nohup setsid bash -c '...the run as above...' > /dev/null 2>&1 < /dev/null &
+```
+
+Afterwards: `git worktree remove ~/projects/EDF-DNN-side-runs` (from this
+tree) removes the checkout; the run folder stays in `runs/`. First used for
+`cnn_patch_unbalanced` (2026-12-28): the CNN's chosen setting with
+`balance: false`, a side check on 1:1 downsampling (NOTES 2026-12-28).
+
 ## Checking the pipeline step by step
 
 Scripts in `manual_zone/scratch/`, in pipeline order, to step through with

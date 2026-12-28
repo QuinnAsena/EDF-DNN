@@ -245,7 +245,146 @@ pool; together they cover all of it.
 Result (2026-12-25, new table): on the test set, single final model →
 ensemble, the CNN goes from 0.693 to 0.793 and the U-Net from 0.718 to
 0.770; the MLPs gain 0.004 to 0.012. The single final model stays on record
-beside the ensemble.
+beside the ensemble. The MLP and CNN ensembles' probabilities are then
+corrected for the 1:1 training (see "Calibration").
+
+## Calibration
+
+**In short:** the MLPs and the CNN train on 1:1 pixels, so their
+probabilities come out about twice the real burned share. A fixed formula
+puts them back on the real share, with nothing fitted. The U-Net trains on
+the real share and needs no correction. Calibration means that a predicted
+0.3 really burns about 30% of the time.
+
+**Why 1:1 training inflates the probabilities.** Downsampling keeps every
+burned training pixel and a fraction β of the unburned ones. For 1:1,
+β = burned ÷ unburned = s / (1 − s), where s is the burned share of the
+training folds (16% to 17% here, so β ≈ 0.2). Among pixels with the same
+drivers, the model sees unburned ones only β times as often as they occur,
+so it learns odds of burning 1/β ≈ 5 times too high. By Bayes' rule, a
+pixel whose real chance is p gets
+
+p~balanced~ = p / (p + β (1 − p)).
+
+**The correction** inverts that: multiply the model's odds by β,
+
+p = β p~model~ / (β p~model~ + 1 − p~model~),
+
+or on the logit scale logit(p) = logit(p~model~) + log β: the intercept
+shift of case–control logistic regression. In R:
+`plogis(qlogis(p_model) + log(beta))`. With s = 0.164 (β = 0.196), a model
+probability of 0.2 becomes 0.047, 0.5 becomes 0.164 and 0.8 becomes 0.44.
+
+- It keeps the order of the pixels, so ROC AUC and average precision don't
+  change; only the level of the probabilities moves.
+- Each cross-validation round uses its own training folds' share. The final
+  ensemble uses the mean over the 12 rounds (0.164; the rounds span 0.158
+  to 0.169, which moves a probability of 0.5 by at most 0.006).
+- Code: `undo_downsampling` in `src/edf_dnn/train/calibration.py`; the
+  check below in `manual_zone/scratch/calibration_check.py`.
+
+**Standard practice, with a long history:**
+
+- Case–control studies and rare-event logistic regression: sample every
+  event and a fraction of non-events, then correct the intercept ("prior
+  correction"; Prentice & Pyke 1979; King & Zeng 2001).
+- Classifiers and neural networks: adjusting the outputs to the real class
+  shares without retraining (Saerens et al. 2002; Elkan 2001). For
+  undersampling specifically, Dal Pozzolo et al. (2015) give this formula
+  and show the ranking is unaffected. For CNNs, Buda et al. (2018) adjust
+  the outputs for the class shares.
+- Fire occurrence: machine-learning models trained on balanced data
+  overpredicted the number of fires unless calibrated (Phelps & Woolford
+  2021a, b). Burn-probability models fitted to a sample of non-fire cells
+  carry the sampling fraction as a fixed offset (Brillinger et al. 2003;
+  Preisler et al. 2004).
+- Ecology: presence–background models give only relative probabilities
+  unless the prevalence is supplied (Phillips & Elith 2013). Here the
+  burned share is known exactly.
+- If probabilities matter, balancing may not be worth it at all: in
+  clinical risk models it did not improve AUC and made the probabilities
+  too high (van den Goorbergh et al. 2022; Carriero et al. 2025). Our
+  U-Net, trained unbalanced, ranks as well as the others.
+
+**The assumption, and the check.** The formula is exact if the model's
+probabilities were right on its own 1:1 training mix. Neural networks
+trained on log loss are usually close (Niculescu-Mizil & Caruana 2005), but
+the result should be checked on held-out pixels at the real share: for
+random forests the formula can leave the estimates too high (Phelps et al.,
+preprint). Our check, on half 2 of all 12 folds (the ensembles,
+validation pixels only, 16.6% burned):
+
+| Model | Mean probability: as trained → corrected | Brier skill: as trained → corrected | Brier skill, Platt scaling fitted on half 1 |
+|---|---|---|---|
+| FeedforwardSingle | 0.375 → 0.148 | −0.287 → 0.140 | 0.125 |
+| FeedforwardTwo | 0.379 → 0.152 | −0.304 → 0.139 | 0.129 |
+| FeedforwardTapered | 0.372 → 0.149 | −0.282 → 0.135 | 0.129 |
+| PatchCNN | 0.360 → 0.158 | −0.265 → 0.141 | 0.151 |
+| U-Net | 0.176 (no correction) | 0.129 | 0.132 |
+
+- Corrected, the MLPs and the CNN land just under the real share, and
+  their Brier skill is level with the U-Net's.
+- By probability bin (all folds' half 2 pooled): below about 0.4, where
+  about 90% of the pixels are, the corrected probabilities match the share
+  that burned within 0.03. Above that, every model predicts too high, the
+  uncorrected U-Net as well (the CNN's 0.75 bin burned 61%, the U-Net's
+  0.65 bin 56%). The pixels a model is surest about burn less often than
+  it says in blocks it never saw; the correction doesn't cause that.
+- A fitted calibration (Platt scaling: a logistic regression of the label
+  on the logit of the probability, fitted on half 1 and scored on half 2)
+  did no better: slightly worse for the MLPs, slightly better for the CNN,
+  each on about half the folds. It would add a fitted step and its own
+  choices for no clear gain, so the fixed formula stands.
+
+**Alternatives not taken:** retraining the MLPs and the CNN without
+balancing, as the U-Net is (about 15 GPU hours, and the chosen settings
+may change); or a fitted calibration (above).
+
+**References**
+
+- Brillinger, Preisler & Benoit (2003). Risk assessment: a forest fire
+  example. *Science and Statistics*, IMS Lecture Notes 40.
+  [Project Euclid](https://www.projecteuclid.org/download/pdf_1/euclid.lnms/1215091142)
+- Buda, Maki & Mazurowski (2018). A systematic study of the class imbalance
+  problem in convolutional neural networks. *Neural Networks* 106: 249–259.
+  [arXiv](https://arxiv.org/abs/1710.05381)
+- Carriero et al. (2025). The harms of class imbalance corrections for
+  machine learning based prediction models. *Statistics in Medicine*.
+  [arXiv](https://arxiv.org/abs/2404.19494)
+- Dal Pozzolo, Caelen, Johnson & Bontempi (2015). Calibrating probability
+  with undersampling for unbalanced classification. IEEE SSCI: 159–166.
+  [IEEE](https://ieeexplore.ieee.org/document/7376606)
+- Elkan (2001). The foundations of cost-sensitive learning. IJCAI: 973–978.
+  [IJCAI](https://ijcai.org/proceedings/2001/133)
+- King & Zeng (2001). Logistic regression in rare events data. *Political
+  Analysis* 9(2): 137–163. [Harvard](https://dash.harvard.edu/handle/1/4125045)
+- Niculescu-Mizil & Caruana (2005). Predicting good probabilities with
+  supervised learning. ICML: 625–632.
+  [ML Anthology](https://mlanthology.org/icml/2005/niculescumizil2005icml-predicting)
+- Phelps & Woolford (2021a). Guidelines for effective evaluation and
+  comparison of wildland fire occurrence prediction models. *International
+  Journal of Wildland Fire* 30(4): 225–240.
+  [CSIRO](https://publish.csiro.au/wf/fulltext/WF20134)
+- Phelps & Woolford (2021b). Comparing calibrated statistical and machine
+  learning methods for wildland fire occurrence prediction. *International
+  Journal of Wildland Fire* 30(11): 850–870.
+  [CSIRO](https://publish.csiro.au/WF/WF20139)
+- Phelps, Lizotte & Woolford (preprint). Challenges learning from imbalanced
+  data using tree-based models. [arXiv](https://arxiv.org/abs/2412.16209)
+- Phillips & Elith (2013). On estimating probability of presence from
+  use–availability or presence–background data. *Ecology* 94(6): 1409–1419.
+- Preisler, Brillinger, Burgan & Benoit (2004). Probability based models for
+  estimation of wildfire risk. *International Journal of Wildland Fire*
+  13(2): 133–142. [CSIRO](https://publish.csiro.au/WF/WF02061)
+- Prentice & Pyke (1979). Logistic disease incidence models and
+  case-control studies. *Biometrika* 66(3): 403–411.
+- Saerens, Latinne & Decaestecker (2002). Adjusting the outputs of a
+  classifier to new a priori probabilities: a simple procedure. *Neural
+  Computation* 14(1): 21–41.
+  [ULB](https://dipot.ulb.ac.be/dspace/bitstream/2013/68391/1/Decaestecker_NeuralComp02.pdf)
+- van den Goorbergh, van Smeden, Timmerman & Van Calster (2022). The harm of
+  class imbalance corrections for risk prediction models. *JAMIA* 29(9):
+  1525–1534. [PMC](https://pmc.ncbi.nlm.nih.gov/articles/PMC9382395)
 
 ## The U-Net
 
@@ -292,8 +431,8 @@ encoder                                          decoder
   but never their labels.
 - **No downsampling.** Unburned pixels can't be dropped from inside a tile,
   so the U-Net trains on the real burned share (about 17%). Its
-  probabilities should then need no correction; the MLPs and the CNN,
-  trained 1:1, predict about twice the real share.
+  probabilities need no correction; the MLPs and the CNN, trained 1:1,
+  predict about twice the real share until corrected (see "Calibration").
 - **Prediction from overlapping tiles.** Tiles are cut every 32 cells, and
   each pixel is predicted from the tile where it sits most centrally, so it
   sees at least 19 km in every direction. The result is one probability per
@@ -335,5 +474,6 @@ the ensemble of 60)
   cross-validation and 0.770 on the test set (MLPs 0.774–0.777 and
   0.761–0.769; CNN 0.787 and 0.793).
 - **Probabilities at the real level:** a mean of 0.16 against 17.6%
-  burned, and the only positive Brier skill score (+0.14).
+  burned, and the only positive Brier skill score as trained (+0.14). After
+  the fixed correction the others reach 0.11 to 0.16 (see "Calibration").
 - **Cheap:** 0.9 minutes per training, 12.6 hours for the grid search.

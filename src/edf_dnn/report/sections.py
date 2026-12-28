@@ -14,7 +14,8 @@ from IPython.display import display
 
 from edf_dnn.report import figures
 from edf_dnn.report.runs import (EXPERIMENTS, EXPLORE, GLOSSARY, METRIC_LABELS, PERFECT_SCORES, RUNS,
-                                 best_finished_run, calibration_table, chosen_fold_scores, chosen_setting,
+                                 best_finished_run, calibrated_ensemble, calibration_table, chosen_fold_scores,
+                                 chosen_setting, trained_downsampled,
                                  confusion_counts, describe_setting, expected_trainings, fold_table, has_ensemble,
                                  hyperparameter_names, load_experiment, metric_table, no_skill_scores,
                                  paired_differences, ranked_settings, read_glossary, repeat_offsets_km, run_record,
@@ -238,8 +239,9 @@ def print_final_model(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
     experiment, _ = load_experiment(name, experiments_dir)
     hyperparameters = hyperparameter_names(experiment)
     test_results, chosen = chosen_setting(run_dir)
-    # The U-Net trains on whole tiles, never downsampled (run.train_model_on_fold)
-    balancing = "not balanced (whole tiles)" if uses_tiles(experiment) else "downsampled 1:1"
+    # As run.py decides it: the U-Net (whole tiles) and `balance: false` runs aren't downsampled
+    balancing = ("downsampled 1:1" if trained_downsampled(experiment)
+                 else "not balanced (whole tiles)" if uses_tiles(experiment) else "not balanced")
     print(f"Final model: setting {int(test_results['setting'])} ({describe_setting(chosen, hyperparameters)}), "
           f"trained {int(test_results['epochs'])} epochs (the median best epoch) on the whole pool, {balancing}. "
           f"Test set: {test_results['test_burned_share']:.1%} burned. Recall, specificity, precision and "
@@ -358,6 +360,47 @@ def print_ensemble(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
               f"starts on every fold of every repeat; the test set is {ensemble_results['test_burned_share']:.1%} "
               f"burned, so a calibrated model's mean probability is about {ensemble_results['test_burned_share']:.2f}."
               "\n")
+    print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
+
+
+def print_calibration(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """One row per ensemble: its probability level before and after the fixed correction for downsampling.
+
+    Cells read "as trained → corrected"; a model trained at the real burned
+    share (the U-Net) is shown once, uncorrected. Cross-validation: half 2,
+    the mean over the folds; test set: the ensemble's average of all its
+    models (calibrated_ensemble). The burned share is in brackets beside the
+    mean probability: a calibrated model's mean probability matches it.
+    """
+    rows = []
+    for name in names:
+        run_dir = runs_dir / name
+        experiment, _ = load_experiment(name, experiments_dir)
+        architecture = experiment["model"]["architecture"]
+        if run_status(run_dir) != "done" or not has_ensemble(run_dir):
+            rows.append({"model": architecture, "correction": "ensemble not finished yet"})
+            continue
+        downsampled = trained_downsampled(experiment)
+        places = calibrated_ensemble(name, runs_dir, experiments_dir).set_index("place")
+
+        def cell(place, key, share=False):
+            values = places.loc[place]
+            text = (f"{values[key]:.3f} → {values[key + '_corrected']:.3f}" if downsampled
+                    else f"{values[key]:.3f}")
+            return text + (f" ({values['burned_share']:.3f})" if share else "")
+
+        rows.append({
+            "model": architecture,
+            "correction": "fixed (trained 1:1)" if downsampled else "none (trained at the real share)",
+            "cross-validation mean probability (burned share)": cell("cross-validation", "mean_probability", True),
+            "cross-validation Brier skill score": cell("cross-validation", "brier_skill_score"),
+            "test mean probability (burned share)": cell("test set", "mean_probability", True),
+            "test Brier skill score": cell("test set", "brier_skill_score"),
+            "test log loss": cell("test set", "log_loss"),
+        })
+    print("Each cell: as trained → after the fixed correction for downsampling (`train/calibration.py`). "
+          "Ranking scores (ROC AUC, average precision) don't change. Cross-validation: the ensembles' half 2, "
+          "mean over the 12 folds; test set: the ensembles.\n")
     print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
 
 

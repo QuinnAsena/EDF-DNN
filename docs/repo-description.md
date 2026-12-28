@@ -52,8 +52,9 @@ says what will go there.
 | `models/unet.py` | `UNet`: three levels of two convolution blocks and 2 x 2 pooling down, bilinear upsampling and skip connections up; one logit per cell of the tile |
 | `train/loop.py` | `choose_device` (and `set_float_precision`: TF32 for convolutions only), `MaskedBCEWithLogitsLoss` (the U-Net's loss, over labelled cells only), `train_one_epoch`, `predict_probabilities` (per-pixel probabilities), `fit` (early stopping on validation ROC AUC) |
 | `train/metrics.py` | One function for all metrics (ROC AUC, average precision, Brier and its skill score, log loss, recall, specificity, precision, TSS) |
+| `train/calibration.py` | `undo_downsampling`: the fixed correction that puts a 1:1-trained model's probabilities back on the real burned share (the MLPs and the CNN; not the U-Net) |
 | `train/run.py` | The one command that runs an experiment from its config file: `pixi run python -m edf_dnn.train.run configs/experiments/<name>.yaml`. MLPs, the patch CNNs and the U-Net; blocked folds with validation halves and repeats, `--resume` after a stop, `--final-only`; step (d), the ensemble of 5 random starts on every fold (`--ensemble-only`) |
-| `report/runs.py` | What a run folder holds, as numbers: progress, ranked settings, the fold table, and the metric calculations behind the report's figures (confusion counts, threshold sweep, calibration bins, no-skill scores), on `compute_metrics`' definitions |
+| `report/runs.py` | What a run folder holds, as numbers: progress, ranked settings, the fold table, and the metric calculations behind the report's figures (confusion counts, threshold sweep, calibration bins, no-skill scores), on `compute_metrics`' definitions; the ensembles' probability level before and after the correction for downsampling (`calibrated_ensemble`) |
 | `report/figures.py` | The reports' figures (fold maps, learning curves, ROC and precision-recall curves, confusion matrix, threshold and calibration plots), in the scratch figures' dark colours |
 | `report/sections.py` | Blocks of markdown that a report's `output: asis` chunks print: one line in the `.qmd` per table or set of tabs |
 | `predict.py` | Applies a trained run to the future grid and writes a GeoTIFF |
@@ -110,6 +111,7 @@ runs/x/  (config, git commit, splits and folds, metrics, predictions, weights, s
         │
         ├──► report/ ──► reports/*.qmd   plots and tables
         └──► predict.py             future burn-probability GeoTIFF
+                                    (MLPs and CNN: corrected for 1:1 training, train/calibration.py)
 ```
 
 ## Old repo to new repo

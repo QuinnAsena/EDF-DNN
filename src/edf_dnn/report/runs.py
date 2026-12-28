@@ -13,7 +13,9 @@ import pandas as pd
 from sklearn.calibration import calibration_curve
 
 from edf_dnn.data.source import REPO_ROOT
-from edf_dnn.train.run import grid_settings, load_configs
+from edf_dnn.train.calibration import undo_downsampling
+from edf_dnn.train.metrics import compute_metrics
+from edf_dnn.train.run import downsamples, grid_settings, load_configs
 
 RUNS = REPO_ROOT / "runs"
 EXPLORE = RUNS / "explore_data"          # `pixi run explore`'s summary of the data table
@@ -312,6 +314,71 @@ def chosen_fold_scores(names, metric="roc_auc", runs_dir=RUNS, experiments_dir=E
     if not frames:
         return pd.DataFrame(columns=["model", "repeat", "fold", "score"])
     return pd.concat(frames, ignore_index=True)   # stack the runs, like dplyr::bind_rows()
+
+
+# ---------------------------------------------------------------------------
+# Calibration: the fixed correction for downsampling (train/calibration.py)
+# ---------------------------------------------------------------------------
+
+def trained_downsampled(experiment):
+    """Whether a run trained on 1:1 pixels, as run.py decides it (run.downsamples): not the U-Net, nor `balance: false`."""
+    return downsamples(experiment)
+
+
+def training_burned_shares(run_dir):
+    """Each round's burned share of its training pixels before downsampling: repeat, fold, training_burned_share.
+
+    Every pool pixel is validated once per repeat, so one start's validation
+    predictions (ensemble_predictions.parquet) hold every pool pixel's label;
+    a round's training pixels are its repeat's other three folds.
+    """
+    labels = pd.read_parquet(run_dir / "ensemble_predictions.parquet", columns=["repeat", "fold", "label"],
+                             filters=[("start", "==", 1)])
+    rows = []
+    for (repeat, fold), _ in labels.groupby(["repeat", "fold"]):
+        in_repeat = labels[labels["repeat"] == repeat]
+        rows.append({"repeat": repeat, "fold": fold,
+                     "training_burned_share": in_repeat.loc[in_repeat["fold"] != fold, "label"].mean()})
+    return pd.DataFrame(rows)
+
+
+def calibrated_ensemble(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """An ensemble's probability level before and after the fixed correction, in cross-validation and on the test set.
+
+    Cross-validation: each fold's 5 starts averaged, scored on half 2, the
+    mean over the folds; each fold corrected with its own round's training
+    share. Test set: the average of all the models, corrected with the mean
+    training share over the rounds (they span about 16% to 17%, so the
+    choice moves a probability of 0.5 by less than 0.01). A run that didn't
+    downsample (the U-Net) is left as it is: corrected equals as trained.
+    Returns one row per place ("cross-validation", "test set"): burned share,
+    and mean probability, Brier skill score and log loss as trained and corrected.
+    """
+    run_dir = runs_dir / name
+    experiment, _ = load_experiment(name, experiments_dir)
+    downsampled = trained_downsampled(experiment)
+    shares = training_burned_shares(run_dir).set_index(["repeat", "fold"])["training_burned_share"]
+    predictions = pd.read_parquet(run_dir / "ensemble_predictions.parquet")
+    # The ensemble's prediction: the mean of the starts, pixel by pixel
+    averaged = predictions.groupby(["repeat", "fold", "cell_id"], as_index=False).agg(
+        label=("label", "first"), probability=("probability", "mean"))
+    halves = pd.read_parquet(run_dir / "folds.parquet", columns=["repeat", "cell_id", "half"])
+    scoring = averaged.merge(halves, on=["repeat", "cell_id"]).query("half == 2")
+
+    def scores(labels, probabilities, share):
+        corrected = undo_downsampling(probabilities, share) if downsampled else probabilities
+        before, after = compute_metrics(labels, probabilities), compute_metrics(labels, corrected)
+        return {"burned_share": before["burned_share"],
+                "mean_probability": np.mean(probabilities), "mean_probability_corrected": np.mean(corrected),
+                **{f"{key}{suffix}": metrics[key] for key in ("brier_skill_score", "log_loss")
+                   for suffix, metrics in (("", before), ("_corrected", after))}}
+
+    folds = pd.DataFrame([scores(rows["label"].to_numpy(), rows["probability"].to_numpy(), shares[key])
+                          for key, rows in scoring.groupby(["repeat", "fold"])])
+    test = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet", columns=["label", "probability"])
+    return pd.DataFrame([{"place": "cross-validation", **folds.mean().to_dict()},
+                         {"place": "test set", **scores(test["label"].to_numpy(), test["probability"].to_numpy(),
+                                                        shares.mean())}])
 
 
 def paired_differences(fold_scores, reference):

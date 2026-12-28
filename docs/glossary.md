@@ -124,6 +124,8 @@ on test (`train_final_model` in `run.py`).
 | Brier skill score | Brier score relative to always predicting the burned share. 1 = perfect, 0 = no skill, below 0 = worse than that. See Skill score | `train/metrics.py` | `1 - BS / BS_reference` |
 | Log loss | Binary cross-entropy as an evaluation score: like Brier, but punishes confident mistakes much harder; lower is better | `train/metrics.py` | binomial deviance / (2n) |
 | Calibration | Whether a predicted 0.7 really means about 70% of such pixels burn | | |
+| Prior correction (undoing downsampling) | Puts a 1:1-trained model's probabilities back on the real burned share: multiply its odds by beta = burned / unburned share of the training pixels (about 0.2 here). A fixed formula, nothing fitted; keeps the pixels' order, so ROC AUC is unchanged (King & Zeng 2001; Dal Pozzolo et al. 2015; `modelling_process.qmd`, "Calibration") | `undo_downsampling` in `train/calibration.py` | `plogis(qlogis(p) + log(beta))` |
+| Platt scaling | A fitted calibration: logistic regression of the label on the logit of the probability, on held-out predictions (Platt 1999). Tried on half 1 and scored on half 2: no better than the prior correction here | `manual_zone/scratch/calibration_check.py` | `glm(y ~ qlogis(p), family = binomial)` |
 | Reliability diagram | Calibration as a plot: pixels binned by predicted probability, each bin's share that burned against its mean prediction. On the diagonal = well calibrated; below it = probabilities too high | `calibration_table` in `report/runs.py`, `report/figures.py` | `rms::val.prob()` |
 
 ## Spatial models (CNN, U-Net)

@@ -1,0 +1,31 @@
+# configs/experiments/cnn_patch_unbalanced.yaml
+# A side check (the user, 2026-12-28; NOTES 2026-12-28, "Calibration"):
+# the CNN's chosen setting from cnn_patch (setting 12) with one change, no
+# 1:1 downsampling. It trains on every training pixel at the real burned
+# share, as the U-Net does, so its probabilities need no correction. Does it
+# rank as well as the balanced CNN (ensemble ROC AUC 0.787 in
+# cross-validation), and are its probabilities as good as the balanced
+# CNN's after the fixed correction (Brier skill 0.141)? The main line stays
+# cnn_patch, which matches the colleague's balanced workflow.
+# One setting x 4 folds x 3 repeats = 12 trainings, then the final model and
+# the ensemble of 60. Each epoch is about 3 times the balanced one (793,000
+# training pixels instead of 264,000 in round 1): about 6-7 hours on the GPU.
+
+name: cnn_patch_unbalanced       # = the run folder name; keep equal to this file's name
+overwrite: false
+
+model:
+  architecture: PatchCNN
+  hidden_size: [128]             # setting 12 of cnn_patch, as chosen there (2026-12-25)
+  dropout: [0.3]
+  patch_size: [9]
+
+training:
+  balance: false                 # the one change: no downsampling (run.downsamples)
+  learning_rate: [1.0e-4]
+  weight_decay: [0.1]
+  batch_size: 256                # as cnn_patch: the same pixels per weight update, so about 3 times the updates per epoch
+  max_epochs: 1000
+  patience: 10                   # as cnn_patch
+
+device: auto

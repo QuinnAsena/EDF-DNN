@@ -35,7 +35,7 @@ ul.task-list li input[type="checkbox"] {
 <link href="modelling_process_files/libs/quarto-html/quarto-syntax-highlighting-587c61ba64f3a5504c4d52d930310e48.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="modelling_process_files/libs/bootstrap/bootstrap.min.js"></script>
 <link href="modelling_process_files/libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="modelling_process_files/libs/bootstrap/bootstrap-2c5577c17eae1a85b852b5ba4cbe5f77.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="modelling_process_files/libs/bootstrap/bootstrap-72489c4ee740b35ea635059ff36fe39d.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 
 
 </head>
@@ -53,7 +53,10 @@ ul.task-list li input[type="checkbox"] {
   <li><a href="#why-the-validation-fold-is-split-in-two" id="toc-why-the-validation-fold-is-split-in-two" class="nav-link" data-scroll-target="#why-the-validation-fold-is-split-in-two">Why the validation fold is split in two</a></li>
   <li><a href="#what-each-model-sees" id="toc-what-each-model-sees" class="nav-link" data-scroll-target="#what-each-model-sees">What each model sees</a></li>
   <li><a href="#repeating-the-split" id="toc-repeating-the-split" class="nav-link" data-scroll-target="#repeating-the-split">Repeating the split</a></li>
+  <li><a href="#what-cross-validation-produces" id="toc-what-cross-validation-produces" class="nav-link" data-scroll-target="#what-cross-validation-produces">What cross-validation produces</a></li>
   <li><a href="#after-cross-validation" id="toc-after-cross-validation" class="nav-link" data-scroll-target="#after-cross-validation">After cross-validation</a></li>
+  <li><a href="#calibration" id="toc-calibration" class="nav-link" data-scroll-target="#calibration">Calibration</a></li>
+  <li><a href="#the-u-net" id="toc-the-u-net" class="nav-link" data-scroll-target="#the-u-net">The U-Net</a></li>
   </ul>
 </nav>
 </div>
@@ -90,11 +93,13 @@ Draft, 2026-12-17. Steps 1-6 describe compare_models_blocked_cv.py, the
 comparison of model types, and run.py, which uses the same blocked folds
 and halves since 2026-12-17, plus the repeats ("Repeating the split");
 "After cross-validation" is run.py's final step. Numbers: the historical table of 2026-12-10, data.yaml of 2026-12-16
-(89 variables, test_fraction 0.2, 4 folds, 200 km blocks).
+(89 variables, test_fraction 0.2, 4 folds, 200 km blocks), unless marked. Updated 2026-12-26 for the
+table of 2026-12-23 (99 variables: topography summarised over each cell; 5 more pixels; the same test
+blocks, now named in data.yaml) and the runs of 2026-12-25.
 -->
 <section id="overview" class="level2">
 <h2 class="anchored" data-anchor-id="overview">Overview</h2>
-<p>Every model predicts <code>burned01</code>: whether more than half of a 1.2 km cell burned between 2010 and 2024. It does so from 89 drivers: fire weather, vegetation, time since fire and terrain. The historical table has 1,311,645 cells with at least 20% forest (pixels), of which 16.6% burned.</p>
+<p>Every model predicts <code>burned01</code>: whether more than half of a 1.2 km cell burned between 2010 and 2024. It does so from 99 drivers: fire weather, vegetation, time since fire and terrain. The historical table has 1,311,650 cells with more than 20% forest (pixels), of which 16.6% burned.</p>
 <p>To compare models fairly, every model is trained and scored on exactly the same pixels, and scored only on places it did not learn from. We use <strong>spatial cross-validation</strong>: the map is cut into blocks of 200 × 200 km, and whole blocks, not single pixels, go to training or validation. Neighbouring pixels are alike. If a pixel’s neighbours were in training, a model could score well by recognising the place rather than by learning what drives fire. With whole blocks, a validation pixel sits a median of 50 km from the nearest training pixel.</p>
 <p>The split follows our colleague’s XGBoost models: 200 km blocks, a test set of about 20% of the pixels, and four cross-validation folds of about 20% each.</p>
 <table class="caption-top table">
@@ -171,7 +176,7 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 <ul>
 <li>Two variables are transformed by a fixed formula first: flow accumulation by log10, topographic position by asinh. Otherwise a few extreme cells would squeeze every other value into a corner of the scale.</li>
 <li>Rescale each variable to 0–1 with the minimum and maximum of the training pixels only, so nothing about the validation or test pixels leaks into training.</li>
-<li>Downsample to 1:1: every burned training pixel, plus the same number of unburned ones drawn at random. This keeps about a third of the training pixels (264,426 of 793,432 in round 1). The validation pixels keep their real burned share, as the map will.</li>
+<li>Downsample to 1:1: every burned training pixel, plus the same number of unburned ones drawn at random. This keeps about a third of the training pixels (264,426 of 793,437 in round 1). Not the U-Net: it trains on whole tiles at the real burned share. The validation pixels keep their real burned share, as the map will.</li>
 </ul></li>
 <li><strong>Train.</strong>
 <ul>
@@ -186,12 +191,17 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 <li><strong>Repeat.</strong>
 <ul>
 <li>Every model on every fold.</li>
-<li>Each network is also trained from three different random starts (<em>seeds</em>: starting weights, order of the training pixels, dropout) on the same pixels. The spread over seeds shows how much a score moves by chance alone, so we know which differences between models count.</li>
+<li>In the comparison of model types, each network was also trained from three different random starts (<em>seeds</em>: starting weights, order of the training pixels, dropout) on the same pixels. The spread over seeds shows how much a score moves by chance alone, so we know which differences between models count. <code>run.py</code>’s ensemble trains the chosen setting from five (see “After cross-validation”).</li>
 </ul></li>
 </ol>
 </section>
 <section id="why-the-validation-fold-is-split-in-two" class="level2">
 <h2 class="anchored" data-anchor-id="why-the-validation-fold-is-split-in-two">Why the validation fold is split in two</h2>
+<ol type="1">
+<li>The epoch count isn’t fixed in advance. Half 1 is scored after every epoch, while training runs. Training stops itself once patience epochs pass without a better half-1 score (30 for the MLPs and the U-Net, 10 for the CNN). With the best at epoch 3 and patience 10, it trains to epoch 13, gives up, and goes back to a saved copy of epoch 3’s weights. (loop.py:94-115)</li>
+<li>Epoch 3’s weights score half 2, and that’s the fold’s score. The mean over all 12 folds is the setting’s cross-validation score, and the best setting is chosen on it.</li>
+<li>The final model comes after all that. It trains on the whole pool for the median best epoch across the folds. No validation pixels are left to stop on, so the epoch count is fixed by then. It’s scored once on the test set.</li>
+</ol>
 <p><strong>What early stopping does, in every version:</strong> after each epoch, the network predicts the validation pixels and gets a ROC AUC. When that score hasn’t improved for patience epochs, training stops and the network goes back to the epoch that scored best.</p>
 <p>Early stopping chooses an epoch: the one that scored best on the validation pixels. That choice is itself a small fit to those pixels. A network’s score wobbles from epoch to epoch, partly by chance, and picking the highest also picks some of the luck. So the best epoch’s score, on the pixels that chose it, is a little too good, and more so for a model whose score wobbles a lot. Comparing models on such scores would favour the noisiest one.</p>
 <p><strong>The problem isn’t stopping too early. It’s the score we report.</strong> Imagine a network whose true skill is 0.77 from epoch 3 to epoch 8, with each epoch’s score wobbling ±0.01 by chance. Early stopping keeps whichever epoch happened to wobble highest, say 0.78. If we then report that same 0.78, we credit the model with its lucky wobble. Scored on pixels that played no part in the choice, the same weights would come in at about 0.77.</p>
@@ -207,13 +217,14 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 <ul>
 <li>Not lost: training data. Training uses the same three folds either way, and every validation pixel is still predicted.</li>
 <li>Lost: precision. Each score rests on half the validation blocks (8 to 19 blocks, about 124,000 to 148,000 pixels, 14% to 20% burned), so it’s noisier than a score on a whole fold. Choosing the epoch from about 125,000 pixels is still well determined.</li>
-<li>Why it’s worth it: noise shrinks when we average over folds, repeats and seeds, but bias doesn’t. The bias we measured, about 0.015 for the MLP and up to 0.066 for the CNNs, is as large as the differences we’re trying to detect, and it’s largest for the noisiest models, so it would push setting choices towards them.</li>
+<li>Why it’s worth it: noise shrinks when we average over folds, repeats and seeds, but bias doesn’t. The bias we measured in the early comparison (one split, against the logistic regression), about 0.015 for the MLP and up to 0.066 for the CNNs, is as large as the differences we’re trying to detect, and it’s largest for the noisiest models, so it would push setting choices towards them.</li>
+<li>In the full runs (2026-12-25), half 1 beats half 2 by 0.004–0.005 on average over all trainings for the MLPs and the CNN, and by 0.026 for the U-Net.</li>
 <li>To lose nothing: train twice per fold, once stopping on half 1 and scoring half 2, then the other way round. That doubles the cost. Worth considering if the scores turn out too noisy.</li>
 </ul>
 </section>
 <section id="what-each-model-sees" class="level2">
 <h2 class="anchored" data-anchor-id="what-each-model-sees">What each model sees</h2>
-<p>All models train on the same downsampled pixels, stop on the same half 1 and are scored on the same half 2. They differ only in how much of each pixel’s surroundings they see:</p>
+<p>The MLPs and CNNs train on the same downsampled pixels (the U-Net on whole tiles of the same training folds), stop on the same half 1 and are scored on the same half 2. They differ only in how much of each pixel’s surroundings they see:</p>
 <table class="caption-top table">
 <colgroup>
 <col style="width: 50%">
@@ -228,11 +239,11 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 <tbody>
 <tr class="odd">
 <td>Logistic regression</td>
-<td>the pixel’s own 89 values; a linear model</td>
+<td>the pixel’s own 99 values; a linear model</td>
 </tr>
 <tr class="even">
 <td>MLP (multilayer perceptron)</td>
-<td>the pixel’s own 89 values; non-linear</td>
+<td>the pixel’s own 99 values; non-linear</td>
 </tr>
 <tr class="odd">
 <td>CNN, rung 2</td>
@@ -242,14 +253,56 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 <td>CNN, rung 3</td>
 <td>the same window, with where everything in it sits</td>
 </tr>
+<tr class="odd">
+<td>U-Net</td>
+<td>a tile of 64 × 64 cells (77 km across); every pixel of the tile predicted at once (see “The U-Net”)</td>
+</tr>
 </tbody>
 </table>
-<p>The CNNs (convolutional neural networks) cut each window from a grid of the whole map. Near the edge of a block, a window can therefore include driver values from cells in other folds or in the test set; their labels (burned or not) are never used. A 90th input layer marks the cells of a window that are not in the table (less than 20% forest, water, or outside the study area), so the network can tell “no data” from a value of 0.</p>
+<p>The CNNs (convolutional neural networks) cut each window from a grid of the whole map. Near the edge of a block, a window can therefore include driver values from cells in other folds or in the test set; their labels (burned or not) are never used. A 100th input layer marks the cells of a window that are not in the table (less than 20% forest, water, or outside the study area), so the network can tell “no data” from a value of 0.</p>
 </section>
 <section id="repeating-the-split" class="level2">
 <h2 class="anchored" data-anchor-id="repeating-the-split">Repeating the split</h2>
 <p>Four folds are one arbitrary way of cutting the map: move the block grid and different pixels share a block. To see how much the scores depend on that choice, and to average it out, the pool is dealt into folds again on block grids shifted by a third and by two thirds of a block (67 and 133 km, in both x and y). Each shift gives new blocks, new folds and new halves; the test set stays where it is. Every setting is trained on all 3 × 4 = 12 folds and chosen on its mean over them. The first repeat is the plain blocked split; it runs first for every setting, so its result is complete early.</p>
 <p>The test set stays on the unshifted grid, so near its edges it cuts the shifted blocks into smaller pieces. Validation pixels in repeats 2 and 3 therefore sit somewhat closer to training (median 36 to 46 km, against 46 to 55 km in repeat 1). That alone would flatter them, yet in a first quick run (20 epochs, one setting) they scored lower: ROC AUC 0.757 and 0.749 against 0.786 in repeat 1. Which blocks end up together matters more than the distance, and that is exactly the uncertainty the repeats average out.</p>
+</section>
+<section id="what-cross-validation-produces" class="level2">
+<h2 class="anchored" data-anchor-id="what-cross-validation-produces">What cross-validation produces</h2>
+<p>Each round trains its own model, with its own weights and its own best epoch: four rounds give four models, and three repeats twelve, for every setting. Nothing averages their weights. What is averaged is their scores: each model’s ROC AUC on half 2, twelve per setting, and the setting with the best mean is chosen.</p>
+<p>Averaging the weights of separately trained networks would not work. Two networks can be equally good but organised differently: neuron 7 in one may do the job of neuron 52 in the other, so averaging their weights blends unrelated neurons and breaks both. Averaging their <em>predictions</em> is safe, the way a random forest averages its trees’ predictions, never the trees themselves.</p>
+<p>Three things are easy to mix up:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th></th>
+<th>What changes</th>
+<th>How many</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Fold (round)</td>
+<td>which blocks validate; the other three folds train</td>
+<td>4 per repeat</td>
+</tr>
+<tr class="even">
+<td>Repeat</td>
+<td>the block grid, shifted by 0, 67 or 133 km</td>
+<td>3</td>
+</tr>
+<tr class="odd">
+<td>Start (seed)</td>
+<td>the starting weights, the order of the batches, dropout; the pixels stay the same</td>
+<td>1 per training in the grid search, 5 in the ensemble</td>
+</tr>
+</tbody>
+</table>
+<p>The test set is not a fold: it is set aside before the folds are dealt, and scored once at the end.</p>
 </section>
 <section id="after-cross-validation" class="level2">
 <h2 class="anchored" data-anchor-id="after-cross-validation">After cross-validation</h2>
@@ -257,6 +310,157 @@ and halves since 2026-12-17, plus the repeats ("Repeating the split");
 <li>The setting with the best mean score over the 12 folds (3 repeats × 4 folds) is chosen.</li>
 <li>A final model is trained with that setting on the whole pool (all four folds, downsampled), for the median of those 12 best epochs. There is no early stopping here, so the test set cannot steer training.</li>
 <li>That model is scored once on the test set. This is the score to report, and the model that is applied to the future climate drivers.</li>
+</ul>
+<p><strong>A final ensemble as well as the one final model</strong> (planned 2026-12-22, in <code>run.py</code> since 2026-12-24). One network from one random start is partly luck, the CNN especially: five starts of the same CNN on the same fold differ by about 0.02 in ROC AUC, and in how high their probabilities run. Averaging the predictions of five starts, each stopped early on its own half 1, raised the CNN’s cross-validation score from 0.765 to 0.790 (FeedforwardTwo: 0.769 to 0.773; old table). The steps:</p>
+<ol type="1">
+<li>For the chosen setting, train 5 starts on every fold of every repeat (3 × 4 × 5 = 60 models), each stopped early on its fold’s half 1, and keep their weights.</li>
+<li>Cross-validation score: on each fold, the average of its 5 starts’ probabilities, scored on half 2.</li>
+<li>Test set: all 60 models predict every test pixel; each pixel’s 60 probabilities are averaged, and the average is scored once.</li>
+<li>Future maps: the same 60 models, averaged.</li>
+</ol>
+<p>No model is trained without early stopping. Each saw three quarters of the pool; together they cover all of it.</p>
+<p>Result (2026-12-25, new table): on the test set, single final model → ensemble, the CNN goes from 0.693 to 0.793 and the U-Net from 0.718 to 0.770; the MLPs gain 0.004 to 0.012. The single final model stays on record beside the ensemble. The MLP and CNN ensembles’ probabilities are then corrected for the 1:1 training (see “Calibration”).</p>
+</section>
+<section id="calibration" class="level2">
+<h2 class="anchored" data-anchor-id="calibration">Calibration</h2>
+<p><strong>In short:</strong> the MLPs and the CNN train on 1:1 pixels, so their probabilities come out about twice the real burned share. A fixed formula puts them back on the real share, with nothing fitted. The U-Net trains on the real share and needs no correction. Calibration means that a predicted 0.3 really burns about 30% of the time.</p>
+<p><strong>Why 1:1 training inflates the probabilities.</strong> Downsampling keeps every burned training pixel and a fraction β of the unburned ones. For 1:1, β = burned ÷ unburned = s / (1 − s), where s is the burned share of the training folds (16% to 17% here, so β ≈ 0.2). Among pixels with the same drivers, the model sees unburned ones only β times as often as they occur, so it learns odds of burning 1/β ≈ 5 times too high. By Bayes’ rule, a pixel whose real chance is p gets</p>
+<p>p<sub>balanced</sub> = p / (p + β (1 − p)).</p>
+<p><strong>The correction</strong> inverts that: multiply the model’s odds by β,</p>
+<p>p = β p<sub>model</sub> / (β p<sub>model</sub> + 1 − p<sub>model</sub>),</p>
+<p>or on the logit scale logit(p) = logit(p<sub>model</sub>) + log β: the intercept shift of case–control logistic regression. In R: <code>plogis(qlogis(p_model) + log(beta))</code>. With s = 0.164 (β = 0.196), a model probability of 0.2 becomes 0.047, 0.5 becomes 0.164 and 0.8 becomes 0.44.</p>
+<ul>
+<li>It keeps the order of the pixels, so ROC AUC and average precision don’t change; only the level of the probabilities moves.</li>
+<li>Each cross-validation round uses its own training folds’ share. The final ensemble uses the mean over the 12 rounds (0.164; the rounds span 0.158 to 0.169, which moves a probability of 0.5 by at most 0.006).</li>
+<li>Code: <code>undo_downsampling</code> in <code>src/edf_dnn/train/calibration.py</code>; the check below in <code>manual_zone/scratch/calibration_check.py</code>.</li>
+</ul>
+<p><strong>Standard practice, with a long history:</strong></p>
+<ul>
+<li>Case–control studies and rare-event logistic regression: sample every event and a fraction of non-events, then correct the intercept (“prior correction”; Prentice &amp; Pyke 1979; King &amp; Zeng 2001).</li>
+<li>Classifiers and neural networks: adjusting the outputs to the real class shares without retraining (Saerens et al.&nbsp;2002; Elkan 2001). For undersampling specifically, Dal Pozzolo et al.&nbsp;(2015) give this formula and show the ranking is unaffected. For CNNs, Buda et al.&nbsp;(2018) adjust the outputs for the class shares.</li>
+<li>Fire occurrence: machine-learning models trained on balanced data overpredicted the number of fires unless calibrated (Phelps &amp; Woolford 2021a, b). Burn-probability models fitted to a sample of non-fire cells carry the sampling fraction as a fixed offset (Brillinger et al.&nbsp;2003; Preisler et al.&nbsp;2004).</li>
+<li>Ecology: presence–background models give only relative probabilities unless the prevalence is supplied (Phillips &amp; Elith 2013). Here the burned share is known exactly.</li>
+<li>If probabilities matter, balancing may not be worth it at all: in clinical risk models it did not improve AUC and made the probabilities too high (van den Goorbergh et al.&nbsp;2022; Carriero et al.&nbsp;2025). Our U-Net, trained unbalanced, ranks as well as the others.</li>
+</ul>
+<p><strong>The assumption, and the check.</strong> The formula is exact if the model’s probabilities were right on its own 1:1 training mix. Neural networks trained on log loss are usually close (Niculescu-Mizil &amp; Caruana 2005), but the result should be checked on held-out pixels at the real share: for random forests the formula can leave the estimates too high (Phelps et al., preprint). Our check, on half 2 of all 12 folds (the ensembles, validation pixels only, 16.6% burned):</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Model</th>
+<th>Mean probability: as trained → corrected</th>
+<th>Brier skill: as trained → corrected</th>
+<th>Brier skill, Platt scaling fitted on half 1</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>FeedforwardSingle</td>
+<td>0.375 → 0.148</td>
+<td>−0.287 → 0.140</td>
+<td>0.125</td>
+</tr>
+<tr class="even">
+<td>FeedforwardTwo</td>
+<td>0.379 → 0.152</td>
+<td>−0.304 → 0.139</td>
+<td>0.129</td>
+</tr>
+<tr class="odd">
+<td>FeedforwardTapered</td>
+<td>0.372 → 0.149</td>
+<td>−0.282 → 0.135</td>
+<td>0.129</td>
+</tr>
+<tr class="even">
+<td>PatchCNN</td>
+<td>0.360 → 0.158</td>
+<td>−0.265 → 0.141</td>
+<td>0.151</td>
+</tr>
+<tr class="odd">
+<td>U-Net</td>
+<td>0.176 (no correction)</td>
+<td>0.129</td>
+<td>0.132</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Corrected, the MLPs and the CNN land just under the real share, and their Brier skill is level with the U-Net’s.</li>
+<li>By probability bin (all folds’ half 2 pooled): below about 0.4, where about 90% of the pixels are, the corrected probabilities match the share that burned within 0.03. Above that, every model predicts too high, the uncorrected U-Net as well (the CNN’s 0.75 bin burned 61%, the U-Net’s 0.65 bin 56%). The pixels a model is surest about burn less often than it says in blocks it never saw; the correction doesn’t cause that.</li>
+<li>A fitted calibration (Platt scaling: a logistic regression of the label on the logit of the probability, fitted on half 1 and scored on half 2) did no better: slightly worse for the MLPs, slightly better for the CNN, each on about half the folds. It would add a fitted step and its own choices for no clear gain, so the fixed formula stands.</li>
+</ul>
+<p><strong>Alternatives not taken:</strong> retraining the MLPs and the CNN without balancing, as the U-Net is (about 15 GPU hours, and the chosen settings may change); or a fitted calibration (above).</p>
+<p><strong>References</strong></p>
+<ul>
+<li>Brillinger, Preisler &amp; Benoit (2003). Risk assessment: a forest fire example. <em>Science and Statistics</em>, IMS Lecture Notes 40. <a href="https://www.projecteuclid.org/download/pdf_1/euclid.lnms/1215091142">Project Euclid</a></li>
+<li>Buda, Maki &amp; Mazurowski (2018). A systematic study of the class imbalance problem in convolutional neural networks. <em>Neural Networks</em> 106: 249–259. <a href="https://arxiv.org/abs/1710.05381">arXiv</a></li>
+<li>Carriero et al.&nbsp;(2025). The harms of class imbalance corrections for machine learning based prediction models. <em>Statistics in Medicine</em>. <a href="https://arxiv.org/abs/2404.19494">arXiv</a></li>
+<li>Dal Pozzolo, Caelen, Johnson &amp; Bontempi (2015). Calibrating probability with undersampling for unbalanced classification. IEEE SSCI: 159–166. <a href="https://ieeexplore.ieee.org/document/7376606">IEEE</a></li>
+<li>Elkan (2001). The foundations of cost-sensitive learning. IJCAI: 973–978. <a href="https://ijcai.org/proceedings/2001/133">IJCAI</a></li>
+<li>King &amp; Zeng (2001). Logistic regression in rare events data. <em>Political Analysis</em> 9(2): 137–163. <a href="https://dash.harvard.edu/handle/1/4125045">Harvard</a></li>
+<li>Niculescu-Mizil &amp; Caruana (2005). Predicting good probabilities with supervised learning. ICML: 625–632. <a href="https://mlanthology.org/icml/2005/niculescumizil2005icml-predicting">ML Anthology</a></li>
+<li>Phelps &amp; Woolford (2021a). Guidelines for effective evaluation and comparison of wildland fire occurrence prediction models. <em>International Journal of Wildland Fire</em> 30(4): 225–240. <a href="https://publish.csiro.au/wf/fulltext/WF20134">CSIRO</a></li>
+<li>Phelps &amp; Woolford (2021b). Comparing calibrated statistical and machine learning methods for wildland fire occurrence prediction. <em>International Journal of Wildland Fire</em> 30(11): 850–870. <a href="https://publish.csiro.au/WF/WF20139">CSIRO</a></li>
+<li>Phelps, Lizotte &amp; Woolford (preprint). Challenges learning from imbalanced data using tree-based models. <a href="https://arxiv.org/abs/2412.16209">arXiv</a></li>
+<li>Phillips &amp; Elith (2013). On estimating probability of presence from use–availability or presence–background data. <em>Ecology</em> 94(6): 1409–1419.</li>
+<li>Preisler, Brillinger, Burgan &amp; Benoit (2004). Probability based models for estimation of wildfire risk. <em>International Journal of Wildland Fire</em> 13(2): 133–142. <a href="https://publish.csiro.au/WF/WF02061">CSIRO</a></li>
+<li>Prentice &amp; Pyke (1979). Logistic disease incidence models and case-control studies. <em>Biometrika</em> 66(3): 403–411.</li>
+<li>Saerens, Latinne &amp; Decaestecker (2002). Adjusting the outputs of a classifier to new a priori probabilities: a simple procedure. <em>Neural Computation</em> 14(1): 21–41. <a href="https://dipot.ulb.ac.be/dspace/bitstream/2013/68391/1/Decaestecker_NeuralComp02.pdf">ULB</a></li>
+<li>van den Goorbergh, van Smeden, Timmerman &amp; Van Calster (2022). The harm of class imbalance corrections for risk prediction models. <em>JAMIA</em> 29(9): 1525–1534. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9382395">PMC</a></li>
+</ul>
+</section>
+<section id="the-u-net" class="level2">
+<h2 class="anchored" data-anchor-id="the-u-net">The U-Net</h2>
+<!--
+Planned 2026-12-22 (NOTES 2026-12-22, "U-Net: decisions and plan", and the
+prototype's results); in run.py since 2026-12-23; the full run of
+2026-12-25 chose the 64-cell tiles described here.
+-->
+<p>The CNN predicts one pixel from the 9 × 9-cell window around it (10.8 km across). A U-Net predicts every pixel of a tile at once, from a much larger view: tiles of 64 × 64 cells (77 km across).</p>
+<p><strong>How it differs from the CNN</strong></p>
+<ul>
+<li><strong>The same building block:</strong> a 3 × 3 convolution, batch normalisation and ReLU, used twice per level.</li>
+<li><strong>Deeper:</strong> it pools three times (64 → 32 → 16 → 8 cells across), so a pixel near the middle of a tile sees about 38 km in every direction, against 5 km for the CNN.</li>
+<li><strong>A decoder instead of the CNN’s dense head:</strong> it scales the maps back up to the tile’s size, with weights of its own (it mirrors the encoder’s shapes, not its weights), and ends with one prediction per pixel.</li>
+<li><strong>Skip connections:</strong> at each level, the encoder’s maps are copied across and joined to the decoder’s. The deepest level knows the surrounding landscape; the skips bring back the fine detail that pooling dropped.</li>
+</ul>
+<pre><code>encoder                                          decoder
+64 × 64 cells: 100 inputs → 16 maps ── skip ──→ 16 + 16 → 16 → one value per cell
+32 × 32:       16 → 32             ── skip ──→ 32 + 32 → 32
+16 × 16:       32 → 64             ── skip ──→ 64 + 64 → 64
+ 8 × 8:        64 → 128 (the widest view)</code></pre>
+<p><strong>What changes around it</strong></p>
+<ul>
+<li><strong>Tiles, not pixels.</strong> Training cuts overlapping tiles from a grid of the whole map, scaled as for the other models. A tile may cross a block edge.</li>
+<li><strong>Only training labels count.</strong> Every cell of a tile has a label, but only the training folds’ pixels count in the loss; validation and test cells, and cells without data, are masked out. Labels are never an input, so a tile may show other folds’ driver values, as the CNN’s windows do, but never their labels.</li>
+<li><strong>No downsampling.</strong> Unburned pixels can’t be dropped from inside a tile, so the U-Net trains on the real burned share (about 17%). Its probabilities need no correction; the MLPs and the CNN, trained 1:1, predict about twice the real share until corrected (see “Calibration”).</li>
+<li><strong>Prediction from overlapping tiles.</strong> Tiles are cut every 32 cells, and each pixel is predicted from the tile where it sits most centrally, so it sees at least 19 km in every direction. The result is one probability per pixel, scored like every other model: the same folds, halves, repeats and test set.</li>
+</ul>
+<p><strong>Why try it, and the risk</strong></p>
+<ul>
+<li><strong>Context, cheaply.</strong> One pass predicts a whole tile: about 50,000 multiply-adds per pixel, against 3.7 million for the CNN, which recomputes the overlapping window for every pixel.</li>
+<li><strong>Place memory.</strong> Even regularised and averaged over five starts, the CNN’s lead over the MLP is mostly close to training: 0.05 in ROC AUC within 5 km, about 0.01 beyond 25 km (ensembles on the old table). A wider view gives more room to learn where past fires were, which need not carry over to unseen blocks or to a future climate. The blocked folds show whether it does.</li>
+</ul>
+<p><strong>First trial</strong> (a prototype on repeat 1’s four folds, half 2, each model averaged over 3 random starts)</p>
+<ul>
+<li><strong>Level with the others:</strong> ROC AUC 0.783 to 0.792 for three U-Net settings, against 0.791 for the MLP and 0.790 for the CNN on the same folds.</li>
+<li><strong>Probabilities at the real level:</strong> a mean of 0.17 to 0.20 against 17% burned, where the MLP and the CNN predict about twice that.</li>
+<li><strong>Cheap:</strong> about a minute per training, against 1.5 to 3.5 minutes for the CNN.</li>
+<li><strong>Not settled:</strong> like the CNN, a single U-Net’s score depends on its random start, so the final model will be an average of several.</li>
+</ul>
+<p><strong>The full run</strong> (2026-12-25, new table: 72 settings, 864 trainings, then the ensemble of 60)</p>
+<ul>
+<li><strong>Chosen:</strong> 64-cell tiles, 16 maps, dropout 0.5, learning rate 0.001, weight decay 0.01. Tile size and maps win by small margins (0.002 and 0.004 averaged over the other settings); learning rate 0.0001 is clearly worse.</li>
+<li><strong>Between the MLPs and the CNN:</strong> the ensemble scores 0.783 in cross-validation and 0.770 on the test set (MLPs 0.774–0.777 and 0.761–0.769; CNN 0.787 and 0.793).</li>
+<li><strong>Probabilities at the real level:</strong> a mean of 0.16 against 17.6% burned, and the only positive Brier skill score as trained (+0.14). After the fixed correction the others reach 0.11 to 0.16 (see “Calibration”).</li>
+<li><strong>Cheap:</strong> 0.9 minutes per training, 12.6 hours for the grid search.</li>
 </ul>
 </section>
 

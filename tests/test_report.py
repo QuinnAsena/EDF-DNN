@@ -19,8 +19,9 @@ import pytest
 from matplotlib.figure import Figure
 
 from edf_dnn.report import figures, sections
-from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibration_table, chosen_fold_scores,
-                                 chosen_setting, has_ensemble, paired_differences,
+from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibrated_ensemble, calibration_table,
+                                 chosen_fold_scores, chosen_setting, has_ensemble, load_experiment,
+                                 paired_differences, trained_downsampled, training_burned_shares,
                                  confusion_counts, explored_burned_percent, fold_table, metric_table,
                                  no_skill_scores, ranked_settings, read_glossary, repeat_offsets_km, run_record,
                                  run_status, same_data_file, same_split, threshold_sweep)
@@ -92,6 +93,18 @@ def add_ensemble(run_dir):
     pd.DataFrame({"cell_id": single["cell_id"], "label": single["label"], "probability": probabilities,
                   "probability_sd": 0.05}).to_parquet(run_dir / "ensemble_test_predictions.parquet")
     metrics = compute_metrics(single["label"], probabilities)
+    # Validation predictions of 2 starts on 1,000 pool pixels: fold 1 is 10% burned, fold 2 30%,
+    # and each fold's blocks are split into halves (folds.parquet)
+    random = np.random.default_rng(7)
+    cell_ids = np.arange(10_001, 11_001)
+    folds = pd.DataFrame({"repeat": 1, "cell_id": cell_ids, "fold": np.repeat([1, 2], 500),
+                          "half": np.tile(np.repeat([1, 2], 250), 2)})
+    labels = (random.random(1000) < np.where(folds["fold"] == 1, 0.1, 0.3)).astype(float)
+    pd.concat([folds.assign(start=start, label=labels,
+                            probability=np.clip(0.4 + 0.3 * labels + random.normal(0, 0.15, 1000), 0.01, 0.99))
+               for start in (1, 2)])[["repeat", "fold", "start", "cell_id", "label", "probability"]].to_parquet(
+        run_dir / "ensemble_predictions.parquet")
+    folds.to_parquet(run_dir / "folds.parquet")
     pd.DataFrame([{**SETTINGS[0], "n_starts": 5, "n_models": 10,
                    **{f"test_{key}": value for key, value in metrics.items()}}]).to_csv(
         run_dir / "ensemble_test_results.csv", index=False)
@@ -418,6 +431,42 @@ def test_ensemble_table_and_ensemble_fold_comparison_print(tmp_path, capsys, mon
     assert "must finish before" in capsys.readouterr().out
     assert shown[0].axes[0].get_legend().get_texts()[-1].get_text() == "test set (ensemble)"
     plt.close("all")
+
+
+def test_calibration_corrects_each_fold_with_its_own_training_share(tmp_path, capsys):
+    run_dir = make_run_folder(tmp_path)
+    add_ensemble(run_dir)
+    assert trained_downsampled(load_experiment(NAME)[0]) and not trained_downsampled(load_experiment("unet")[0])
+    predictions = pd.read_parquet(run_dir / "ensemble_predictions.parquet")
+    labels = predictions[predictions["start"] == 1].set_index("fold")["label"]
+    shares = training_burned_shares(run_dir)
+    # Round 1 trains on fold 2 and round 2 on fold 1
+    assert shares["training_burned_share"].tolist() == pytest.approx([labels[2].mean(), labels[1].mean()])
+
+    places = calibrated_ensemble(NAME, runs_dir=tmp_path).set_index("place")
+    # By hand: average the starts, keep half 2, correct with the other fold's share, mean over the folds
+    halves = pd.read_parquet(run_dir / "folds.parquet")
+    averaged = (predictions.groupby(["fold", "cell_id"], as_index=False)["probability"].mean()
+                .merge(halves[["cell_id", "half"]], on="cell_id").query("half == 2"))
+    by_hand = []
+    for fold, training_share in [(1, labels[2].mean()), (2, labels[1].mean())]:
+        beta = training_share / (1 - training_share)
+        p = averaged.loc[averaged["fold"] == fold, "probability"]
+        by_hand.append(np.mean(beta * p / (beta * p + 1 - p)))
+    assert places.loc["cross-validation", "mean_probability_corrected"] == pytest.approx(np.mean(by_hand))
+    # The test set: corrected with the mean of the rounds' shares
+    test = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet")
+    beta = shares["training_burned_share"].mean() / (1 - shares["training_burned_share"].mean())
+    p = test["probability"]
+    assert places.loc["test set", "mean_probability_corrected"] == pytest.approx(np.mean(beta * p / (beta * p + 1 - p)))
+    assert places.loc["test set", "mean_probability"] == pytest.approx(p.mean())
+
+    sections.print_calibration([NAME, "mlp_tapered"], runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    cross_validation = places.loc["cross-validation"]
+    assert (f"{cross_validation['mean_probability']:.3f} → {cross_validation['mean_probability_corrected']:.3f} "
+            f"({cross_validation['burned_share']:.3f})") in printed
+    assert "fixed (trained 1:1)" in printed and "ensemble not finished yet" in printed
 
 
 def test_final_model_line_says_how_the_pool_was_balanced(tmp_path, capsys):

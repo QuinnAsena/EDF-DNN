@@ -321,6 +321,25 @@ def uses_tiles(experiment):
     return experiment["model"]["architecture"] in TILE_ARCHITECTURES
 
 
+def downsamples(experiment):
+    """Whether training pixels are downsampled 1:1: every burned pixel and as many unburned ones.
+
+    The MLPs and the CNNs are, as in the colleague's models, unless their
+    config says `balance: false` under `training` (then they train on every
+    training pixel at the real burned share, like the U-Net; a side check,
+    NOTES 2026-12-28). The U-Net never is: a tile is a solid piece of map
+    (decision D4, NOTES 2026-12-22), so `balance: true` is refused for it.
+    """
+    balance = experiment["training"].get("balance", True)
+    if not isinstance(balance, bool):
+        raise ValueError(f"training: balance must be true or false, got {balance!r}")
+    if uses_tiles(experiment):
+        if "balance" in experiment["training"] and balance:
+            raise ValueError("The U-Net can't be downsampled (whole tiles): leave out `balance` or set it false")
+        return False
+    return balance
+
+
 def uses_grid(experiment):
     """True for the models that read the predictor grid (CNNs and the U-Net); False for the MLPs."""
     return uses_patches(experiment) or uses_tiles(experiment)
@@ -449,9 +468,10 @@ def train_model_on_fold(training, validation, setting, experiment, data, device,
 
     seed: the random start (new_model). Downsampling keeps data.yaml's
     random_seed whatever the start, so every start trains on the same pixels.
-    The U-Net is not downsampled: a tile is a solid piece of map, so it
-    trains on every training pixel, burned and unburned, at their real
-    shares (decision D4, NOTES 2026-12-22).
+    Training pixels are downsampled 1:1 unless `downsamples` says not: the
+    U-Net never is (a tile is a solid piece of map, so it trains on every
+    training pixel at the real shares; decision D4, NOTES 2026-12-22), and
+    an MLP or CNN isn't when its config says `balance: false`.
 
     Returns (model, scaler, grid, history, best_epoch, predictions): the last
     three as train_one_fold's; grid is None for an MLP
@@ -459,7 +479,7 @@ def train_model_on_fold(training, validation, setting, experiment, data, device,
     training_settings = experiment["training"]
     stopping = validation[validation["half"] == STOPPING_HALF]
     scaler, grid = prepare_inputs(training, experiment, data, grid_pixels, device)
-    balanced = training if uses_tiles(experiment) else downsample(training, data["target"], data["random_seed"])
+    balanced = downsample(training, data["target"], data["random_seed"]) if downsamples(experiment) else training
     training_loader = make_loader(balanced, scaler, grid, setting, experiment, data, training=True)
     stopping_loader = make_loader(stopping, scaler, grid, setting, experiment, data)
     model, optimizer, loss_function = new_model(setting, experiment, data, device, seed)
@@ -690,11 +710,11 @@ def train_final_model(run_dir, device):
     # The same recipe as one fold: the whole pool takes the place of the
     # training folds, the test set the place of the validation fold
     print(f"Final model: setting {int(best_row['setting'])} {setting}, {epochs} epochs "
-          f"on all {len(pool):,} pool pixels{'' if uses_tiles(experiment) else ' (downsampled)'}",
+          f"on all {len(pool):,} pool pixels{' (downsampled)' if downsamples(experiment) else ''}",
           flush=True)
     # (for a CNN or the U-Net, the grid shows every pixel's predictors, scaled with the pool's scaler)
     scaler, grid = prepare_inputs(pool, experiment, data, historical_data, device)
-    balanced = pool if uses_tiles(experiment) else downsample(pool, data["target"], data["random_seed"])
+    balanced = downsample(pool, data["target"], data["random_seed"]) if downsamples(experiment) else pool
     training_loader = make_loader(balanced, scaler, grid, setting, experiment, data, training=True)
     model, optimizer, loss_function = new_model(setting, experiment, data, device)
 

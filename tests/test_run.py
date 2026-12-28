@@ -483,6 +483,30 @@ def test_a_fold_trains_on_every_burned_pixel_and_as_many_unburned(monkeypatch):
     assert_downsampled(trained_on[0], training)
 
 
+def test_balance_false_trains_on_every_training_pixel_at_the_real_share(tmp_path, monkeypatch):
+    # The side check of 2026-12-28: an MLP or CNN with `balance: false` is not downsampled,
+    # in a fold and in the final model; the default (no key) still is
+    unbalanced = {**TWO_SETTINGS, "training": {**TWO_SETTINGS["training"], "balance": False}}
+    assert run.downsamples(TWO_SETTINGS) and not run.downsamples(unbalanced)
+    trained_on = recording_training_tables(monkeypatch)
+    pool, folds = make_pool()
+    training, validation = fold_split(pool, folds, 1, 2, FOLD_DATA)
+    train_one_fold(training, validation, grid_settings(unbalanced)[0], unbalanced, FOLD_DATA, CPU)
+    assert sorted(trained_on[0]["cell_id"]) == sorted(training["cell_id"])
+
+    run_dir = tmp_path / "finished_run"
+    pool, _ = make_finished_run(run_dir, monkeypatch, experiment=unbalanced)
+    trained_on.clear()                                 # from here on: the final model only
+    train_final_model(run_dir, CPU)
+    assert len(trained_on) == 1 and sorted(trained_on[0]["cell_id"]) == sorted(pool["cell_id"])
+
+
+@pytest.mark.parametrize("balance", ["no", 1, None])
+def test_balance_must_be_true_or_false(balance):
+    with pytest.raises(ValueError, match="balance must be true or false"):
+        run.downsamples({**TWO_SETTINGS, "training": {**TWO_SETTINGS["training"], "balance": balance}})
+
+
 def test_results_are_saved_after_every_fold(tmp_path, monkeypatch):
     # Simulate a crash in the second fold: the first fold must already be on disk
     real_train_one_fold = run.train_one_fold
@@ -1180,6 +1204,14 @@ def test_grid_searches_base_maps_and_tile_size_for_the_unet():
     del no_tile_size["model"]["tile_size"]
     with pytest.raises(ValueError, match="needs tile_size"):
         grid_settings(no_tile_size)
+
+
+def test_a_unet_is_never_downsampled_and_refuses_balance_true():
+    unet = yaml.safe_load(open(REPO_ROOT / "configs" / "experiments" / "unet.yaml"))
+    assert not run.downsamples(unet)
+    assert not run.downsamples({**unet, "training": {**unet["training"], "balance": False}})
+    with pytest.raises(ValueError, match="can't be downsampled"):
+        run.downsamples({**unet, "training": {**unet["training"], "balance": True}})
 
 
 def test_a_unet_gets_the_valid_channel_the_masked_loss_and_its_weight_decay():
