@@ -73,7 +73,8 @@ def print_glossary(terms, glossary_path=GLOSSARY):
 
 # The settings that change a model's number of weights, as the model
 # description names them
-MODEL_SIZE_LABELS = {"hidden_size": "hidden size", "patch_size": "patch", "base_maps": "base maps"}
+MODEL_SIZE_LABELS = {"hidden_size": "hidden size", "patch_size": "patch", "base_maps": "base maps",
+                     "levels": "levels"}
 
 
 def print_model_structures(names, experiments_dir=EXPERIMENTS):

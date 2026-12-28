@@ -3192,3 +3192,81 @@ regions are more right than the cells, but even at 60 km the models explain
 under half of the variation. The colleague's XGBoost caught 41% at the
 matched area on her test set: the same level.
 
+
+## The CNN's epoch-1 stops, a finer-stopping test, and wider grids (2026-12-28)
+
+**The CNN stops at epoch 1 (the user's question).** `cnn_patch`'s chosen
+setting (12: learning rate 1e-4, weight decay 0.1, dropout 0.3) has its best
+half-1 ROC AUC at epoch 1 on 7 of 12 folds, and on 22 of its 60 ensemble
+starts. Means over the 12 folds: half 1 0.761 at epoch 1, then 0.750, 0.753,
+0.729, 0.730 ... 0.723 at epoch 10, while the training loss falls from 0.51
+to 0.34; from one epoch to the next half 1 moves by 0.021 on average
+(FeedforwardTwo: 0.004, rising to about 0.765 by epoch 9 and level after).
+The unbalanced CNN shows the same, so it isn't the balancing. Reading: not a
+bug but overfitting from the first epoch, about 1,000 weight updates (about
+260,000 balanced pixels in batches of 256; the MLP's epoch is about 63).
+Half 1 is checked once per epoch, too coarse to find the best point inside
+the first; and the grid chose its gentlest corner (lowest learning rate,
+strongest decay), its edge. The training loss always falls: it is measured
+on the pixels being fitted; half 1 is what stopping watches.
+
+**Test, queued** (`manual_zone/scratch/cnn_finer_stopping.py`): setting 12
+at learning rates 1e-4, 3e-5 and 1e-5, 3 starts on repeat 1's folds; half 1
+checked 5 times per epoch, early stopping replayed for "every epoch" (the
+runs' rule) and "5 per epoch" (patience 10 epochs either way); each rule's
+best weights predict the whole fold, half 2 scores each start and the 3
+averaged; yardsticks: the saved `cnn_patch` and `mlp_two_layer` ensembles'
+starts 1-3. The mid-epoch checks put torch's random generator back, so
+"every epoch" at 1e-4 is the runs' own training: on made-up data it equals
+`run.train_model_on_fold` exactly; on the real data it is checked against
+`ensemble_history.csv`. It runs from the side checkout (`EDF-DNN-side-runs`,
+af28508, the same training code), after `cnn_patch_unbalanced`, so edits to
+this tree can't reach it.
+
+**Why not one big CNN grid instead (the user's question).** The grid can't
+test checking more often (that is how `fit()` works, not a setting). And one
+start per setting can't rank the near-ties: a single CNN start's half-2 ROC
+AUC moves by sd 0.019 on a fold (about 0.005 on a 12-fold mean), while the
+six 1e-4 settings span 0.770-0.778. The grid's one clear signal is the
+learning rate: every 1e-4 setting above every 5e-4 and 1e-3 one. Hidden size
+(128) and patch size (9) were fixed from the development-data comparisons
+(hidden size and dropout changed little there; patch 15 did no better than
+9 at 3 times the cost, maybe from the larger dense layer's room to memorise:
+100k, 231k, 428k weights at 9, 15, 21). Weight decay came in on 2026-12-17
+because the CNN overfitted within 2-8 epochs; AdamW shrinks each weight by
+learning rate x weight decay per update, so at 1e-4 and 0.1 about 1% per
+epoch, and less at lower rates: a level of 1.0 belongs in the next grid.
+
+**The U-Net's grid sat at an edge on every axis it searched** (`runs/unet`,
+72 settings; best 0.7745): learning rate 1e-3 (top; 1e-4 clearly worst,
+0.740 on average against 0.760 and 0.762), 16 base maps (bottom; 16 beat 32,
+0.756 against 0.752), tile 64 (top; 0.755 against 0.753); dropout (0.754-0.755)
+and weight decay (0.754, 0.755) flat. A single U-Net start moves by sd 0.015
+on a fold; the top three settings are within 0.002. Trainings take 0.6-1.0
+min. So (the user, 2026-12-28) a wider grid, `configs/experiments/unet_wide.yaml`:
+levels [3, 4] (new), base maps [8, 16], tile [64, 128], learning rate
+[2e-3, 1e-3, 5e-4], dropout [0.3, 0.5], weight decay [0.01, 0.1]: 96 settings,
+1,152 trainings, about 13-15 GPU hours (tile 128 not timed). Weights at 100
+channels: 120,449 / 465,153 (8 / 16 maps, 3 levels), 461,633 / 1,827,457 (4
+levels). The 8 settings it shares with `unet` are rerun rather than reused
+(the same code and GPU, so they should repeat exactly: a check for free).
+
+**`levels` as a grid axis** (`run.py`): `grid_settings` adds it for the
+U-Net where the config lists it, and refuses a tile whose side doesn't divide
+by 2^levels before any training (the model would refuse it only at the
+first batch); `new_model` passes it on (otherwise the U-Net's default, 3, so
+`unet.yaml` and its run are unchanged: its grid has no `levels` key and the
+same order); `finished_run` reads it back as a whole number
+(`WHOLE_NUMBER_SETTINGS`); the report's model-size table names it. Tests:
+the grid with and without levels and the refusal; the model built at each
+depth; a U-Net run with levels in its grid reading them back whole, its
+saved weights fitting the rebuilt model.
+
+**Next, with the CNN test's results:** a focused CNN grid at the learning
+rate it points to (patch [9, 15], hidden size [64, 128], weight decay
+[0.1, 1.0], dropout [0.3, 0.5]); checking several times per epoch in `fit()`
+if it helps; and a second round for both grids' near-ties (several starts
+per setting, chosen on their averages): the top few settings, or every new
+setting (the user's question). For `unet_wide`: every setting from 5 starts
+is 5,760 trainings, about 3 days at 0.7 min; the top 5 need 240 more
+(start 1 is the grid's own), about 3 hours.

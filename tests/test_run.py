@@ -1206,6 +1206,51 @@ def test_grid_searches_base_maps_and_tile_size_for_the_unet():
         grid_settings(no_tile_size)
 
 
+def test_grid_searches_levels_for_the_unet_where_listed_and_refuses_tiles_it_cannot_halve():
+    with_levels = {**UNET_EXPERIMENT, "model": {**UNET_EXPERIMENT["model"], "levels": [2, 4]}}
+    settings = grid_settings(with_levels)
+
+    assert len(settings) == 4                        # 2 levels x 2 weight decays
+    assert sorted({setting["levels"] for setting in settings}) == [2, 4]
+    assert "levels" not in grid_settings(UNET_EXPERIMENT)[0]   # not listed: the U-Net's default
+    # 16 cells halve 4 times (16 / 2^4 = 1) but not 5: refused before any training
+    too_deep = {**UNET_EXPERIMENT, "model": {**UNET_EXPERIMENT["model"], "levels": [3, 5]}}
+    with pytest.raises(ValueError, match="doesn't divide by 2\\^5"):
+        grid_settings(too_deep)
+
+
+@pytest.mark.parametrize("levels", [None, 2, 4])
+def test_a_unet_is_built_with_its_setting_s_levels(levels):
+    setting = {"base_maps": 4, "tile_size": 16, "dropout": 0.0, "learning_rate": 0.01}
+    if levels is not None:
+        setting["levels"] = levels
+    model, _, _ = run.new_model(setting, UNET_EXPERIMENT, FOLD_DATA, CPU)
+
+    assert model.levels == (3 if levels is None else levels)   # 3: the U-Net's default, as before
+    assert len(model.down) == model.levels
+
+
+def test_a_unet_run_with_levels_reads_them_back_as_whole_numbers(tmp_path, monkeypatch):
+    # finished_run reads the chosen setting from cv_results.csv, where
+    # numbers can come back as decimals (3.0): a model of 3.0 levels can't
+    # be built, so levels must come back whole, and the saved weights must
+    # fit the model rebuilt from them
+    experiment = {**UNET_EXPERIMENT, "model": {**UNET_EXPERIMENT["model"], "levels": [2, 3]},
+                  "training": {**UNET_EXPERIMENT["training"], "weight_decay": [0.0]}}
+    run_dir = tmp_path / "unet_levels_run"
+    make_finished_run(run_dir, monkeypatch, experiment=experiment)
+
+    _, _, best_row, setting = run.finished_run(run_dir)
+    test_results = train_final_model(run_dir, CPU)
+    train_ensemble(run_dir, CPU, n_starts=1)
+
+    assert isinstance(setting["levels"], int) and setting["levels"] == int(best_row["levels"])
+    assert test_results["levels"] == setting["levels"]
+    for fold_dir in sorted((run_dir / "ensemble").iterdir()):
+        model = get_architecture("UNet")(2 + 1, 4, 0.0, levels=setting["levels"])
+        model.load_state_dict(torch.load(fold_dir / "start1.pt"))   # fails if the depth differs
+
+
 def test_a_unet_is_never_downsampled_and_refuses_balance_true():
     unet = yaml.safe_load(open(REPO_ROOT / "configs" / "experiments" / "unet.yaml"))
     assert not run.downsamples(unet)

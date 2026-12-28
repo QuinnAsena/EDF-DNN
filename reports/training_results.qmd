@@ -59,6 +59,10 @@ burned_percent = explored_burned_percent()
 ```
 
 
+# Summary
+
+
+
 # Introduction
 
 Building on the RF and XGBoost models, I am training deep neural networks (DNNs) to perform the same task:
@@ -108,16 +112,20 @@ Glossary because there are a million acronyms and terms that I can barely keep t
 print_glossary([
     "Training / validation / test set", "Spatial block CV (cross-validation)", "Cross-validation, fold, k",
     "Validation halves (stopping half, scoring half)", "Repeated (spatial) cross-validation",
+    "Out-of-fold prediction",
     "Downsampling", "Min-max scaling", "MLP (multilayer perceptron)", "CNN (convolutional neural network)", "U-Net",
-    "Hidden layer, `hidden_size`", "Dropout", "Logit", "Loss function", "Epoch", "Learning rate",
+    "Patch", "Convolution, kernel / filter", "Pooling", "Flatten", "Global average pooling", "Tile, stitching",
+    "Base maps, `base_maps`",
+    "Hidden layer, `hidden_size`", "Dropout", "Logit", "Loss function", "Epoch", "Batch / mini-batch",
+    "Learning rate",
     "Weight decay, AdamW (Adam with decoupled weight decay)", "Hyperparameter", "Grid search", "Overfitting",
-    "Early stopping, patience", "Threshold", "Confusion matrix",
+    "Early stopping, patience", "Random start", "Ensemble", "Threshold", "Confusion matrix",
     "ROC AUC (area under the receiver operating characteristic curve)",
     "ROC (receiver operating characteristic) curve",
     "Average precision (PR AUC: area under the precision-recall curve)",
     "Precision-recall curve", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
-    "Brier score", "Brier skill score", "Log loss", "Calibration", "Reliability diagram",
-    "Burned share (prevalence)",
+    "Brier score", "Brier skill score", "Log loss", "Calibration", "Prior correction (undoing downsampling)",
+    "Platt scaling", "Reliability diagram", "Burned share (prevalence)",
 ])
 ```
 :::
@@ -216,15 +224,11 @@ print_split_checks(ALL_RUNS, folds, REFERENCE_RUN)
 First, a set of hyper-parameters needs to be chosen by running a grid search over (see @sec-mods):
 
 - MLPs: dropout, hidden sizes, and learning rate. 
-- CNNs: dropout, weight decay, and learning rate.
-- U-Nets: dropout, weight decay, learning rate, tile size, and number of base maps.
-
-Basically, this is testing the number of neurons in the hidden layers of the MLP (the CNN tries two weight decays instead), the proportion of neurons that are randomly dropped out during training, and the size of each weight update (the learning rate).
-
-
+- CNNs: dropout, hidden size, patch size, weight decay, and learning rate.
+- U-Nets: dropout, base maps (similar to hidden size), weight decay, learning rate, tile size.
 
 ::: {.callout-note}
-## Terms used in this section (from `docs/glossary.md`)
+## Terms used in this section
 
 ```{python}
 #| output: asis
@@ -233,7 +237,7 @@ Basically, this is testing the number of neurons in the hidden layers of the MLP
 # term two ways. Add or remove terms here; a term the glossary lacks stops the render
 print_glossary([
     "Hidden layer, `hidden_size`", "Dropout", "Learning rate",
-    "Weight decay, AdamW (Adam with decoupled weight decay)" "Tile, stitching", "base maps",
+    "Weight decay, AdamW (Adam with decoupled weight decay)", "Tile, stitching", "Base maps, `base_maps`",
 ])
 ```
 :::
@@ -241,8 +245,20 @@ print_glossary([
 
 ### MLP results
 
-The following is the hyper-parameter selection results from a grid search of dropout, hidden sizes, and learning rates. The best setting is chosen on the mean ROC AUC across all folds and repeats. Below, only the top 5 ranking settings are shown in the table.
+The following is the top 5 hyper-parameter selection results from a grid search per model. The best setting is chosen on the mean ROC AUC across all folds and repeats.
 
+```{python}
+#| output: asis
+#| echo: false
+# The glossary's own rows, so this document and the glossary never define a
+# term two ways. Add or remove terms here; a term the glossary lacks stops the render
+print_glossary([
+    "ROC AUC (area under the receiver operating characteristic curve)",
+    "ROC (receiver operating characteristic) curve",
+    "Average precision (PR AUC: area under the precision-recall curve)",
+    "Brier skill score", "Log loss", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
+])
+```
 
 
 ::: {.panel-tabset}
@@ -267,26 +283,11 @@ for name in MLP_RUNS:
 ```{python}
 #| output: asis
 #| echo: false
-# The glossary's own rows, so this document and the glossary never define a
-# term two ways. Add or remove terms here; a term the glossary lacks stops the render
-print_glossary([
-    "Hidden layer, `hidden_size`", "Dropout", "Learning rate",
-    "ROC AUC (area under the receiver operating characteristic curve)",
-    "ROC (receiver operating characteristic) curve",
-    "Average precision (PR AUC: area under the precision-recall curve)",
-    "Brier skill score", "Log loss", "Recall (sensitivity)", "Specificity", "Precision", "True skill statistic (TSS)",
-])
+print_comparison(MLP_RUNS)
 ```
 :::
 
-```{python}
-#| output: asis
-#| echo: false
-print_comparison(MLP_RUNS)
-```
-
-
-FeedforwardTwo wins, but only just. The variation between folds is larger than the variation between model variants, so none of the MLPs is really any better than another :( . Take home for **FeedforwardTwo**:
+`FeedforwardTwo` wins, but only just. The variation between folds is larger than the variation between model variants, so none of the MLPs performs any better than another :( . Take home for **FeedforwardTwo**:
 
 
 1. Test ROC AUC = 0.757: a 76% chance that a random burned pixel gets a higher probability than a random unburned one.
@@ -294,31 +295,12 @@ FeedforwardTwo wins, but only just. The variation between folds is larger than t
 3. Precision = 0.351: of the pixels the model flags as burned, only 35% actually burned.
 4. Specificity (true negative rate) = 0.762: 76% of unburned pixels are correctly left alone.
    - Unburned pixels are 82% of the test set, so the 24% it wrongly flags add up to 19.6% of all pixels. That's more than the 10.6% that are correctly flagged burned pixels.
-5. Test mean probability = 0.35: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%). 
+5. Test mean probability = 0.35: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%).
 
+Notable:
 
---talking points-- (the runs on the new table, 2026-12-25)
+- Results of the Grid search vary little across the hyper-parameter settings. `FeedforwardTwo`'s 18 settings score 0.765–0.775 on average, while the repeat k-fold scores range from 0.73 to 0.81 depending on where the fold is. So fold location matters more than the hyper-parameter settings.
 
-- The settings barely matter, the places do. FeedforwardTwo's 18 settings score 0.765–0.775 on average,
-  while the chosen setting's fold scores range from 0.73 to 0.81 depending on where the fold is. The top
-  setting wins by 0.0003, far less than the fold-to-fold spread, so don't read much into which one won.
-- On the test set every MLP's final model scores 0.01–0.02 below cross-validation (FeedforwardTwo: 0.757
-  against 0.775), well within the fold-to-fold spread.
-- Training loss keeps falling while the half-1 ROC AUC levels off or drops: the network goes on fitting the
-  training regions after it stops improving elsewhere, which is what early stopping is for. The two
-  curves are on different pixels (1:1 training, real-share half 1), so compare their shapes, not their levels.
-- Learning rate: smaller steps need more epochs, for about the same score. Over all its trainings at each
-  rate, FeedforwardTwo's median best epoch is 14.5 at 0.001, 19.5 at 0.0005 and 41 at 0.0001
-  (FeedforwardSingle: 32, 44 and 119).
-- FeedforwardTwo sometimes peaks early: in 15% of its trainings the best epoch was 5 or less
-  (FeedforwardSingle 6.5%). On those folds more training makes the model worse at the new place.
-- No training came near the 1000-epoch cap (the MLPs' longest ran 450 epochs, the CNN's 36, the
-  U-Net's 90).
-- Few epochs is normal here: one epoch is a pass over about 258,000 training pixels, so the MLP already
-  makes about 63 weight updates per epoch (4,096 pixels per batch) and the CNN about 1,000 (256 per batch).
-  The U-Net makes about 105 (16 tiles of 64 × 64 cells per batch).
-- Ideas not drawn yet: scores against distance from training (the `distance_km` of each prediction), and a
-  map of the test predictions.
 
 ### CNN results
 
@@ -332,7 +314,15 @@ for name in CNN_RUNS:
     print_final_model(name)
 ```
 
---talking points--
+Marginally outperforms the MLPs:
+
+1. Test ROC AUC = 0.778: a 78% chance that a random burned pixel gets a higher probability than a random unburned one.
+2. Recall (true positive rate) = 0.658: the model correctly identifies 65.8% of burned pixels.
+3. Precision = 0.351: of the pixels the model flags as burned, only 35% actually burned.
+4. Specificity (true negative rate) = 0.713: 71.3% of unburned pixels are correctly left alone.
+
+
+Notable:
 
 - The smallest learning rate wins: all 5 top settings use 0.0001 (chosen: dropout 0.3, weight decay 0.1).
 - The CNN peaks almost at once: the chosen setting's median best epoch is 1 (epoch 1 on 7 of 12 folds),
@@ -341,6 +331,12 @@ for name in CNN_RUNS:
 - So its final model trained 1 epoch, and scored 0.693 on the test set against 0.778 in
   cross-validation, with a mean probability of 0.12. One CNN is a lottery; the ensemble fixes it
   (@sec-best).
+
+This might be a red flag so I'm testing more learning rates and weight decays.
+
+- Epoch 1 isn't untrained on epoch 1 barely trained. An epoch is about 1,000 weight updates for the CNN (about 260,000 balanced pixels in batches of 256), against about 63 for the MLP. The CNN reaches its best somewhere inside those first 1,000 updates.
+- This is the lucky starting point lottery. The CNN's useful training is so short that one start's result is largely luck. the Ensemble does well because averaging 5 starts hides the lucky start.
+
 
 ### U-Net results
 

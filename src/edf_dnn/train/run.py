@@ -122,7 +122,7 @@ PREDICTION_TILE_CELLS = 64 * 64 * 64
 N_STARTS = 5
 
 # The settings that count cells or units: read back from a CSV file as whole numbers
-WHOLE_NUMBER_SETTINGS = ("hidden_size", "patch_size", "base_maps", "tile_size")
+WHOLE_NUMBER_SETTINGS = ("hidden_size", "patch_size", "base_maps", "tile_size", "levels")
 
 
 def load_configs(experiment_path):
@@ -350,13 +350,14 @@ def grid_settings(experiment):
 
     Always dropout and learning_rate; hidden_size, and patch_size for a
     CNN (required), or for the U-Net base_maps and tile_size (both
-    required); weight_decay where the config lists it.
+    required) and levels where the config lists it (otherwise the U-Net's
+    default, 3); weight_decay where the config lists it.
 
     Returns a list of dicts, e.g. {"dropout": 0.1, "hidden_size": 128, "learning_rate": 0.001}.
     """
     if uses_tiles(experiment):
-        # The U-Net's size: its width (feature maps at the first level) and
-        # its tiles; it has no hidden layer
+        # The U-Net's size: its width (feature maps at the first level), its
+        # depth (poolings on the way down) and its tiles; no hidden layer
         for name in ("base_maps", "tile_size"):
             if name not in experiment["model"]:
                 raise ValueError(f"{experiment['model']['architecture']} needs {name} in the config's "
@@ -364,9 +365,20 @@ def grid_settings(experiment):
         grid = {"base_maps": experiment["model"]["base_maps"], "tile_size": experiment["model"]["tile_size"],
                 "dropout": experiment["model"]["dropout"],
                 "learning_rate": experiment["training"]["learning_rate"]}
+        if "levels" in experiment["model"]:
+            grid["levels"] = experiment["model"]["levels"]
         if "weight_decay" in experiment["training"]:
             grid["weight_decay"] = experiment["training"]["weight_decay"]
-        return list(ParameterGrid(grid))
+        settings = list(ParameterGrid(grid))
+        # Each pooling halves the tile, so its side must divide by 2^levels
+        # (64 by 16 for 4 levels). The model itself refuses such a tile, but
+        # only at the first batch, hours into a grid search: refuse it here
+        for setting in settings:
+            if "levels" in setting and setting["tile_size"] % 2 ** setting["levels"]:
+                raise ValueError(f"tile_size {setting['tile_size']} doesn't divide by 2^{setting['levels']} "
+                                 f"= {2 ** setting['levels']}: a U-Net with {setting['levels']} levels "
+                                 "can't halve it that often")
+        return settings
     grid = {"hidden_size": experiment["model"]["hidden_size"],
             "dropout": experiment["model"]["dropout"],
             "learning_rate": experiment["training"]["learning_rate"]}
@@ -442,8 +454,12 @@ def new_model(setting, experiment, data, device, seed=None):
     torch.manual_seed(data["random_seed"] if seed is None else seed)
     architecture = get_architecture(experiment["model"]["architecture"])
     if uses_tiles(experiment):
-        # The variables plus the valid channel; one logit per cell of the tile
-        model = architecture(len(data["variables"]) + 1, setting["base_maps"], setting["dropout"]).to(device)
+        # The variables plus the valid channel; one logit per cell of the
+        # tile. levels only where the grid searches it: otherwise the
+        # U-Net's own default (3), as in the runs before it was an axis
+        depth = {"levels": setting["levels"]} if "levels" in setting else {}
+        model = architecture(len(data["variables"]) + 1, setting["base_maps"], setting["dropout"],
+                             **depth).to(device)
     elif uses_patches(experiment):
         # The variables plus the valid channel (1 where a cell has data)
         model = architecture(len(data["variables"]) + 1, setting["patch_size"],

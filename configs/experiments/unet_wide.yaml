@@ -1,0 +1,37 @@
+# configs/experiments/unet_wide.yaml
+# The U-Net's grid, widened past the edges of the first one (runs/unet/,
+# NOTES 2026-12-28). Its chosen setting sat at the edge of every axis it
+# searched: learning rate 1e-3 (the top), 16 base maps (the bottom), tile 64
+# (the top). Over its 72 settings, 1e-4 trailed clearly (mean 0.740 against
+# 0.760 and 0.762), 16 maps beat 32 (0.756 against 0.752) and tile 64 beat
+# 32 slightly (0.755 against 0.753); dropout and weight decay were flat.
+# So this grid drops the clear losers, steps past each edge, and adds the
+# U-Net's depth (levels: each pooling lets a cell see about twice as far)
+# (the user, 2026-12-28). One start per setting can't rank the near-ties
+# (a single start's ROC AUC moves by sd 0.015 on a fold); a second round of
+# several starts for the top settings is planned (TODO). 96 settings x 3
+# repeats x 4 folds = 1,152 trainings: about 13-15 hours on the GPU at
+# ~0.7 min each (tile 128 not timed yet).
+
+name: unet_wide                  # = the run folder name; keep equal to this file's name
+overwrite: false                 # a rerun stops rather than delete a finished run (runs/unet_wide/)
+
+model:
+  architecture: UNet
+  base_maps: [8, 16]             # feature maps at the first level, doubled at each level down. Weights at
+                                 # 100 channels: 120,449 and 465,153 at 3 levels; 461,633 and 1,827,457 at 4
+  tile_size: [64, 128]           # cells: 77 or 154 km across (a 200 km block is about 167 cells). A pixel is
+                                 # predicted from the tile it sits most centrally in, so it sees at least 19 or
+                                 # 38 km on every side. Must divide by 2^levels (run.py refuses it otherwise)
+  levels: [3, 4]                 # poolings on the way down: the bottom map is tile / 8 or tile / 16 across
+  dropout: [0.3, 0.5]            # flat in the first grid (0.754-0.755 on average); two levels kept
+
+training:
+  learning_rate: [2.0e-3, 1.0e-3, 5.0e-4]  # 1e-4 dropped (clearly worst); 2e-3 steps past the first grid's top
+  weight_decay: [1.0e-2, 1.0e-1]   # AdamW, as the first grid (flat there)
+  batch_size: 65536              # cells per batch: 16 tiles of 64 x 64 or 4 of 128 x 128, the same amount of map
+                                 # at either size. Not downsampled: every training pixel counts (decision D4)
+  max_epochs: 1000               # a time cap, as in every config: early stopping decides
+  patience: 30                   # as the first U-Net grid and the MLPs
+
+device: auto                     # auto = GPU if available, else CPU

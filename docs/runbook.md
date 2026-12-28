@@ -399,6 +399,11 @@ nohup setsid bash -c 'pixi run -e cuda python -m edf_dnn.train.run configs/exper
 grep -h "^repeat" runs/unet.log | tail -3
 ```
 
+`unet_wide.yaml` (2026-12-28) is the U-Net's grid widened past the first
+one's edges, with its depth (`levels`) as a new axis: 96 settings, about
+13-15 hours. The same command with `unet_wide` in place of `unet`; from a
+separate checkout (below) when the tree is being edited meanwhile.
+
 Each log prints start 1 beside the grid search's own training of that fold
 (the same seed and pixels). On the same device they match: `cnn_patch`'s
 grid search ran on this GPU. The MLPs' ran on the laptop's CPU, whose
