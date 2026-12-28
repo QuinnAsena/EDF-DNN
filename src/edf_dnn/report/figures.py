@@ -318,13 +318,14 @@ def log_loss_figure(model_log_loss, no_skill_log_loss):
 # Comparing models
 # ---------------------------------------------------------------------------
 
-def fold_scores_by_model(fold_scores, metric_rows, metric="roc_auc"):
+def fold_scores_by_model(fold_scores, metric_rows, metric="roc_auc", test_label="test set (final model)"):
     """Each model's chosen setting on every fold (half 2), the mean over the folds, and its test score.
 
     A grey line joins one fold's scores across the models: the same pixels,
     so lines that run roughly level mean that the place sets the score more
     than the model does. fold_scores: chosen_fold_scores(); metric_rows:
-    metric_table() for the same metric, in the order to draw the models.
+    metric_table() for the same metric, in the order to draw the models;
+    test_label: the legend's name for the test diamond (which model scored it).
     """
     models = list(metric_rows["model"])
     position = {model: index for index, model in enumerate(models)}
@@ -347,7 +348,7 @@ def fold_scores_by_model(fold_scores, metric_rows, metric="roc_auc"):
                          Line2D([], [], color=VALIDATION, marker="o", linestyle="", label="fold score, half 2"),
                          Line2D([], [], color=INK, marker="_", markersize=12, markeredgewidth=2, linestyle="",
                                 label="mean over the folds"),
-                         Line2D([], [], color=TEST, marker="D", linestyle="", label="test set (final model)")],
+                         Line2D([], [], color=TEST, marker="D", linestyle="", label=test_label)],
                 loc="upper left", bbox_to_anchor=(1.01, 1))
     return figure
 

@@ -1,4 +1,4 @@
-"""What our models look like: the training pipeline, the MLPs and the CNNs, drawn from the code.
+"""What our models look like: the training pipeline, the MLPs, the CNNs and the U-Net, drawn from the code.
 
 Textbook diagrams (e.g. manual_zone/artifacts/) show a generic network and
 leave out how it is trained. These figures show this project's models as
@@ -7,11 +7,17 @@ they are:
 - pipeline.png : from the CSV to a trained model and its test score: test
                  set, folds and halves of whole blocks, repeats, scaling,
                  downsampling, batches, the epoch loop, early stopping on
-                 half 1, scores on half 2, the final model (train/run.py,
-                 train/loop.py).
+                 half 1, scores on half 2, the final model and the
+                 ensemble (train/run.py, train/loop.py).
 - mlps.png     : the three MLPs (models/mlp.py), layer by layer.
 - cnns.png     : CentreContextCNN and PatchCNN (models/cnn.py): the same
                  convolution blocks, then their two different heads.
+- unets.png    : the U-Net (models/unet.py), one box per level: down,
+                 the bottom, up, and the skip connections across.
+- tiles.png    : how the U-Net sees the map (TileDataset in
+                 data/batching.py), on a real piece of the grid: a training
+                 tile and its labels, tiles overlapping by half, and the
+                 central squares a prediction is taken from.
 
 Nothing is typed in by hand that the code can say. Every layer, its output
 shape and its weight count come from running a batch through the real
@@ -36,18 +42,22 @@ import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import torch
 import yaml
-from matplotlib.patches import FancyBboxPatch
+from matplotlib.colors import ListedColormap
+from matplotlib.patches import FancyBboxPatch, Patch, Rectangle
 from torch import nn
 
+from edf_dnn.data.batching import IGNORED_LABEL, TileDataset
 from edf_dnn.data.grid import read_pixel_table
 from edf_dnn.data.source import historical_table_path, load_data_config
 from edf_dnn.data.splits import downsample
 from edf_dnn.models.cnn import CentreContextCNN, PatchCNN
 from edf_dnn.models.mlp import FeedforwardSingle, FeedforwardTapered, FeedforwardTwo
-from edf_dnn.train.run import fold_split, grid_settings, make_splits
+from edf_dnn.models.unet import UNet
+from edf_dnn.train.run import N_STARTS, fold_split, grid_settings, make_splits
 
 # ---------------------------------------------------------------------------
 # 1. Settings: from the configs where they exist
@@ -65,6 +75,15 @@ cnn_experiment = yaml.safe_load(open("configs/experiments/cnn_patch.yaml"))
 cnn_batch_size = cnn_experiment["training"]["batch_size"]
 weight_decays = " or ".join(str(decay) for decay in cnn_experiment["training"]["weight_decay"])
 patch_size = cnn_experiment["model"]["patch_size"][0]
+# The U-Net's from its config: the larger tile and the narrower width of
+# its grid (the plan's base), and its batch: cells, so this many tiles
+unet_experiment = yaml.safe_load(open("configs/experiments/unet.yaml"))
+tile_size = max(unet_experiment["model"]["tile_size"])
+base_maps = min(unet_experiment["model"]["base_maps"])
+unet_batch_cells = unet_experiment["training"]["batch_size"]
+tiles_per_batch = max(1, unet_batch_cells // tile_size ** 2)    # as run.py's make_loader
+patience = {name: yaml.safe_load(open(f"configs/experiments/{name}.yaml"))["training"]["patience"]
+            for name in ("mlp_two_layer", "cnn_patch", "unet")}
 # One value from each grid, to draw the layers with
 hidden_size, dropout = 128, 0.1
 
@@ -99,6 +118,12 @@ counts = {
     "cnn_batches": math.ceil(len(balanced) / cnn_batch_size),
     "settings": len(grid_settings(experiment)),
 }
+# The U-Net's training tiles for fold 1: TileDataset needs the grid only for
+# its size (the tiles themselves aren't cut here), so one channel of zeros
+grid_shape = (data["grid"]["n_rows"], data["grid"]["n_columns"])
+training_tiles = TileDataset(torch.zeros(1, *grid_shape), training, tile_size, target, training=True)
+counts["unet_tiles"] = len(training_tiles)
+counts["unet_batches"] = math.ceil(len(training_tiles) / tiles_per_batch)
 print(counts)
 
 
@@ -489,8 +514,8 @@ width, height = 40, 90
 figure, axes = new_canvas(
     width, height, "The training pipeline: from the CSV to a scored model",
     f"train/run.py and train/loop.py, as configs/experiments/mlp_two_layer.yaml runs them, with the real "
-    f"pixel counts (fold 1 of repeat 1 as the example).\nThe model inside is either family: mlps.png and cnns.png show "
-    "what happens inside \"the network\".", dashed_key=True)
+    f"pixel counts (fold 1 of repeat 1 as the example).\nThe model inside is any of three families: mlps.png, cnns.png "
+    "and unets.png show what happens inside \"the network\".", dashed_key=True)
 # x positions, left to right: the three loops' frames and their go-round-again
 # lines nest on the left; the main column; the test set's boxes and lane on the right
 cv_left, cv_loop_x = 1.0, 1.8
@@ -510,14 +535,15 @@ top = draw_box(axes, main_x, top, main_width, f"{data['historical_table']}",
                f"{counts['pixels']:,} pixels (rows): the colleague's table")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 top = draw_box(axes, main_x, top, main_width, "read_pixel_table (data/grid.py)",
-               "cell_id from x/y on data.yaml's grid; Aspect → aspect_east, aspect_north\n"
+               "cell_id from x/y on data.yaml's grid; Aspect → aspect_east, aspect_north;\n"
+               "flowacc → log10, tpi → asinh (named by a suffix: flowacc_mean_log10, ...)\n"
                f"{n_variables} variables + {target} ({counts['burned_share']:.1%} burned)")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 split_top = top
-top = draw_box(axes, main_x, top, main_width, "hold_out_test_blocks (data/blocks.py)",
-               f"whole {data['block_size_km']} km blocks, about {data['test_fraction']:.0%}: "
-               f"{counts['test_blocks']} blocks, stratified\n(whole places: the test set is "
-               f"{counts['test_burned_share']:.1%} burned)")
+top = draw_box(axes, main_x, top, main_width, "The test set (data/blocks.py)",
+               f"{counts['test_blocks']} whole {data['block_size_km']} km blocks, named in data.yaml "
+               f"(test_blocks), about {counts['test'] / counts['pixels']:.0%}:\nthe same place whatever the "
+               f"table (whole places: the test set is {counts['test_burned_share']:.1%} burned)")
 # The test set goes to the side, and stays there until the very end
 test_bottom = draw_box(axes, side_x, split_top, side_width, f"Test set: {counts['test']:,} pixels",
                        "set aside, not seen\nagain until the end")
@@ -549,39 +575,47 @@ top = draw_box(axes, main_x, top, main_width, "One fold (fold 1 of repeat 1 here
 top = draw_arrow(axes, main_x, top, top - 0.8)
 top = draw_box(axes, main_x, top, main_width, "MinMaxScaler, fitted on the training pixels only",
                "each variable's min and max from training, then (value − min) / (max − min)\n"
-               "for training, validation and (CNN) the whole grid")
+               "for training, validation and (CNN, U-Net) the whole grid")
 top = draw_arrow(axes, main_x, top, top - 0.8)
-top = draw_box(axes, main_x, top, main_width, "downsample: the training pixels only",
-               f"all {counts['training_burned']:,} burned + as many unburned at random = "
-               f"{counts['balanced']:,} (50/50)\nvalidation keeps its real share "
-               f"({counts['validation_burned_share']:.1%} in fold 1), as the map will")
-# Two ways into batches: rows of a table (MLP), or windows cut from the grid (CNN)
+top = draw_box(axes, main_x, top, main_width, "Balancing: the training pixels only",
+               f"MLP, CNN (downsample): all {counts['training_burned']:,} burned + as many unburned at random = "
+               f"{counts['balanced']:,} (50/50)\nU-Net: every training pixel, at its real share; "
+               f"validation keeps its real share ({counts['validation_burned_share']:.1%} in fold 1)")
+# Three ways into batches: rows of a table (MLP), or windows (CNN) and tiles
+# (U-Net) cut from the whole grid (table_to_grid: every pixel, scaled, on
+# the grid; 0 where no pixel)
 fork_top = top
-mlp_x, cnn_x, branch_width = main_x - 4.8, main_x + 4.8, 8.8
+branch_width = 6.8
+mlp_x, cnn_x, unet_x = main_x - 7.0, main_x, main_x + 7.0
 branch_top = fork_top - 0.9
-for x in (mlp_x, cnn_x):
+for x in (mlp_x, cnn_x, unet_x):
     axes.annotate("", xy=(x, branch_top), xytext=(main_x, fork_top), arrowprops=ARROW)
-mlp_bottom = draw_box(axes, mlp_x, branch_top, branch_width, "MLP: table_to_tensors",
-                      f"one row per pixel:\n({counts['balanced']:,}, {n_variables})")
-cnn_bottom = draw_box(axes, cnn_x, branch_top, branch_width, "CNN: table_to_grid + PatchDataset",
-                      f"all pixels on the {data['grid']['n_rows']:,} × {data['grid']['n_columns']:,}\n"
-                      f"grid, {n_channels} channels, 0 where no pixel;\n"
-                      f"a sample = the {patch_size} × {patch_size} window\naround one pixel")
-top = min(mlp_bottom, cnn_bottom) - 0.9
-for x, bottom in ((mlp_x, mlp_bottom), (cnn_x, cnn_bottom)):
+grid_text = f"{data['grid']['n_rows']:,} × {data['grid']['n_columns']:,} grid"
+branch_bottoms = [
+    draw_box(axes, mlp_x, branch_top, branch_width, "MLP: table_to_tensors",
+             f"one row per pixel:\n({counts['balanced']:,}, {n_variables})"),
+    draw_box(axes, cnn_x, branch_top, branch_width, "CNN: PatchDataset",
+             f"the {patch_size} × {patch_size} window around\none pixel, cut from the\n"
+             f"{grid_text}, {n_channels} channels"),
+    draw_box(axes, unet_x, branch_top, branch_width, "U-Net: TileDataset",
+             f"{tile_size} × {tile_size} tiles cut from the\n{grid_text}; labels on\n"
+             "training pixels only (tiles.png)")]
+top = min(branch_bottoms) - 0.9
+for x, bottom in zip((mlp_x, cnn_x, unet_x), branch_bottoms):
     axes.annotate("", xy=(main_x, top), xytext=(x, bottom), arrowprops=ARROW)
 top = draw_box(axes, main_x, top, main_width, "batch_loader: mini-batches",
                "training: a new random order every epoch; validation: in order\n"
                f"MLP: {mlp_batch_size:,} pixels per batch → {counts['mlp_batches']} batches; "
-               f"CNN: {cnn_batch_size} patches → {counts['cnn_batches']:,} batches")
+               f"CNN: {cnn_batch_size} patches → {counts['cnn_batches']:,} batches;\n"
+               f"U-Net: {tiles_per_batch} tiles ({unet_batch_cells:,} cells) → {counts['unet_batches']} batches")
 
 # The epoch loop, and inside it the batch loop: four steps in a row
 epoch_frame_top = top - 0.8
 batch_frame_top = epoch_frame_top - 1.1
 step_top = batch_frame_top - 1.1
 axes.annotate("", xy=(main_x, batch_frame_top), xytext=(main_x, top), arrowprops=ARROW)
-steps = [("model(batch) → logits", "the network (mlps.png,\ncnns.png), dropout on", WEIGHTS),
-         ("BCEWithLogitsLoss", "how wrong, against\nthe batch's labels", TRAINING_ONLY),
+steps = [("model(batch) → logits", "the network (mlps.png, cnns.png,\nunets.png), dropout on", WEIGHTS),
+         ("BCEWithLogitsLoss", "how wrong (U-Net: on its\ntraining pixels only)", TRAINING_ONLY),
          ("loss.backward()", "the gradient of\nevery weight", TRAINING_ONLY),
          ("optimizer.step()", "AdamW: every weight\nmoves a little", TRAINING_ONLY)]
 step_centres = [row_left + step_width / 2 + number * (step_width + step_gap) for number in range(len(steps))]
@@ -596,7 +630,8 @@ axes.plot([step_centres[-1], step_centres[-1], step_centres[0]], [step_bottom, u
           color=INK_SECONDARY, lw=1.2)
 axes.annotate("", xy=(step_centres[0], step_bottom), xytext=(step_centres[0], under_row), arrowprops=ARROW)
 axes.text((step_centres[0] + step_centres[-1]) / 2, under_row - 0.15,
-          f"next batch ({counts['mlp_batches']} per epoch for the MLP, {counts['cnn_batches']:,} for the CNN)",
+          f"next batch ({counts['mlp_batches']} per epoch for the MLP, {counts['cnn_batches']:,} for the CNN, "
+          f"{counts['unet_batches']} for the U-Net)",
           color=INK_SECONDARY, size=9, ha="center", va="top", style="italic")
 batch_frame_bottom = under_row - 0.8
 draw_frame(axes, batch_left, batch_frame_top, row_right + 0.8, batch_frame_bottom,
@@ -609,8 +644,8 @@ top = draw_arrow(axes, main_x, top, top - 0.8)
 stop_top = top
 top = draw_box(axes, main_x, top, main_width, "Early stopping",
                "a better half-1 ROC AUC than every epoch before? keep a copy of the weights\n"
-               f"{training_settings['patience']} epochs without one → stop, and go back to the "
-               "best epoch's weights")
+               f"{patience['mlp_two_layer']} epochs without one (CNN {patience['cnn_patch']}, U-Net "
+               f"{patience['unet']}) → stop, and go back to the best epoch's weights")
 epoch_frame_bottom = top - 0.6
 draw_frame(axes, epoch_left, epoch_frame_top, row_right + 1.6, epoch_frame_bottom,
            f"fit (train/loop.py): epoch after epoch, up to {training_settings['max_epochs']:,}")
@@ -640,14 +675,22 @@ top = draw_box(axes, main_x, top, main_width, "Pick the setting",
 top = draw_arrow(axes, main_x, top, top - 0.8)
 top = draw_box(axes, main_x, top, main_width, "Final model (run.py step c)",
                f"the same recipe on the whole pool: scaler fitted on all {counts['pool']:,} pool pixels,\n"
-               f"downsampled, trained for the median of its {data['n_repeats'] * data['n_folds']} best epochs;\n"
+               f"balanced as above, trained for the median of its {data['n_repeats'] * data['n_folds']} best epochs;\n"
                "no early stopping: the test set must not steer training")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 saved_top = top
 top = draw_box(axes, main_x, top, main_width, "model.pt + scaler.pkl",
-               "the weights and the scaler: what predict.py will load")
+               "the single final model's weights and scaler")
+top = draw_arrow(axes, main_x, top, top - 0.8)
+saved_top = top
+n_models = N_STARTS * data["n_folds"] * data["n_repeats"]
+top = draw_box(axes, main_x, top, main_width, "Ensemble (run.py step d)",
+               f"the chosen setting from {N_STARTS} random starts on every fold of every repeat: "
+               f"{N_STARTS} × {data['n_folds']} × {data['n_repeats']} = {n_models} models,\n"
+               "each stopped early on its own fold's half 1, each saved with its scaler (ensemble/);\n"
+               "their predictions averaged pixel by pixel: what predict.py will load")
 draw_box(axes, side_x, saved_top, side_width, "Test set scored once",
-         "ROC AUC, average precision,\n... (test_results.csv)")
+         f"the final model, and the\n{n_models} models' average: ROC\nAUC, average precision, ...")
 axes.annotate("", xy=(side_x - side_width / 2, saved_top - 0.6), xytext=(main_right, saved_top - 0.6),
               arrowprops=ARROW)
 # The test set's lane: from its box at the top, down the right, into the scoring
@@ -659,7 +702,364 @@ axes.text(test_lane_x + 0.25, (split_top + saved_top) / 2, "the test set, untouc
           color=INK_SECONDARY, size=9, rotation=270, ha="left", va="center", style="italic")
 top = draw_arrow(axes, main_x, top, top - 0.8)
 lowest = draw_box(axes, main_x, top, main_width, "predict.py",
-                  "future climate drivers → the same scaler → the model → burn-probability GeoTIFF",
+                  f"future climate drivers → each of the {n_models} models with its own scaler → their "
+                  "average → burn-probability GeoTIFF",
                   dashed=True)
 save_figure(figure, axes, width, height, lowest, "pipeline.png")
+
+# ---------------------------------------------------------------------------
+# 9. The U-Net: down, the bottom, up, and the skips across
+# ---------------------------------------------------------------------------
+unet_batch = torch.rand(tiles_per_batch, n_channels, tile_size, tile_size)
+unet = UNet(n_channels, base_maps, dropout)
+unet_records = record_layers(unet, unet_batch)
+levels = unet.levels
+
+
+def part(prefix):
+    """The records of one named part of the U-Net, e.g. down.0: the first level's two convolutions."""
+    return [record for record in unet_records if record[0] == prefix or record[0].startswith(prefix + ".")]
+
+
+def part_weights(records):
+    """All learned numbers in one part."""
+    return sum(record[4] for record in records)
+
+
+def convolution_lines(records):
+    """One line per 3 x 3 convolution of a part (each comes with BatchNorm and ReLU in convolution_pair)."""
+    return "\n".join(f"Conv2d {layer.in_channels} → {layer.out_channels} maps, 3 × 3, BatchNorm, ReLU"
+                     for _, layer, _, _, _ in records
+                     if isinstance(layer, nn.Conv2d) and layer.kernel_size[0] == 3)
+
+
+def draw_arrow_up(axes, x, bottom, top, label=""):
+    """An arrow straight up from bottom to top at x, with a label on its left; returns top."""
+    axes.annotate("", xy=(x, top), xytext=(x, bottom), arrowprops=ARROW)
+    if label:
+        axes.text(x - 0.25, (top + bottom) / 2, label, color=INK_SECONDARY, size=9,
+                  va="center", ha="right", family="monospace", linespacing=1.3)
+    return top
+
+
+def measured_field(model, side=176, n_tiles=4):
+    """How many input rows can change one output cell in the middle of a big tile: from gradients.
+
+    The gradient of the middle cell's logit is non-zero exactly at the
+    input cells it depends on (in evaluation mode, where the tiles of a
+    batch don't affect each other); several random tiles, so no ReLU
+    happening to be off hides a cell.
+    """
+    model.eval()
+    tiles = torch.rand(n_tiles, n_channels, side, side, requires_grad=True)
+    model(tiles)[:, 0, side // 2, side // 2].sum().backward()
+    rows = tiles.grad.abs().sum(dim=(0, 1, 3)).nonzero()
+    return int(rows.max() - rows.min() + 1)
+
+
+# How far a cell sees on the way down: each 3 x 3 convolution adds 2 x jump
+# cells, each 2 x 2 pooling adds 1 x jump and doubles the jump
+field, jump, level_fields, pooled_fields = 1, 1, [], []
+for level in range(levels + 1):          # the levels, then the bottom
+    field += 2 * 2 * jump                # two convolutions
+    level_fields.append(field)
+    if level < levels:
+        field += jump
+        jump *= 2
+        pooled_fields.append(field)
+output_field = measured_field(UNet(n_channels, base_maps, dropout))
+print("cells seen per level:", level_fields, "after pooling:", pooled_fields, "output:", output_field)
+
+other_tile = min(unet_experiment["model"]["tile_size"])
+other_maps = max(unet_experiment["model"]["base_maps"])
+width, height = 40, 72
+figure, axes = new_canvas(
+    width, height, "The U-Net: a whole tile at once",
+    f"models/unet.py at base maps {base_maps}, tile {tile_size}, dropout {dropout}. A batch is {tiles_per_batch} "
+    f"tiles ({unet_batch_cells:,} cells) cut from the whole grid (TileDataset, tiles.png),\n"
+    f"each {tile_size} × {tile_size} cells and {n_channels} channels deep ({n_variables} scaled variables + valid). "
+    "Shapes are (tiles, channels or maps, rows, columns).\n"
+    f"The grid search also tries {other_maps} maps and {other_tile}-cell tiles: other sizes, the same shape. "
+    f"{total_weights(unet):,} weights in all.")
+enc_x, dec_x, mid_x = 8.0, 31.5, 19.75
+row_gap, row_height = 1.3, 2.6               # the tallest box in a row has 4 detail lines
+
+# The input (top left) and the head (top right) share the first row
+input_top = height - 6.0
+draw_box(axes, enc_x, input_top, WIDE, "A batch of tiles",
+         f"{tiles_per_batch} tiles of {tile_size} × {tile_size} cells,\n"
+         f"{n_channels} values per cell", GREY)
+head = part("head")
+head_layer = head[0][1]
+head_bottom = draw_box(axes, dec_x, input_top, WIDE, f"Conv2d 1 × 1, {head_layer.in_channels} → 1",
+                       f"a dense layer on each cell's own\n{head_layer.in_channels} values: one logit per cell\n"
+                       f"{part_weights(head)} weights", WEIGHTS)
+
+# Row tops: a level row, then a pooling row, for each level; then the bottom
+level_tops, pool_tops = [], []
+top = head_bottom - row_gap
+for level in range(levels):
+    level_tops.append(top)
+    top -= row_height + row_gap
+    pool_tops.append(top)
+    top -= row_height + row_gap
+bottom_top = top
+
+# Down: the encoder, on the left
+axes.text(enc_x, input_top + 0.9, "Down: what is there", color=INK, size=13, weight="bold", ha="center")
+axes.text(dec_x, input_top + 0.9, "Up: where, cell by cell", color=INK, size=13, weight="bold", ha="center")
+draw_arrow(axes, enc_x, input_top - 1.7, level_tops[0], shape_text(unet_batch.shape))
+pool_bottoms = []
+for level in range(levels):
+    down = part(f"down.{level}")
+    level_bottom = draw_box(axes, enc_x, level_tops[level], WIDE, f"Level {level + 1}: two convolutions",
+                            f"{convolution_lines(down)}\n{part_weights(down):,} weights", WEIGHTS)
+    draw_arrow(axes, enc_x, level_bottom, pool_tops[level],
+               f"{shape_text(down[-1][3])}\neach cell sees {level_fields[level]} × {level_fields[level]}")
+    pool_bottoms.append(draw_box(axes, enc_x, pool_tops[level], NARROW, "MaxPool 2 × 2",
+                                 "the largest of each 2 × 2\nsquare: half the rows, columns", NO_WEIGHTS))
+    pooled_shape = (down[-1][3][0], down[-1][3][1], down[-1][3][2] // 2, down[-1][3][3] // 2)
+    if level < levels - 1:
+        draw_arrow(axes, enc_x, pool_bottoms[level], level_tops[level + 1],
+                   f"{shape_text(pooled_shape)}\neach cell sees {pooled_fields[level]} × {pooled_fields[level]}")
+
+# The bottom, in the middle: two convolutions, then dropout
+bottom = part("bottom")
+bottom_convolutions = [record for record in bottom if not isinstance(record[1], nn.Dropout2d)]
+bottom_dropout = [record for record in bottom if isinstance(record[1], nn.Dropout2d)][0][1]
+bottom_box_bottom = draw_box(axes, mid_x, bottom_top, WIDE, "The bottom: two convolutions",
+                             f"{convolution_lines(bottom_convolutions)}\n"
+                             f"{part_weights(bottom_convolutions):,} weights", WEIGHTS)
+entry_y = bottom_top - 0.7
+axes.plot([enc_x, enc_x], [pool_bottoms[-1], entry_y], color=INK_SECONDARY, lw=1.2)
+axes.annotate("", xy=(mid_x - WIDE / 2, entry_y), xytext=(enc_x, entry_y), arrowprops=ARROW)
+axes.text(enc_x + 0.25, (pool_bottoms[-1] + entry_y) / 2,
+          f"{shape_text(pooled_shape)}\neach cell sees {pooled_fields[-1]} × {pooled_fields[-1]}",
+          color=INK_SECONDARY, size=9, va="center", family="monospace", linespacing=1.3)
+dropout_top = draw_arrow(axes, mid_x, bottom_box_bottom, bottom_box_bottom - 1.1,
+                         f"{shape_text(bottom_convolutions[-1][3])}\n"
+                         f"each cell sees {level_fields[-1]} × {level_fields[-1]}")
+dropout_bottom = draw_box(axes, mid_x, dropout_top, NARROW, f"Dropout2d {bottom_dropout.p}",
+                          f"whole maps off at random\n({bottom_dropout.p:.0%}); off in evaluation",
+                          TRAINING_ONLY)
+# From the bottom across to the way up
+exit_y = dropout_top - 0.7
+axes.plot([mid_x + NARROW / 2, dec_x], [exit_y, exit_y], color=INK_SECONDARY, lw=1.2)
+
+# Up: the decoder, on the right, deepest first; each level's skip comes across
+previous_top, previous_y = exit_y, exit_y   # where the arrow into the next up box starts
+for step_number, level in enumerate(reversed(range(levels))):
+    up, merge = part(f"up.{step_number}"), part(f"merge.{step_number}")
+    upsample_conv = [record for record in up if isinstance(record[1], nn.Conv2d)][0][1]
+    up_bottom = draw_box(axes, dec_x, pool_tops[level], WIDE, "Upsample × 2, then Conv2d 1 × 1",
+                         "bilinear: each new cell a weighted mean of\nits neighbours (no weights); then "
+                         f"{upsample_conv.in_channels} → {upsample_conv.out_channels} maps\n"
+                         f"{part_weights(up):,} weights", WEIGHTS)
+    draw_arrow_up(axes, dec_x, previous_top, up_bottom,
+                  shape_text(bottom_convolutions[-1][3] if step_number == 0 else part(f"merge.{step_number - 1}")[-1][3]))
+    stacked = merge[0][2][1]                 # the maps going into the first convolution
+    merge_bottom = draw_box(axes, dec_x, level_tops[level], WIDE, "Stack the skip, two convolutions",
+                            f"torch.cat: {stacked // 2} upsampled + level {level + 1}'s {stacked // 2} kept "
+                            f"= {stacked} maps\n{convolution_lines(merge)}\n{part_weights(merge):,} weights",
+                            WEIGHTS)
+    draw_arrow_up(axes, dec_x, pool_tops[level], merge_bottom, shape_text(up[-1][3]))
+    # The skip: level's kept maps straight across
+    skip_y = level_tops[level] - 0.7
+    axes.annotate("", xy=(dec_x - WIDE / 2, skip_y), xytext=(enc_x + WIDE / 2, skip_y), arrowprops=ARROW)
+    axes.text((enc_x + dec_x) / 2, skip_y + 0.15,
+              f"skip: level {level + 1}'s {stacked // 2} maps, as they were",
+              color=INK_SECONDARY, size=9, ha="center", va="bottom", style="italic")
+    previous_top = level_tops[level]
+draw_arrow_up(axes, dec_x, level_tops[0], head_bottom, shape_text(part("merge.2")[-1][3]))
+
+# The logits: from the head down the right-hand side to the training tail
+lane_x = dec_x + WIDE / 2 + 1.2
+tail_line_y = dropout_bottom - 1.4
+axes.plot([dec_x + WIDE / 2, lane_x, lane_x], [input_top - 0.7, input_top - 0.7, tail_line_y],
+          color=INK_SECONDARY, lw=1.2)
+axes.text(lane_x + 0.25, (input_top + tail_line_y) / 2,
+          f"{shape_text(head[0][3])}: one logit per cell; each depends on up to {output_field} × "
+          f"{output_field} input cells, as far as its tile reaches",
+          color=INK_SECONDARY, size=9, rotation=270, ha="left", va="center", style="italic")
+left, right = 1.5, lane_x
+box_width = (right - left) / 2 - 0.4
+box_centres = [left + (right - left) / 4, left + 3 * (right - left) / 4]
+axes.plot([box_centres[0], lane_x], [tail_line_y, tail_line_y], color=INK_SECONDARY, lw=1.2)
+for x in box_centres:
+    draw_arrow(axes, x, tail_line_y, tail_line_y - 0.7)
+
+
+def either(values):
+    """[0.001, 0.0005, 0.0001] -> '0.001, 0.0005 or 0.0001'."""
+    values = [f"{value:g}" for value in values]
+    return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " or " + values[-1]
+
+
+unet_rates = either(unet_experiment["training"]["learning_rate"])
+unet_decays = either(unet_experiment["training"]["weight_decay"])
+training_bottom = draw_box(
+    axes, box_centres[0], tail_line_y - 0.7, box_width, "Training: the masked loss, one weight update",
+    "MaskedBCEWithLogitsLoss: log loss over the cells with a label\n"
+    "(the training pixels); the rest (−1: no data, other folds,\nthe test set) counts for nothing\n"
+    f"loss.backward(), then AdamW (learning rate {unet_rates};\nweight decay {unet_decays})\n"
+    f"{counts['unet_batches']} batches = {counts['unet_batches']} weight updates per epoch\n"
+    f"(fold 1: the {counts['unet_tiles']:,} tiles that hold a training pixel)", TRAINING_ONLY)
+prediction_bottom = draw_box(
+    axes, box_centres[1], tail_line_y - 0.7, box_width, "Prediction (evaluation mode)",
+    "dropout off, BatchNorm on its kept averages\n"
+    "sigmoid(logit) = P(burn), every cell of a tile at once\n"
+    "each pixel taken from the tile it sits most\ncentrally in (tiles.png)\n"
+    "for the validation pixels after each epoch,\nand for the test set once at the end", GREY)
+save_figure(figure, axes, width, height, min(training_bottom, prediction_bottom), "unets.png")
+
+
+# ---------------------------------------------------------------------------
+# 10. How the U-Net sees the map: tiles on a real piece of the grid
+# ---------------------------------------------------------------------------
+step, margin = tile_size // 2, tile_size // 4
+n_rows, n_columns = grid_shape
+cell_km = data["grid"]["cell_size_m"] / 1000
+# Every cell's part when fold 1 of repeat 1 validates, laid on the grid by
+# cell_id (cell_id - 1 is the position, row by row, as in table_to_grid)
+NO_PIXEL, TRAINING_PIXEL, VALIDATION_PIXEL, TEST_PIXEL = 0, 1, 2, 3
+roles = np.full(n_rows * n_columns, NO_PIXEL, dtype=np.int8)
+for role, pixels in ((TEST_PIXEL, test), (VALIDATION_PIXEL, validation), (TRAINING_PIXEL, training)):
+    roles[pixels["cell_id"].to_numpy() - 1] = role
+roles = roles.reshape(grid_shape)
+
+# The example: a training tile with training, validation and no-pixel cells
+# all well represented, whose neighbours to the right, below and on the
+# diagonal are training tiles too (for the overlap panel), away from the
+# grid's edges
+corners = training_tiles.corners.tolist()
+known = {tuple(corner) for corner in corners}
+example, example_score = None, -1.0
+for top, left in corners:
+    region_fits = (top - margin >= 0 and left - margin >= 0
+                   and top + tile_size + step + margin <= n_rows and left + tile_size + step + margin <= n_columns)
+    neighbours = all((top + down, left + across) in known for down, across in ((0, step), (step, 0), (step, step)))
+    if not (region_fits and neighbours):
+        continue
+    window = roles[top:top + tile_size, left:left + tile_size]
+    share = np.bincount(window.ravel(), minlength=4) / window.size
+    score = min(share[NO_PIXEL], share[TRAINING_PIXEL], share[VALIDATION_PIXEL])
+    if score > example_score:
+        example, example_score = (top, left), score
+top, left = example
+_, example_labels, _ = training_tiles[corners.index([top, left])]
+print("example tile at", example, "shares:",
+      np.round(np.bincount(roles[top:top + tile_size, left:left + tile_size].ravel(), minlength=4)
+               / tile_size ** 2, 2))
+
+# The piece of map shown: the example tile, its neighbours, and a margin
+region_top, region_left = top - margin, left - margin
+region_side = tile_size + step + 2 * margin
+region = roles[region_top:region_top + region_side, region_left:region_left + region_side]
+region_extent = (region_left - 0.5, region_left + region_side - 0.5,
+                 region_top + region_side - 0.5, region_top - 0.5)   # columns across, rows down: north up
+BURNED = TRAINING_ONLY                                               # the orange, here for burned cells
+role_colours = ListedColormap([GREY, WEIGHTS, NO_WEIGHTS, INK_SECONDARY])
+label_colours = ListedColormap([GREY, WEIGHTS, BURNED])
+
+
+def tile_outline(axes, top, left, side, **style):
+    """A square outline around grid rows top to top + side - 1 (and the same columns)."""
+    axes.add_patch(Rectangle((left - 0.5, top - 0.5), side, side, fill=False, **style))
+
+
+def map_panel(position, title, caption, background_alpha=1.0):
+    """One panel: the piece of map coloured by each cell's part, a title above and a caption below."""
+    axes = figure.add_axes(position, facecolor=SURFACE)
+    axes.imshow(region, cmap=role_colours, vmin=0, vmax=3, interpolation="nearest",
+                extent=region_extent, alpha=background_alpha)
+    axes.set_xticks([])
+    axes.set_yticks([])
+    for spine in axes.spines.values():
+        spine.set_visible(False)
+    axes.set_title(title, color=INK, size=12.5, weight="bold", loc="left", pad=8)
+    axes.text(0, -0.025, caption, transform=axes.transAxes, color=INK_SECONDARY, size=10,
+              va="top", linespacing=1.45)
+    return axes
+
+
+figure = plt.figure(figsize=(13, 15), facecolor=SURFACE)
+figure.text(0.04, 0.975, "How the U-Net sees the map: tiles", color=INK, size=20, weight="bold", va="top")
+figure.text(0.04, 0.948,
+            f"TileDataset (data/batching.py) on a real piece of the grid, fold 1 of repeat 1 validating: "
+            f"tiles of {tile_size} × {tile_size} cells ({tile_size * cell_km:.0f} km).\n"
+            f"A tile carries every cell's {n_variables} variables; only its labels are limited. North is up.",
+            color=INK_SECONDARY, size=11, va="top", linespacing=1.5)
+role_key = [Patch(facecolor=colour, label=label) for colour, label in (
+    (WEIGHTS, "training pixel (folds 2-4)"), (NO_WEIGHTS, "validation pixel (fold 1)"),
+    (INK_SECONDARY, "test pixel"), (GREY, "no pixel (not forest, or outside the domain)"))]
+figure.legend(handles=role_key, loc="upper left", bbox_to_anchor=(0.035, 0.915), ncol=4, frameon=False,
+              labelcolor=INK_SECONDARY, fontsize=10, handlelength=1.2, columnspacing=1.6)
+
+# (a) The example tile, where it lies
+axes = map_panel([0.05, 0.50, 0.42, 0.36], "1. A training tile",
+                 f"Any tile holding a training pixel is a training sample ({counts['unet_tiles']:,} for this "
+                 f"fold).\nIt is cut whole from the grid: its validation and no-pixel\ncells are inputs too.")
+tile_outline(axes, top, left, tile_size, edgecolor=INK, linewidth=2.2)
+bar_top = region_top + region_side - 5
+axes.add_patch(Rectangle((region_left + 1.5, bar_top - 10), step + 5, 13, facecolor=SURFACE, alpha=0.85,
+                         edgecolor="none"))
+axes.plot([region_left + 4, region_left + 4 + step], [bar_top, bar_top], color=INK, lw=2.5)
+axes.text(region_left + 4 + step / 2, bar_top - 2, f"{step} cells = {step * cell_km:.1f} km", color=INK,
+          size=9.5, ha="center", va="bottom")
+
+# (b) Its labels
+axes = figure.add_axes([0.54, 0.50, 0.42, 0.36], facecolor=SURFACE)
+label_codes = (example_labels.cpu().numpy() - IGNORED_LABEL).astype(int)   # -1, 0, 1 -> 0, 1, 2
+axes.imshow(label_codes, cmap=label_colours, vmin=0, vmax=2, interpolation="nearest",
+            extent=(left - 0.5, left + tile_size - 0.5, top + tile_size - 0.5, top - 0.5))
+axes.set_xticks([])
+axes.set_yticks([])
+for spine in axes.spines.values():
+    spine.set_color(INK)
+    spine.set_linewidth(2.2)
+axes.set_title("2. What the loss sees: the tile's labels", color=INK, size=12.5, weight="bold", loc="left", pad=8)
+axes.text(0, -0.025,
+          f"Training pixels keep their label, 0 or 1. Every other cell gets {IGNORED_LABEL:g}\n"
+          "and the masked loss skips it: a validation or test label never\nreaches training.",
+          transform=axes.transAxes, color=INK_SECONDARY, size=10, va="top", linespacing=1.45)
+label_key = [Patch(facecolor=colour, label=label) for colour, label in (
+    (WEIGHTS, "0: unburned"), (BURNED, "1: burned"), (GREY, f"{IGNORED_LABEL:g}: ignored"))]
+axes.legend(handles=label_key, loc="upper left", bbox_to_anchor=(0.0, -0.13), ncol=3, frameon=False,
+            labelcolor=INK_SECONDARY, fontsize=10, handlelength=1.2)
+
+# (c) Tiles every half tile
+axes = map_panel([0.05, 0.05, 0.42, 0.36], "3. Tiles every half tile",
+                 f"A new tile starts every {step} cells ({step * cell_km:.1f} km) across and down, so\n"
+                 "tiles overlap by half: the shaded square lies in all four drawn,\n"
+                 "and each pixel is trained on in about four tiles.", background_alpha=0.4)
+axes.add_patch(Rectangle((left + step - 0.5, top + step - 0.5), step, step, facecolor=INK, alpha=0.35,
+                         edgecolor="none"))
+for (down, across), style in zip(((0, 0), (0, step), (step, 0), (step, step)),
+                                 ("-", (0, (5, 3)), (0, (1, 2)), (0, (6, 2, 1, 2)))):
+    inset = 0.8 * (down // step + across // step)    # nudged apart, so shared edges stay visible
+    tile_outline(axes, top + down + inset, left + across + inset, tile_size - 2 * inset,
+                 edgecolor=INK, linewidth=1.8, linestyle=style)
+
+# (d) Prediction: the central squares
+axes = map_panel([0.54, 0.05, 0.42, 0.36], "4. Prediction: from the most central tile",
+                 f"The tiles' central squares ({step} × {step} cells) cover the map, every cell\n"
+                 f"once. A pixel is predicted from the tile around its square, so it\n"
+                 f"sees at least {margin} cells ({margin * cell_km:.0f} km) of map on every side.",
+                 background_alpha=0.4)
+first_line = -(-region_top // step) * step       # the lattice's lines in view: multiples of step
+for line in range(first_line, region_top + region_side, step):
+    axes.axhline(line - 0.5, color=INK_SECONDARY, lw=0.8)
+first_line = -(-region_left // step) * step
+for line in range(first_line, region_left + region_side, step):
+    axes.axvline(line - 0.5, color=INK_SECONDARY, lw=0.8)
+square_top = (region_top + region_side // 2) // step * step   # the square holding the middle of the view
+square_left = (region_left + region_side // 2) // step * step
+axes.add_patch(Rectangle((square_left - 0.5, square_top - 0.5), step, step, facecolor=INK, alpha=0.35,
+                         edgecolor=INK, linewidth=2))
+tile_outline(axes, square_top - margin, square_left - margin, tile_size, edgecolor=INK, linewidth=2,
+             linestyle=(0, (5, 3)))
+axes.set_xlim(region_extent[0], region_extent[1])
+axes.set_ylim(region_extent[2], region_extent[3])
+figure.savefig(output_dir / "tiles.png", dpi=130, facecolor=SURFACE)
+
 print("figures in", output_dir)

@@ -27,17 +27,18 @@ import pandas as pd
 
 from edf_dnn.report.figures import use_report_style
 from edf_dnn.report.runs import RUNS, explored_burned_percent, load_experiment, repeat_offsets_km
-from edf_dnn.report.sections import (print_comparison, print_final_model, print_fold_comparison, print_fold_maps,
-                                     print_fold_table, print_glossary, print_learning_curves, print_metric,
-                                     print_model_structures, print_run_status, print_settings_ranking,
-                                     print_split_checks)
+from edf_dnn.report.sections import (print_comparison, print_ensemble, print_final_model, print_fold_comparison,
+                                     print_fold_maps, print_fold_table, print_glossary, print_learning_curves,
+                                     print_metric, print_model_structures, print_run_status,
+                                     print_settings_ranking, print_split_checks)
 
 use_report_style()
 MLP_RUNS = ["mlp_single", "mlp_two_layer", "mlp_tapered"]   # dev_quick, the smoke test, is left out
 CNN_RUNS = ["cnn_patch"]
-ALL_RUNS = MLP_RUNS + CNN_RUNS
+UNET_RUNS = ["unet"]
+ALL_RUNS = MLP_RUNS + CNN_RUNS + UNET_RUNS
 # The model the metric tabs' figures show, on its test set. Named, not the best
-# in cross-validation: that is a near-tie the CNN wins by 0.001, while the talking points read FeedforwardTwo
+# in cross-validation: that is a near-tie the CNN wins by 0.003, while the talking points read FeedforwardTwo
 ILLUSTRATED_RUN = "mlp_two_layer"
 # The run whose split records the maps and fold table use. Every run makes
 # the same split from data.yaml; print_split_checks confirms the others did
@@ -67,8 +68,8 @@ Building on the RF and XGBoost models, I am training deep neural networks (DNNs)
    - `FeedforwardTapered` has two layers, the second is half the size of the first
 2. Convolutional neural networks (CNNs) are more complex, using the spatial context of a window around the target pixel
    - `CentreContextCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, then averages each filter's output over the whole patch (global average), so it knows *what* is nearby but not *where*; the centre pixel's own values are added, and the model then proceeds similar to an MLP. `CentreContextCNN` is a half-way step between the MLPs and `PatchCNN` to test spatial context. `CentreContextCNN` is *Dropped*, just used for benchmarking.
-   - `PatchCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, pools (aggregates) the result to 3 × 3, then 'flattens' it (turns the matrix into a vector) for an MLP-like head. It keeps *where* things are in the patch, so it can learn spatial patterns in the data. The filters are shared across the patch, so most of its weights are in the head; in total it has about 1.3 times as many as the chosen `FeedforwardTwo` (118,625 against 89,089).
-3. U-Net is a CNN variant *not yet included* that predicts every pixel of a tile at once, rather than the centre pixel only
+   - `PatchCNN` convolves 3 × 3 filters/kernels over the 9 × 9 patch, pools (aggregates) the result to 3 × 3, then 'flattens' it (turns the matrix into a vector) for an MLP-like head. It keeps *where* things are in the patch, so it can learn spatial patterns in the data. The filters are shared across the patch, so most of its weights are in the head; in total it has about 4 times as many as the chosen `FeedforwardTwo` (121,505 against 29,441).
+3. U-Net is a CNN variant that predicts every pixel of a tile at once (64 × 64 cells, 77 km across), rather than the centre pixel only
 
 The expected benefits are that MLPs can learn non-linear relationships between the variables, and CNNs can learn spatial patterns in the data.
 
@@ -78,7 +79,7 @@ Matching Lora's design
 - Target variable: `burned01` = 1.2 km pixels with > 50% burned in 2010–2024;
   - includes only cells with more than 20% forest cover
   - ~`{python} burned_percent`% burned pixels
-- 5 folds (one held-out test fold, 4 for training and validation). Training pixels are balanced: every burned pixel and as many unburned (1:1); validation and test keep the real share.
+- 5 folds (one held-out test fold, 4 for training and validation). Training pixels are balanced for the MLPs and CNN: every burned pixel and as many unburned (1:1); the U-Net trains on whole tiles, unbalanced. Validation and test keep the real share.
   - The same design, not the same blocks
 - Variables: using `{python} n_variables` variables; the 35 `_sum` columns and `forest` are dropped.
   - I am using the original variables (min-max scaled), *not* the 50 PCs (yet)
@@ -87,6 +88,7 @@ What is different:
 
 - Each validation fold is split in two halves (early stopping on half 1, scores on half 2);
 - Repeat spatial cross-validation: the whole cross-validation is repeated `{python} n_repeats` times on a shifted block grid; the final model trains on the whole pool for the median best epoch and is scored once on the test set.
+- Ensemble: the chosen setting is also trained from 5 random starts on every fold (60 models), each stopped early on its own half 1; their averaged prediction is scored once on the test set (@sec-best).
 
 The full pipeline as a diagram:
 
@@ -136,7 +138,7 @@ print_glossary([
 ```
 :::
 
-### MLPs and CNN {#sec-mlpcnn}
+### MLPs, CNN and U-Net {#sec-mlpcnn}
 
 Below is the code of each model structure and flow charts of the design.
 
@@ -160,13 +162,27 @@ print_model_structures(ALL_RUNS)
 
 ![](../runs/scratch_model_figures/cnns.png)
 
+#### U-Net
+
+![](../runs/scratch_model_figures/unets.png)
+
+#### U-Net tiles
+
+![](../runs/scratch_model_figures/tiles.png)
+
 :::
 
 - An MLP sees one pixel at a time: its `{python} n_variables` values. The CNN sees a patch around the
   pixel: 9 × 9 cells (10.8 km across), `{python} n_variables + 1` channels (the variables plus a "valid"
   channel, 1 where a cell has data).
+- The U-Net sees a 64 × 64-cell tile (77 km across) with the same channels and predicts every cell of it.
+  Each pixel is taken from the tile where it sits most centrally, so it sees at least 19 km in every
+  direction.
+- U-Net training: only training pixels carry labels; validation, test and no-data cells are masked out of
+  the loss. Labels are never an input.
 - Every model searches the same 3 learning rates × 3 dropouts; the MLPs also 2 hidden sizes, the CNN 2
-  weight decays instead: 18 settings each, 216 trainings each.
+  weight decays instead: 18 settings each, 216 trainings each. The U-Net searches 2 base maps × 2 tile
+  sizes × 2 weight decays as well: 72 settings, 864 trainings.
 - Only `PatchCNN` is trained. CentreContextCNN (in `cnns.png`) was dropped: in the comparison it could not be
   told apart from `PatchCNN`, and it varied more between seeds.
 - No model ends in a sigmoid: each returns a logit, and `BCEWithLogitsLoss` applies the sigmoid inside the
@@ -264,33 +280,34 @@ print_comparison(MLP_RUNS)
 FeedforwardTwo wins, but only just. The variation between folds is larger than the variation between model variants, so none of the MLPs is really any better than another :( . Take home for **FeedforwardTwo**:
 
 
-1. Test ROC AUC = 0.767: a 77% chance that a random burned pixel gets a higher probability than a random unburned one.
-2. Recall (true positive rate) = 0.586: the model correctly identifies 59% of burned pixels.
-3. Precision = 0.366: of the pixels the model flags as burned, only 37% actually burned.
-4. Specificity (true negative rate) = 0.784: 78% of unburned pixels are correctly left alone.
-   - Unburned pixels are 82% of the test set, so the 22% it wrongly flags add up to 17.8% of all pixels. That's more than the 10.3% that are correctly flagged burned pixels.
-5. Test mean probability = 0.36: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%). 
+1. Test ROC AUC = 0.757: a 76% chance that a random burned pixel gets a higher probability than a random unburned one.
+2. Recall (true positive rate) = 0.603: the model correctly identifies 60% of burned pixels.
+3. Precision = 0.351: of the pixels the model flags as burned, only 35% actually burned.
+4. Specificity (true negative rate) = 0.762: 76% of unburned pixels are correctly left alone.
+   - Unburned pixels are 82% of the test set, so the 24% it wrongly flags add up to 19.6% of all pixels. That's more than the 10.6% that are correctly flagged burned pixels.
+5. Test mean probability = 0.35: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%). 
 
 
---talking points-- (checked against the finished runs 2026-12-21)
+--talking points-- (the runs on the new table, 2026-12-25)
 
-- The settings barely matter, the places do. FeedforwardTwo's 18 settings score 0.759–0.772 on average,
-  while a fold's score ranges from 0.73 to 0.81 depending on where it is. The top setting wins by less than the fold-to-fold spread, so don't read much into which
-  one won.
-- The test set agrees with cross-validation (FeedforwardTwo: test 0.767, cross-validation 0.772): the
-  estimate held up on 14 blocks no training saw.
+- The settings barely matter, the places do. FeedforwardTwo's 18 settings score 0.765–0.775 on average,
+  while the chosen setting's fold scores range from 0.73 to 0.81 depending on where the fold is. The top
+  setting wins by 0.0003, far less than the fold-to-fold spread, so don't read much into which one won.
+- On the test set every MLP's final model scores 0.01–0.02 below cross-validation (FeedforwardTwo: 0.757
+  against 0.775), well within the fold-to-fold spread.
 - Training loss keeps falling while the half-1 ROC AUC levels off or drops: the network goes on fitting the
   training regions after it stops improving elsewhere, which is what early stopping is for. The two
   curves are on different pixels (1:1 training, real-share half 1), so compare their shapes, not their levels.
 - Learning rate: smaller steps need more epochs, for about the same score. Over all its trainings at each
-  rate, FeedforwardTwo's median best epoch is about 9 at 0.001, 12 at 0.0005 and 36 at 0.0001
-  (FeedforwardSingle: 25.5, 38 and 100).
-- FeedforwardTwo often peaks early: in 22% of its trainings the best epoch was 5 or less (repeat 3,
-  fold 4: epochs 1–6 for 17 of 18 settings). FeedforwardSingle rarely did (6%). On those folds more
-  training makes the model worse at the new place.
-- No training came near the 1000-epoch cap (the longest ran 460 epochs; the CNN's longest, 35).
+  rate, FeedforwardTwo's median best epoch is 14.5 at 0.001, 19.5 at 0.0005 and 41 at 0.0001
+  (FeedforwardSingle: 32, 44 and 119).
+- FeedforwardTwo sometimes peaks early: in 15% of its trainings the best epoch was 5 or less
+  (FeedforwardSingle 6.5%). On those folds more training makes the model worse at the new place.
+- No training came near the 1000-epoch cap (the MLPs' longest ran 450 epochs, the CNN's 36, the
+  U-Net's 90).
 - Few epochs is normal here: one epoch is a pass over about 258,000 training pixels, so the MLP already
   makes about 63 weight updates per epoch (4,096 pixels per batch) and the CNN about 1,000 (256 per batch).
+  The U-Net makes about 105 (16 tiles of 64 × 64 cells per batch).
 - Ideas not drawn yet: scores against distance from training (the `distance_km` of each prediction), and a
   map of the test predictions.
 
@@ -306,9 +323,79 @@ for name in CNN_RUNS:
     print_final_model(name)
 ```
 
+--talking points--
+
+- The smallest learning rate wins: all 5 top settings use 0.0001 (chosen: dropout 0.3, weight decay 0.1).
+- The CNN peaks almost at once: the chosen setting's median best epoch is 1 (epoch 1 on 7 of 12 folds),
+  and 66% of all its trainings were best by epoch 5. It learns the training places fast, then gets worse
+  on new ones.
+- So its final model trained 1 epoch, and scored 0.693 on the test set against 0.778 in
+  cross-validation, with a mean probability of 0.12. One CNN is a lottery; the ensemble fixes it
+  (@sec-best).
+
 ### U-Net results
 
-## Which model does best?
+```{python}
+#| output: asis
+#| echo: false
+for name in UNET_RUNS:
+    print_run_status(name)
+    print_settings_ranking(name, top=5)
+    print_learning_curves(name)
+    print_final_model(name)
+```
+
+--talking points--
+
+- 72 settings, 864 trainings in 12.6 hours (0.9 minutes per training; FeedforwardTwo 0.6, the CNN 1.9).
+- Chosen: 64-cell tiles, 16 base maps, dropout 0.5, learning rate 0.001, weight decay 0.01. The top 5
+  all use 16 maps, and 7 of the top 10 use 64-cell tiles, but the margins are small: averaged over the
+  other settings, 64-cell tiles beat 32 by 0.002 and 16 maps beat 32 by 0.004. Learning rate 0.0001 is
+  clearly worse (0.740 against 0.760–0.762).
+- Median best epoch 18 for the chosen setting (9–48 between folds); the longest training ran 90 epochs.
+- Not balanced, so its probabilities sit near the real share: the final model's mean is 0.24 against
+  17.6% burned (MLPs 0.35–0.38).
+- So few pixels pass 0.5: at 0.5 its recall is 0.25 and specificity 0.94 (FeedforwardTwo: 0.60 and
+  0.76). Threshold metrics at 0.5 can't be compared between balanced and unbalanced models; a threshold
+  has to be chosen for the purpose (the tuning step).
+- Half 1 flatters the U-Net more: +0.017 above half 2 for the chosen setting (FeedforwardTwo +0.001,
+  CNN −0.006). Half 2 is the score reported.
+- Like the CNN, one U-Net is a lottery: its final model scored 0.718 on the test set against 0.775 in
+  cross-validation.
+
+## Which model does best? {#sec-best}
+
+```{python}
+#| output: asis
+#| echo: false
+print_ensemble(ALL_RUNS)
+print_fold_comparison(ALL_RUNS, reference="FeedforwardTwo", ensemble=True)
+```
+
+--talking points-- (the ensembles on the new table, 2026-12-25)
+
+- Each model's final prediction is an ensemble: the chosen setting trained from 5 random starts on every
+  fold of every repeat (60 models), each stopped early on its own half 1. Cross-validation: each fold's 5
+  starts averaged, scored on half 2. Test set: all 60 averaged, scored once.
+- Predictions are averaged, never weights: two equally good networks can be organised differently, so
+  averaging their weights breaks both (a random forest averages its trees' predictions the same way).
+- The averaged CNN does best: 0.787 in cross-validation and 0.793 on the test set, and the highest
+  average precision on the test set (0.487; U-Net 0.432, MLPs 0.38–0.39).
+- The lead is modest: on the same folds the CNN beats FeedforwardTwo on 8 of 12 (mean +0.010) and the
+  U-Net on 7 of 12 (+0.004). Place still matters more: the folds range from 0.72 to 0.84.
+- Averaging is what makes the CNN and U-Net work. On the test set, single final model → ensemble: CNN
+  0.693 → 0.793, U-Net 0.718 → 0.770, MLPs +0.004 to +0.012. A fold's 5 starts span 0.045 in ROC AUC
+  for the CNN and 0.037 for the U-Net, against 0.012–0.021 for the MLPs: their mistakes differ, so
+  averaging cancels more of them.
+- Only the U-Net's probabilities can be read as chances: mean 0.16 against 17.6% burned, Brier skill
+  +0.14. The MLPs and CNN predict about twice the burned share (0.34–0.37) and score below 0 on Brier
+  skill: the cost of 1:1 training. They need calibrating before their probabilities are mapped.
+- The new topography (summarised over each cell) changed little. On the same folds and test blocks as
+  the old table, cross-validation moved by −0.002 to +0.006, and the test set by +0.004 to +0.015.
+- The recipe (5 starts, 60 models, the patience) was fixed before any ensemble was scored on the test set.
+
+::: {.callout-note collapse="true"}
+## Single models: the grid search's trainings and the final model
 
 ```{python}
 #| output: asis
@@ -317,59 +404,31 @@ print_comparison(ALL_RUNS)
 print_fold_comparison(ALL_RUNS, reference="FeedforwardTwo")
 ```
 
+- In cross-validation the single models tie: 0.773–0.778.
+- On the test set the single CNN (0.693) and U-Net (0.718) drop: one start is a lottery.
+:::
+
+::: {.callout-note collapse="true"}
+## Why the ensemble: the CNN's random starts (scratch runs on the old table, December 21–22)
+
 ![Five random starts of the CNN and FeedforwardTwo on every fold, and their average (from `manual_zone/scratch/cnn_random_starts.py`).](../runs/scratch_cnn_random_starts/random_starts.png)
-
---talking points-- (2026-12-21; the random starts at a fixed 2 epochs, superseded by the long run below)
-
-- In cross-validation it's a tie: 0.765–0.773 ROC AUC between models, against 0.70–0.82 between folds. The
-  place decides the score, not the model (the lines run level across the MLPs).
-- On the same folds as FeedforwardTwo: the CNN is higher on 6 of 12 (mean +0.001), FeedforwardTapered on 9
-  (0.000), FeedforwardSingle on 6 (−0.006).
-- The lines cross at the CNN: it wins and loses in different places from the MLPs (best of the four on 5
-  folds, worst on 5).
-- On the test set the MLPs hold up (0.755–0.767); the CNN drops to 0.700 and its mean probability halves
-  (0.16, against 0.33 in cross-validation).
-- Why: one CNN is a lottery. From 5 random starts, its score moves by 0.02 per fold (FeedforwardTwo 0.006)
-  and its mean probability by 0.12 (0.016). Averaging the 5 lifts it from 0.757 to 0.774, level with
-  FeedforwardTwo (0.771). Two folds stay bad even averaged (0.69, 0.70), like the test set.
-- The CNN overfits fast (best at epoch 2 on repeat 1, `runs/scratch_cnn_settling/`), but some folds did
-  better with 4–7 epochs: 2 epochs may not suit every place.
-- The MLPs' mean test probability (0.36–0.38) is twice the 17.6% burned: the cost of training on 1:1 pixels.
 
 ![Five random starts on every fold, each stopped early on half 1: one start (dots) and the average of the five, at patience 100 (stars) and 10 (crosses) (from `manual_zone/scratch/cnn_patience_starts.py`).](../runs/scratch_cnn_patience_starts/patience_starts.png)
 
---talking points-- (the long run, 2026-12-22)
-
-- Five starts on every fold, each stopping early on its own half 1, at patience 10, 30 and 100.
-- Patience doesn't matter: the CNN's average of 5 scores 0.790, 0.790 and 0.791. Patience 10 is enough.
-- Averaged, the CNN beats the MLP: 0.790 against FeedforwardTwo's 0.773 (also 5 starts), higher on 10 of
-  12 folds; average precision 0.438 against 0.401.
-- Averaging helps the CNN far more (+0.025, against +0.004): its starts disagree, so their mistakes partly
-  cancel.
-- Stopping each start early matters: 5 starts at a fixed 2 epochs averaged only 0.774.
-- Mean probabilities are still 0.34–0.39 against 16.6% burned: calibration is still to do.
-
-The plan for the final model (option A):
-
-1. For the chosen setting, train 5 starts on every fold of every repeat: 3 × 4 × 5 = 60 models, each
-   stopped early on its fold's half 1. Keep their weights.
-2. Cross-validation score: on each fold, average the 5 starts' probabilities and score them on half 2
-   (the 0.790 above).
-3. Test set: all 60 models predict every test pixel; each pixel's 60 probabilities are averaged and scored
-   once. A second look at the test set, reported beside the CNN's 0.700.
-4. Future maps: the same 60 models, averaged.
-
-- Predictions are averaged, never weights: two equally good networks can be organised differently, so
-  averaging their weights breaks both (a random forest averages its trees' predictions the same way).
-- The same recipe for the MLPs, so the comparison stays fair.
+- One CNN was a lottery: from 5 random starts its fold score moved by about 0.02 and its mean
+  probability by 0.12 (FeedforwardTwo 0.006 and 0.016).
+- Averaging 5 starts, each stopped early on its own half 1, fixed most of it: 0.790 against 0.765 for
+  one start. Patience 10, 30 and 100 made no difference; 5 starts at a fixed 2 epochs averaged only 0.774.
+- That became the ensemble step in `run.py`, used for every model above.
+:::
 
 ## Metrics on the test set
 
 Each tab: the metric's definition (from the glossary), what a perfect and a no-skill model score, a
 figure of FeedforwardTwo on its test set, and the metric for every finished model.
 
-<!-- The talking points below are FeedforwardTwo's test set (2026-12-18); the figures show it too
-(ILLUSTRATED_RUN in the setup chunk). -->
+<!-- The talking points below are FeedforwardTwo's single final model on the test set (the runs of
+2026-12-25); the figures show it too (ILLUSTRATED_RUN in the setup chunk). -->
 
 ::: {.panel-tabset}
 
@@ -385,8 +444,8 @@ print_metric("confusion_matrix", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 - Every threshold metric is a ratio of these four cells: recall = TP / (TP + FN), specificity =
   TN / (TN + FP), precision = TP / (TP + FP), TSS = recall + specificity − 1.
-- At 0.5 the model flags 28% of the test pixels as burned, though 17.6% burned: 46,726 false alarms
-  against 27,011 burns caught. The probabilities run high (see Calibration), so many unburned pixels
+- At 0.5 the model flags 30% of the test pixels as burned, though 17.6% burned: 51,349 false alarms
+  against 27,831 burns caught. The probabilities run high (see Calibration), so many unburned pixels
   pass 0.5.
 - The four cells move with the threshold; the curves in the next tabs show every threshold at once.
 
@@ -400,7 +459,7 @@ print_metric("roc_auc", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- 0.767: a random burned test pixel gets a higher probability than a random unburned one 77% of the time.
+- 0.757: a random burned test pixel gets a higher probability than a random unburned one 76% of the time.
 - It uses only the ranking of the probabilities, so it is blind to calibration: training on 1:1 pixels
   does not hurt it.
 - The curve is recall against the false alarm rate as the threshold slides from 1 to 0; the dot is 0.5.
@@ -416,8 +475,8 @@ print_metric("average_precision", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- 0.393 against 0.176 for no skill: about 2.2 times better than flagging pixels at random.
-- Of the 10% of test pixels with the highest probabilities, 47.6% burned: 2.7 times the base rate.
+- 0.375 against 0.176 for no skill: about 2.1 times better than flagging pixels at random.
+- Of the 10% of test pixels with the highest probabilities, 43.9% burned: 2.5 times the base rate.
 - It looks only at how the burned pixels are found, so it is more telling than ROC AUC when burns are rare.
 - The far left of the curve rests on few pixels, so it is noisy.
 
@@ -431,8 +490,8 @@ print_metric("recall", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- 0.586 at 0.5: the model flags 59% of the pixels that burned.
-- Recall rises as the threshold falls: 0.84 at 0.3, at the cost of specificity (0.54).
+- 0.603 at 0.5: the model flags 60% of the pixels that burned.
+- Recall rises as the threshold falls: 0.82 at 0.3, at the cost of specificity (0.55).
 
 #### Specificity
 
@@ -444,8 +503,8 @@ print_metric("specificity", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- 0.784 at 0.5: 78% of the unburned pixels are correctly left unflagged; 22% are false alarms, which
-  with so many unburned pixels is more pixels (46,726) than the burns caught (27,011).
+- 0.762 at 0.5: 76% of the unburned pixels are correctly left unflagged; 24% are false alarms, which
+  with so many unburned pixels is more pixels (51,349) than the burns caught (27,831).
 
 #### Precision
 
@@ -457,7 +516,7 @@ print_metric("precision", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- 0.366 at 0.5: of the flagged pixels, 37% burned; no skill gives 0.176.
+- 0.351 at 0.5: of the flagged pixels, 35% burned; no skill gives 0.176.
 - Precision depends on the burned share: the same model scores higher where fire is more common, so
   compare precision only on the same pixels.
 
@@ -471,7 +530,7 @@ print_metric("true_skill_statistic", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- 0.369 at 0.5. The highest on the test set is 0.392, at 0.38, and TSS stays at 0.37–0.39 from 0.3 to
+- 0.366 at 0.5. The highest on the test set is 0.393, at 0.40, and TSS stays at 0.37–0.39 from 0.3 to
   0.5: flat near its peak, so the choice of 0.5 costs little.
 - A threshold picked on the test set is no longer tested by it: any other threshold would have to be
   chosen on validation predictions.
@@ -487,9 +546,11 @@ print_metric("brier_skill_score", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- −0.153: worse than predicting 17.6% for every pixel (Brier 0.167 against 0.145).
-- Not a ranking failure (ROC AUC 0.77) but a calibration one: the mean predicted probability is 0.36,
+- −0.173: worse than predicting 17.6% for every pixel (Brier 0.170 against 0.145).
+- Not a ranking failure (ROC AUC 0.76) but a calibration one: the mean predicted probability is 0.35,
   twice the burned share. Expected after training on pixels that were 50% burned.
+- The U-Net, trained unbalanced, is the only ensemble above 0 (+0.14; table
+  in @sec-best).
 
 #### Calibration
 
@@ -501,8 +562,8 @@ print_metric("calibration", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- Every bin lies below the diagonal: pixels given about 0.35 burned 16% of the time, about 0.55 burned
-  26%, about 0.84 burned 52%. Roughly half the predicted value, across the range.
+- Every bin lies below the diagonal: pixels given about 0.35 burned 15% of the time, about 0.55 burned
+  28%, about 0.84 burned 50%. Roughly half the predicted value, across the range.
 - The order is right (the observed share rises with every bin), which is what ROC AUC rewards; the scale
   is wrong, which is what Brier and log loss punish.
 - To fix before mapping probabilities (TODO): recalibrate on validation predictions, e.g. undo the 1:1
@@ -518,7 +579,7 @@ print_metric("log_loss", ALL_RUNS, illustrated=ILLUSTRATED_RUN)
 
 --talking points--
 
-- 0.501 against 0.465 for no skill: worse than the constant, for the same reason as Brier.
+- 0.506 against 0.465 for no skill: worse than the constant, for the same reason as Brier.
 - It punishes confident mistakes: a burned pixel given 0.05 costs 3.0, given 0.3 costs 1.2.
 - The same formula as the training loss (`BCEWithLogitsLoss`), but the training loss is on 1:1 pixels, so
   their levels can't be compared.

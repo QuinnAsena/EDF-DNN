@@ -2971,3 +2971,59 @@ fold, half and distance in all three repeats (the 5 new pixels join the
 pool: folds 2, 1 and 4 in repeats 1-3). Three new tests in
 `test_blocks.py` and one in `test_run.py`. A future table (her PCA, say)
 keeps this test set too, as long as it covers those blocks.
+
+## The reruns on the new table: results, and the reports updated (2026-12-25/26)
+
+The queue (FeedforwardTwo, FeedforwardSingle, FeedforwardTapered,
+PatchCNN, U-Net; each grid search, final model, ensemble and
+`verify_ensemble.py`) ran from 586454d and finished 2026-12-25 08:55. Every
+run recorded "uncommitted changes: no" at both record points; every
+ensemble passed 30 of 30 checks. Same test set (the 14 named blocks) and
+same folds as the old runs, so the two tables compare directly.
+
+| Model | CV, one model | CV, ensemble | Test, final model | Test, ensemble | Test AP, ensemble | Brier skill, ensemble | Mean p, ensemble (17.6% burned) |
+|---|---|---|---|---|---|---|---|
+| FeedforwardSingle | 0.773 | 0.774 | 0.755 | 0.761 | 0.380 | −0.201 | 0.371 |
+| FeedforwardTwo | 0.775 | 0.777 | 0.757 | 0.769 | 0.391 | −0.186 | 0.370 |
+| FeedforwardTapered | 0.774 | 0.777 | 0.764 | 0.768 | 0.391 | −0.160 | 0.361 |
+| PatchCNN | 0.778 | 0.787 | 0.693 | 0.793 | 0.487 | −0.052 | 0.341 |
+| U-Net | 0.775 | 0.783 | 0.718 | 0.770 | 0.432 | +0.144 | 0.159 |
+
+- **The averaged CNN does best,** modestly: on the same folds it beats the
+  U-Net on 7 of 12 (+0.004) and FeedforwardTwo on 8 of 12 (+0.010); the
+  ensembles' folds range from 0.72 to 0.84.
+- **Averaging makes the CNN and U-Net work:** a fold's 5 starts span 0.045
+  (CNN) and 0.037 (U-Net) in ROC AUC, against 0.012-0.021 for the MLPs.
+- **The CNN peaks at once:** its chosen setting (12: learning rate 1e-4,
+  dropout 0.3, weight decay 0.1) has median best epoch 1 (epoch 1 on 7 of
+  12 folds), so its final model trained 1 epoch (test 0.693, mean
+  probability 0.12). 66% of all its trainings were best by epoch 5.
+- **The U-Net** chose setting 27 (64-cell tiles, 16 maps, dropout 0.5,
+  learning rate 1e-3, weight decay 0.01). Tile 64 beats 32 by 0.002 and 16
+  maps beat 32 by 0.004, averaged over the other settings; learning rate
+  1e-4 is clearly worse (0.740 against 0.760-0.762). Median best epoch 18,
+  longest training 90 epochs; 12.6 h for 864 trainings.
+- **Half 1 flatters the U-Net more:** half 1 minus half 2 averages +0.026
+  over its trainings (+0.017 for the chosen setting), against +0.004 to
+  +0.005 for the MLPs and the CNN.
+- **The new topography changed little:** against the old table's ensembles,
+  cross-validation moved by −0.002 to +0.006 and the test set by +0.004
+  (FeedforwardTapered) to +0.015 (CNN).
+
+**Reports updated (talking points only; the user writes the prose):**
+`training_results.qmd` gets the U-Net in `ALL_RUNS`, a U-Net results
+section, CNN and U-Net talking points, the new numbers everywhere (the
+user's take-home list, the MLP points, the metric tabs: FeedforwardTwo's
+single final model), the U-Net figures (`unets.png`, `tiles.png`) in the
+structure tabs, and a rewritten "Which model does best?": the ensemble
+table and fold comparison, with the single models and the old-table
+random-start experiments in collapsed callouts. `modelling_process.qmd`:
+99 variables, 100 channels, 1,311,650 pixels, the halves bias from the
+full runs beside the early comparison's, the ensemble as done, and the
+U-Net's full run. Report code: `print_ensemble` (single model → ensemble
+per cell), `ensemble=True` for `print_fold_comparison`, `metric_table` and
+`chosen_fold_scores`, and `print_final_model` no longer says the U-Net was
+downsampled. 258 tests pass (3 new); every chunk of the report ran on the
+real runs; not test-rendered (that would move the committed HTML).
+`manual_zone/scratch/figures_models.py` now draws `unets.png` and
+`tiles.png` and the updated `pipeline.png`.

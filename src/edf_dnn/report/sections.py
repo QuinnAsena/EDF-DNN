@@ -15,7 +15,7 @@ from IPython.display import display
 from edf_dnn.report import figures
 from edf_dnn.report.runs import (EXPERIMENTS, EXPLORE, GLOSSARY, METRIC_LABELS, PERFECT_SCORES, RUNS,
                                  best_finished_run, calibration_table, chosen_fold_scores, chosen_setting,
-                                 confusion_counts, describe_setting, expected_trainings, fold_table,
+                                 confusion_counts, describe_setting, expected_trainings, fold_table, has_ensemble,
                                  hyperparameter_names, load_experiment, metric_table, no_skill_scores,
                                  paired_differences, ranked_settings, read_glossary, repeat_offsets_km, run_record,
                                  run_status, same_data_file, same_split, threshold_sweep)
@@ -238,9 +238,11 @@ def print_final_model(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
     experiment, _ = load_experiment(name, experiments_dir)
     hyperparameters = hyperparameter_names(experiment)
     test_results, chosen = chosen_setting(run_dir)
+    # The U-Net trains on whole tiles, never downsampled (run.train_model_on_fold)
+    balancing = "not balanced (whole tiles)" if uses_tiles(experiment) else "downsampled 1:1"
     print(f"Final model: setting {int(test_results['setting'])} ({describe_setting(chosen, hyperparameters)}), "
-          f"trained {int(test_results['epochs'])} epochs (the median best epoch) on the whole pool, downsampled "
-          f"1:1. Test set: {test_results['test_burned_share']:.1%} burned. Recall, specificity, precision and "
+          f"trained {int(test_results['epochs'])} epochs (the median best epoch) on the whole pool, {balancing}. "
+          f"Test set: {test_results['test_burned_share']:.1%} burned. Recall, specificity, precision and "
           f"TSS at the threshold 0.5; every metric has its own tab under Metrics.\n")
     print(html_table(pd.DataFrame({
         "metric": list(METRIC_LABELS.values()),
@@ -291,24 +293,72 @@ def print_comparison(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
     print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
 
 
-def print_fold_comparison(names, reference, metric="roc_auc", runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+def print_fold_comparison(names, reference, metric="roc_auc", runs_dir=RUNS, experiments_dir=EXPERIMENTS,
+                          ensemble=False):
     """The finished models fold by fold: their scores on the same folds, then each one's difference from the reference.
 
     reference: an architecture name ("FeedforwardTwo"), the model the others
-    are measured against.
+    are measured against. ensemble: True to compare step (d)'s ensembles
+    (each fold: the average of its starts; test: the average of all the
+    models) instead of the grid search's single trainings and final models.
     """
-    fold_scores = chosen_fold_scores(names, metric, runs_dir, experiments_dir)
+    fold_scores = chosen_fold_scores(names, metric, runs_dir, experiments_dir, ensemble=ensemble)
     if fold_scores.empty:
         print("No run has finished yet: the figures appear once one has.\n")
         return
-    metric_rows = metric_table(names, metric, runs_dir, experiments_dir)
-    show(figures.fold_scores_by_model(fold_scores, metric_rows, metric))
+    metric_rows = metric_table(names, metric, runs_dir, experiments_dir, ensemble=ensemble)
+    test_label = "test set (ensemble)" if ensemble else "test set (final model)"
+    show(figures.fold_scores_by_model(fold_scores, metric_rows, metric, test_label))
     if reference not in set(fold_scores["model"]) or fold_scores["model"].nunique() < 2:
         print(f"{reference} and at least one other model must finish before they can be compared.\n")
         return
     differences = paired_differences(fold_scores, reference)
     order = [model for model in metric_rows["model"] if model != reference]
     show(figures.paired_differences_figure(differences, reference, metric, order))
+
+
+def print_ensemble(names, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+    """One row per run: its single model beside its ensemble (step d), in cross-validation and on the test set.
+
+    Single model: in cross-validation, the grid search's one training per
+    fold; on the test set, the final model (step c). Ensemble: the chosen
+    setting trained from several random starts on every fold, each stopped
+    early on its own half 1; in cross-validation each fold's starts are
+    averaged, on the test set all the models are. Each cell reads
+    "single → ensemble". The mean probability, beside the burned share,
+    shows the level of the probabilities, which ROC AUC can't see.
+    """
+    rows, ensemble_results = [], None
+    for name in names:
+        run_dir = runs_dir / name
+        architecture = load_experiment(name, experiments_dir)[0]["model"]["architecture"]
+        if run_status(run_dir) != "done" or not has_ensemble(run_dir):
+            rows.append({"model": architecture, "ensemble": "not finished yet"})
+            continue
+        test_results, chosen = chosen_setting(run_dir)
+        ensemble_results = pd.read_csv(run_dir / "ensemble_test_results.csv").iloc[0]
+        ensemble_folds = pd.read_csv(run_dir / "ensemble_results.csv")
+        single_mean = pd.read_parquet(run_dir / "test_predictions.parquet", columns=["probability"])["probability"]
+        ensemble_mean = pd.read_parquet(run_dir / "ensemble_test_predictions.parquet",
+                                        columns=["probability"])["probability"]
+        rows.append({
+            "model": architecture,
+            "ensemble": f"{int(ensemble_results['n_models'])} models",
+            "cross-validation ROC AUC, half 2": (f"{chosen['validation_roc_auc_mean']:.3f} → "
+                                                 f"{ensemble_folds['validation_roc_auc'].mean():.3f}"),
+            "test ROC AUC": f"{test_results['test_roc_auc']:.3f} → {ensemble_results['test_roc_auc']:.3f}",
+            "test average precision": (f"{test_results['test_average_precision']:.3f} → "
+                                       f"{ensemble_results['test_average_precision']:.3f}"),
+            "test Brier skill score": (f"{test_results['test_brier_skill_score']:.3f} → "
+                                       f"{ensemble_results['test_brier_skill_score']:.3f}"),
+            "test mean probability": f"{single_mean.mean():.2f} → {ensemble_mean.mean():.2f}",
+        })
+    if ensemble_results is not None:
+        print(f"Each cell: single model → ensemble. Ensembles average {int(ensemble_results['n_starts'])} random "
+              f"starts on every fold of every repeat; the test set is {ensemble_results['test_burned_share']:.1%} "
+              f"burned, so a calibrated model's mean probability is about {ensemble_results['test_burned_share']:.2f}."
+              "\n")
+    print(html_table(pd.DataFrame(rows).fillna("")) + "\n")
 
 
 def print_metric(metric, names, runs_dir=RUNS, experiments_dir=EXPERIMENTS, glossary_path=GLOSSARY, threshold=0.5,

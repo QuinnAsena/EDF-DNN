@@ -20,7 +20,7 @@ from matplotlib.figure import Figure
 
 from edf_dnn.report import figures, sections
 from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibration_table, chosen_fold_scores,
-                                 chosen_setting, paired_differences,
+                                 chosen_setting, has_ensemble, paired_differences,
                                  confusion_counts, explored_burned_percent, fold_table, metric_table,
                                  no_skill_scores, ranked_settings, read_glossary, repeat_offsets_km, run_record,
                                  run_status, same_data_file, same_split, threshold_sweep)
@@ -75,6 +75,27 @@ def make_run_folder(runs_dir, finished=True):
                        **{f"test_{key}": value for key, value in metrics.items()}}]).to_csv(
             run_dir / "test_results.csv", index=False)
     return run_dir
+
+
+def add_ensemble(run_dir):
+    """Step (d)'s files in a finished fake run: per-fold scores of the averaged starts, and the test set's average.
+
+    Each fold's ensemble scores 0.03 above the grid search's training (setting
+    1: 0.76 and 0.81), and the test probabilities are the final model's
+    pulled towards the burned share, as averaging many models would.
+    """
+    pd.DataFrame({"repeat": 1, "fold": [1, 2], "validation_roc_auc": [0.79, 0.84],
+                  "validation_average_precision": [0.45, 0.5]}).to_csv(run_dir / "ensemble_results.csv",
+                                                                        index=False)
+    single = pd.read_parquet(run_dir / "test_predictions.parquet")
+    probabilities = 0.5 * single["probability"] + 0.5 * single["label"].mean()
+    pd.DataFrame({"cell_id": single["cell_id"], "label": single["label"], "probability": probabilities,
+                  "probability_sd": 0.05}).to_parquet(run_dir / "ensemble_test_predictions.parquet")
+    metrics = compute_metrics(single["label"], probabilities)
+    pd.DataFrame([{**SETTINGS[0], "n_starts": 5, "n_models": 10,
+                   **{f"test_{key}": value for key, value in metrics.items()}}]).to_csv(
+        run_dir / "ensemble_test_results.csv", index=False)
+    return metrics
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +257,26 @@ def test_fold_scores_of_the_chosen_setting_and_their_paired_differences(tmp_path
     assert chosen_fold_scores(["mlp_two_layer"], runs_dir=tmp_path).empty
 
 
+def test_ensemble_fold_scores_and_metric_table_read_step_d(tmp_path):
+    run_dir = make_run_folder(tmp_path)
+    copy_as_second_run(tmp_path)          # a finished run whose ensemble hasn't run
+    assert not has_ensemble(run_dir)
+    metrics = add_ensemble(run_dir)
+    assert has_ensemble(run_dir)
+    names = [NAME, "mlp_tapered"]
+    scores = chosen_fold_scores(names, runs_dir=tmp_path, ensemble=True)
+    # Only the run with an ensemble, and its averaged starts, not the grid search's training
+    assert list(scores["model"].unique()) == ["FeedforwardSingle"]
+    assert scores["score"].tolist() == pytest.approx([0.79, 0.84])
+    table = metric_table(names, "roc_auc", tmp_path, ensemble=True)
+    assert list(table["model"]) == ["FeedforwardSingle"]
+    assert table.loc[0, "cross_validation_mean"] == pytest.approx(0.815)
+    assert table.loc[0, "cross_validation_sd"] == pytest.approx(np.std([0.79, 0.84], ddof=1))
+    assert table.loc[0, "test"] == pytest.approx(metrics["roc_auc"])
+    # Without ensemble=True: the grid search and the final model, as before
+    assert metric_table([NAME], "roc_auc", tmp_path).loc[0, "cross_validation_mean"] == pytest.approx(0.785)
+
+
 # ---------------------------------------------------------------------------
 # figures.py: every figure draws on the fake run
 # ---------------------------------------------------------------------------
@@ -353,6 +394,36 @@ def test_comparison_table_and_fold_comparison_print(tmp_path, capsys):
     sections.print_fold_comparison([NAME, "mlp_tapered"], "FeedforwardSingle", runs_dir=tmp_path)
     assert "must finish before" not in capsys.readouterr().out
     plt.close("all")
+
+
+def test_ensemble_table_and_ensemble_fold_comparison_print(tmp_path, capsys, monkeypatch):
+    shown = []
+    monkeypatch.setattr(sections, "show", shown.append)
+    run_dir = make_run_folder(tmp_path)
+    copy_as_second_run(tmp_path)
+    sections.print_ensemble([NAME, "mlp_tapered"], runs_dir=tmp_path)
+    assert "not finished yet" in capsys.readouterr().out
+    metrics = add_ensemble(run_dir)
+    sections.print_ensemble([NAME, "mlp_tapered"], runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    test_results = pd.read_csv(run_dir / "test_results.csv").iloc[0]
+    # Each cell: single model -> ensemble; the cross-validation of setting 1 is 0.785, its ensemble's 0.815
+    assert "0.785 → 0.815" in printed
+    assert f"{test_results['test_roc_auc']:.3f} → {metrics['roc_auc']:.3f}" in printed
+    assert "10 models" in printed and "5 random starts" in printed
+    # The run without an ensemble keeps its row
+    assert "FeedforwardTapered" in printed and "not finished yet" in printed
+    # The ensemble fold comparison: one model with an ensemble, so nothing to compare it with yet
+    sections.print_fold_comparison([NAME, "mlp_tapered"], "FeedforwardSingle", runs_dir=tmp_path, ensemble=True)
+    assert "must finish before" in capsys.readouterr().out
+    assert shown[0].axes[0].get_legend().get_texts()[-1].get_text() == "test set (ensemble)"
+    plt.close("all")
+
+
+def test_final_model_line_says_how_the_pool_was_balanced(tmp_path, capsys):
+    make_run_folder(tmp_path)
+    sections.print_final_model(NAME, runs_dir=tmp_path)
+    assert "on the whole pool, downsampled 1:1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("metric", list(sections.METRIC_GLOSSARY_TERMS))

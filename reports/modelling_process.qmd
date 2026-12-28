@@ -12,14 +12,16 @@ Draft, 2026-12-17. Steps 1-6 describe compare_models_blocked_cv.py, the
 comparison of model types, and run.py, which uses the same blocked folds
 and halves since 2026-12-17, plus the repeats ("Repeating the split");
 "After cross-validation" is run.py's final step. Numbers: the historical table of 2026-12-10, data.yaml of 2026-12-16
-(89 variables, test_fraction 0.2, 4 folds, 200 km blocks).
+(89 variables, test_fraction 0.2, 4 folds, 200 km blocks), unless marked. Updated 2026-12-26 for the
+table of 2026-12-23 (99 variables: topography summarised over each cell; 5 more pixels; the same test
+blocks, now named in data.yaml) and the runs of 2026-12-25.
 -->
 
 ## Overview
 
 Every model predicts `burned01`: whether more than half of a 1.2 km cell
-burned between 2010 and 2024. It does so from 89 drivers: fire weather,
-vegetation, time since fire and terrain. The historical table has 1,311,645
+burned between 2010 and 2024. It does so from 99 drivers: fire weather,
+vegetation, time since fire and terrain. The historical table has 1,311,650
 cells with more than 20% forest (pixels), of which 16.6% burned.
 
 To compare models fairly, every model is trained and scored on exactly the
@@ -70,7 +72,8 @@ that is what keeps it independent.
      leaks into training.
    - Downsample to 1:1: every burned training pixel, plus the same number
      of unburned ones drawn at random. This keeps about a third of the
-     training pixels (264,426 of 793,432 in round 1). The validation pixels
+     training pixels (264,426 of 793,437 in round 1). Not the U-Net: it
+     trains on whole tiles at the real burned share. The validation pixels
      keep their real burned share, as the map will.
 4. **Train.**
    - A neural network learns in epochs, each one pass through the training
@@ -87,14 +90,16 @@ that is what keeps it independent.
      chosen unburned one: 0.5 is guessing, 1 is perfect.
 6. **Repeat.**
    - Every model on every fold.
-   - Each network is also trained from three different random starts
-     (*seeds*: starting weights, order of the training pixels, dropout) on
-     the same pixels. The spread over seeds shows how much a score moves by
-     chance alone, so we know which differences between models count.
+   - In the comparison of model types, each network was also trained from
+     three different random starts (*seeds*: starting weights, order of the
+     training pixels, dropout) on the same pixels. The spread over seeds
+     shows how much a score moves by chance alone, so we know which
+     differences between models count. `run.py`'s ensemble trains the
+     chosen setting from five (see "After cross-validation").
 
 ## Why the validation fold is split in two
 
-1. The epoch count isn't fixed in advance. Half 1 is scored after every epoch, while training runs. Training stops itself once patience epochs pass without a better half-1 score (30 for the MLPs, 10 for the CNN). With the best at epoch 3 and patience 10, it trains to epoch 13, gives up, and goes back to a saved copy of epoch 3's weights. (loop.py:94-115)
+1. The epoch count isn't fixed in advance. Half 1 is scored after every epoch, while training runs. Training stops itself once patience epochs pass without a better half-1 score (30 for the MLPs and the U-Net, 10 for the CNN). With the best at epoch 3 and patience 10, it trains to epoch 13, gives up, and goes back to a saved copy of epoch 3's weights. (loop.py:94-115)
 2. Epoch 3's weights score half 2, and that's the fold's score. The mean over all 12 folds is the setting's cross-validation score, and the best setting is chosen on it.
 3. The final model comes after all that. It trains on the whole pool for the median best epoch across the folds. No validation pixels are left to stop on, so the epoch count is fixed by then. It's scored once on the test set.
 
@@ -135,27 +140,29 @@ what early stopping added.
 
 - Not lost: training data. Training uses the same three folds either way, and every validation pixel is still predicted.
 - Lost: precision. Each score rests on half the validation blocks (8 to 19 blocks, about 124,000 to 148,000 pixels, 14% to 20% burned), so it's noisier than a score on a whole fold. Choosing the epoch from about 125,000 pixels is still well determined.
-- Why it's worth it: noise shrinks when we average over folds, repeats and seeds, but bias doesn't. The bias we measured, about 0.015 for the MLP and up to 0.066 for the CNNs, is as large as the differences we're trying to detect, and it's largest for the noisiest models, so it would push setting choices towards them.
+- Why it's worth it: noise shrinks when we average over folds, repeats and seeds, but bias doesn't. The bias we measured in the early comparison (one split, against the logistic regression), about 0.015 for the MLP and up to 0.066 for the CNNs, is as large as the differences we're trying to detect, and it's largest for the noisiest models, so it would push setting choices towards them.
+- In the full runs (2026-12-25), half 1 beats half 2 by 0.004–0.005 on average over all trainings for the MLPs and the CNN, and by 0.026 for the U-Net.
 - To lose nothing: train twice per fold, once stopping on half 1 and scoring half 2, then the other way round. That doubles the cost. Worth considering if the scores turn out too noisy.
 
 ## What each model sees
 
-All models train on the same downsampled pixels, stop on the same half 1
+The MLPs and CNNs train on the same downsampled pixels (the U-Net on whole
+tiles of the same training folds), stop on the same half 1
 and are scored on the same half 2. They differ only in how much of each
 pixel's surroundings they see:
 
 | Model | Sees |
 |---|---|
-| Logistic regression | the pixel's own 89 values; a linear model |
-| MLP (multilayer perceptron) | the pixel's own 89 values; non-linear |
+| Logistic regression | the pixel's own 99 values; a linear model |
+| MLP (multilayer perceptron) | the pixel's own 99 values; non-linear |
 | CNN, rung 2 | a 9 × 9-cell window (10.8 km across) around the pixel, summarised as how much of each learned pattern it holds, plus the pixel's own values |
 | CNN, rung 3 | the same window, with where everything in it sits |
-| U-Net (planned) | a tile of 64 × 64 cells (77 km across); every pixel of the tile predicted at once (see "The U-Net") |
+| U-Net | a tile of 64 × 64 cells (77 km across); every pixel of the tile predicted at once (see "The U-Net") |
 
 The CNNs (convolutional neural networks) cut each window from a grid of the
 whole map. Near the edge of a block, a window can therefore include driver
 values from cells in other folds or in the test set; their labels (burned
-or not) are never used. A 90th input layer marks the cells of a window that
+or not) are never used. A 100th input layer marks the cells of a window that
 are not in the table (less than 20% forest, water, or outside the study
 area), so the network can tell "no data" from a value of 0.
 
@@ -200,7 +207,7 @@ Three things are easy to mix up:
 |---|---|---|
 | Fold (round) | which blocks validate; the other three folds train | 4 per repeat |
 | Repeat | the block grid, shifted by 0, 67 or 133 km | 3 |
-| Start (seed) | the starting weights, the order of the batches, dropout; the pixels stay the same | 1 per training in the grid search |
+| Start (seed) | the starting weights, the order of the batches, dropout; the pixels stay the same | 1 per training in the grid search, 5 in the ensemble |
 
 The test set is not a fold: it is set aside before the folds are dealt,
 and scored once at the end.
@@ -215,13 +222,13 @@ and scored once at the end.
 - That model is scored once on the test set. This is the score to report,
   and the model that is applied to the future climate drivers.
 
-**Planned (2026-12-22): a final ensemble instead of one final model.** One
-network from one random start is partly luck, the CNN especially: five
-starts of the same CNN on the same fold differ by about 0.02 in ROC AUC,
-and in how high their probabilities run. Averaging the predictions of five
-starts, each stopped early on its own half 1, raised the CNN's
-cross-validation score from 0.765 to 0.790 (FeedforwardTwo: 0.769 to
-0.773). The plan:
+**A final ensemble as well as the one final model** (planned 2026-12-22,
+in `run.py` since 2026-12-24). One network from one random start is partly
+luck, the CNN especially: five starts of the same CNN on the same fold
+differ by about 0.02 in ROC AUC, and in how high their probabilities run.
+Averaging the predictions of five starts, each stopped early on its own
+half 1, raised the CNN's cross-validation score from 0.765 to 0.790
+(FeedforwardTwo: 0.769 to 0.773; old table). The steps:
 
 1. For the chosen setting, train 5 starts on every fold of every repeat
    (3 × 4 × 5 = 60 models), each stopped early on its fold's half 1, and
@@ -235,12 +242,17 @@ cross-validation score from 0.765 to 0.790 (FeedforwardTwo: 0.769 to
 No model is trained without early stopping. Each saw three quarters of the
 pool; together they cover all of it.
 
-## The U-Net (planned)
+Result (2026-12-25, new table): on the test set, single final model →
+ensemble, the CNN goes from 0.693 to 0.793 and the U-Net from 0.718 to
+0.770; the MLPs gain 0.004 to 0.012. The single final model stays on record
+beside the ensemble.
+
+## The U-Net
 
 <!--
-Planned 2026-12-22; the settings below are the plan's recommendations, to
-confirm with the prototype on repeat 1's folds (NOTES 2026-12-22, "U-Net:
-decisions and plan", and the prototype's results).
+Planned 2026-12-22 (NOTES 2026-12-22, "U-Net: decisions and plan", and the
+prototype's results); in run.py since 2026-12-23; the full run of
+2026-12-25 chose the 64-cell tiles described here.
 -->
 
 The CNN predicts one pixel from the 9 × 9-cell window around it (10.8 km
@@ -263,7 +275,7 @@ view: tiles of 64 × 64 cells (77 km across).
 
 ```
 encoder                                          decoder
-64 × 64 cells: 90 inputs → 16 maps ── skip ──→ 16 + 16 → 16 → one value per cell
+64 × 64 cells: 100 inputs → 16 maps ── skip ──→ 16 + 16 → 16 → one value per cell
 32 × 32:       16 → 32             ── skip ──→ 32 + 32 → 32
 16 × 16:       32 → 64             ── skip ──→ 64 + 64 → 64
  8 × 8:        64 → 128 (the widest view)
@@ -295,7 +307,7 @@ encoder                                          decoder
   recomputes the overlapping window for every pixel.
 - **Place memory.** Even regularised and averaged over five starts, the
   CNN's lead over the MLP is mostly close to training: 0.05 in ROC AUC
-  within 5 km, about 0.01 beyond 25 km. A wider view gives more room to
+  within 5 km, about 0.01 beyond 25 km (ensembles on the old table). A wider view gives more room to
   learn where past fires were, which need not carry over to unseen blocks or
   to a future climate. The blocked folds show whether it does.
 
@@ -311,3 +323,17 @@ averaged over 3 random starts)
   the CNN.
 - **Not settled:** like the CNN, a single U-Net's score depends on its
   random start, so the final model will be an average of several.
+
+**The full run** (2026-12-25, new table: 72 settings, 864 trainings, then
+the ensemble of 60)
+
+- **Chosen:** 64-cell tiles, 16 maps, dropout 0.5, learning rate 0.001,
+  weight decay 0.01. Tile size and maps win by small margins (0.002 and
+  0.004 averaged over the other settings); learning rate 0.0001 is clearly
+  worse.
+- **Between the MLPs and the CNN:** the ensemble scores 0.783 in
+  cross-validation and 0.770 on the test set (MLPs 0.774–0.777 and
+  0.761–0.769; CNN 0.787 and 0.793).
+- **Probabilities at the real level:** a mean of 0.16 against 17.6%
+  burned, and the only positive Brier skill score (+0.14).
+- **Cheap:** 0.9 minutes per training, 12.6 hours for the grid search.

@@ -65,6 +65,11 @@ def run_status(run_dir):
     return "not started"
 
 
+def has_ensemble(run_dir):
+    """Whether step (d) has finished: the ensemble's test set is scored (ensemble_test_results.csv)."""
+    return (run_dir / "ensemble_test_results.csv").exists()
+
+
 def run_record(run_dir):
     """git_commit.txt as a dict: {"commit": "4e1927b...", "uncommitted changes": "no"}."""
     lines = (run_dir / "git_commit.txt").read_text().splitlines()
@@ -244,21 +249,32 @@ def no_skill_scores(burned_share):
             "log_loss": entropy, "precision": burned_share, "true_skill_statistic": 0.0}
 
 
-def metric_table(names, metric, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+def metric_table(names, metric, runs_dir=RUNS, experiments_dir=EXPERIMENTS, ensemble=False):
     """One row per finished run: a metric in cross-validation and on the test set, and a no-skill model's score.
 
     Cross-validation: the mean and SD over the chosen setting's trainings,
     on half 2 of each validation fold. No skill: on the test set's burned share.
+    ensemble: True for step (d)'s ensembles instead: each fold's average of
+    its starts (ensemble_results.csv), and the test score of the average of
+    all the models; runs whose ensemble isn't finished are left out.
     """
     rows = []
     for name in names:
-        if run_status(runs_dir / name) != "done":
+        run_dir = runs_dir / name
+        if run_status(run_dir) != "done" or (ensemble and not has_ensemble(run_dir)):
             continue
         experiment, _ = load_experiment(name, experiments_dir)
-        test_results, chosen = chosen_setting(runs_dir / name)
+        if ensemble:
+            test_results = pd.read_csv(run_dir / "ensemble_test_results.csv").iloc[0]
+            fold_scores = pd.read_csv(run_dir / "ensemble_results.csv")[f"validation_{metric}"]
+            cross_validation_mean, cross_validation_sd = fold_scores.mean(), fold_scores.std(ddof=1)
+        else:
+            test_results, chosen = chosen_setting(run_dir)
+            cross_validation_mean = chosen[f"validation_{metric}_mean"]
+            cross_validation_sd = chosen[f"validation_{metric}_sd"]
         rows.append({"model": experiment["model"]["architecture"],
-                     "cross_validation_mean": chosen[f"validation_{metric}_mean"],
-                     "cross_validation_sd": chosen[f"validation_{metric}_sd"],
+                     "cross_validation_mean": cross_validation_mean,
+                     "cross_validation_sd": cross_validation_sd,
                      "test": test_results[f"test_{metric}"],
                      "no_skill_test": no_skill_scores(test_results["test_burned_share"]).get(metric, np.nan)})
     return pd.DataFrame(rows, columns=["model", "cross_validation_mean", "cross_validation_sd", "test",
@@ -269,22 +285,28 @@ def metric_table(names, metric, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
 # Comparing models
 # ---------------------------------------------------------------------------
 
-def chosen_fold_scores(names, metric="roc_auc", runs_dir=RUNS, experiments_dir=EXPERIMENTS):
+def chosen_fold_scores(names, metric="roc_auc", runs_dir=RUNS, experiments_dir=EXPERIMENTS, ensemble=False):
     """Each finished run's chosen setting, fold by fold: its half-2 score on every fold of every repeat.
 
     One row per run x repeat x fold: model (the architecture), repeat, fold,
     score. Every run used the same folds (print_split_checks), so rows with
     the same repeat and fold were scored on the same pixels, and the models
-    can be compared fold by fold.
+    can be compared fold by fold. ensemble: True for each fold's average of
+    its starts (ensemble_results.csv) instead of the grid search's one
+    training; runs whose ensemble isn't finished are left out.
     """
     frames = []
     for name in names:
-        if run_status(runs_dir / name) != "done":
+        run_dir = runs_dir / name
+        if run_status(run_dir) != "done" or (ensemble and not has_ensemble(run_dir)):
             continue
         experiment, _ = load_experiment(name, experiments_dir)
-        test_results, _ = chosen_setting(runs_dir / name)
-        cv_folds = pd.read_csv(runs_dir / name / "cv_folds.csv")
-        chosen = cv_folds[cv_folds["setting"] == test_results["setting"]]
+        if ensemble:
+            chosen = pd.read_csv(run_dir / "ensemble_results.csv")
+        else:
+            test_results, _ = chosen_setting(run_dir)
+            cv_folds = pd.read_csv(run_dir / "cv_folds.csv")
+            chosen = cv_folds[cv_folds["setting"] == test_results["setting"]]
         frames.append(pd.DataFrame({"model": experiment["model"]["architecture"], "repeat": chosen["repeat"],
                                     "fold": chosen["fold"], "score": chosen[f"validation_{metric}"]}))
     if not frames:
