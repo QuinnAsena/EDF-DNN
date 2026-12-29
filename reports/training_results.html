@@ -6,7 +6,7 @@
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
-<meta name="dcterms.date" content="2026-12-28">
+<meta name="dcterms.date" content="2026-12-29">
 
 <title>DNNs for burn risk</title>
 <style>
@@ -2384,7 +2384,14 @@ window.Quarto = {
   <ul class="collapse">
   <li><a href="#mlp-results" id="toc-mlp-results" class="nav-link" data-scroll-target="#mlp-results">MLP results</a></li>
   <li><a href="#comparison-of-mlp-results" id="toc-comparison-of-mlp-results" class="nav-link" data-scroll-target="#comparison-of-mlp-results">Comparison of MLP results</a></li>
+  <li><a href="#cnn-results" id="toc-cnn-results" class="nav-link" data-scroll-target="#cnn-results">CNN results</a></li>
+  <li><a href="#u-net-results" id="toc-u-net-results" class="nav-link" data-scroll-target="#u-net-results">U-Net results</a></li>
   </ul></li>
+  <li><a href="#sec-best" id="toc-sec-best" class="nav-link" data-scroll-target="#sec-best">Which model does best?</a>
+  <ul class="collapse">
+  <li><a href="#sec-calibration" id="toc-sec-calibration" class="nav-link" data-scroll-target="#sec-calibration">Calibration</a></li>
+  </ul></li>
+  <li><a href="#metrics-on-the-test-set" id="toc-metrics-on-the-test-set" class="nav-link" data-scroll-target="#metrics-on-the-test-set">Metrics on the test set</a></li>
   </ul></li>
   </ul>
 </nav>
@@ -2404,7 +2411,7 @@ window.Quarto = {
     <div>
     <div class="quarto-title-meta-heading">Published</div>
     <div class="quarto-title-meta-contents">
-      <p class="date">December 28, 2026</p>
+      <p class="date">December 29, 2026</p>
     </div>
   </div>
   
@@ -2439,7 +2446,7 @@ window.Quarto = {
 <p>The expected benefits of the DNNs are that MLPs can learn non-linear relationships between the variables, and CNNs can learn spatial patterns in the data.</p>
 <p>Matching Lora’s design</p>
 <ul>
-<li>200 km blocks; 20% of the 1,311,650 pixels held out as the test set</li>
+<li>200 km blocks; 14 named blocks (20% of the 1,311,650 pixels) held out as the test set</li>
 <li>Target variable: <code>burned01</code> = 1.2 km pixels with &gt; 50% burned in 2010–2024;
 <ul>
 <li>includes only cells with more than 20% forest cover</li>
@@ -3674,7 +3681,7 @@ median distance to training (km)
 </div>
 <section id="mlp-results" class="level3">
 <h3 class="anchored" data-anchor-id="mlp-results">MLP results</h3>
-<p>The following is the top 5 hyper-parameter selection results from a grid search per model. The best setting is chosen on the mean ROC AUC across all folds and repeats.</p>
+<p>The following is the top 5 hyper-parameter selection results from a grid search per model. The best setting is chosen on the mean ROC AUC on half 2 across all folds and repeats.</p>
 <table class="caption-top table">
 <colgroup>
 <col style="width: 33%">
@@ -3736,7 +3743,6 @@ median distance to training (km)
 </tr>
 </tbody>
 </table>
-<p>:::</p>
 <div class="tabset-margin-container"></div><div class="panel-tabset">
 <ul class="nav nav-tabs" role="tablist"><li class="nav-item" role="presentation"><a class="nav-link active" id="tabset-4-1-tab" data-bs-toggle="tab" data-bs-target="#tabset-4-1" role="tab" aria-controls="tabset-4-1" aria-selected="true" href>FeedforwardSingle</a></li><li class="nav-item" role="presentation"><a class="nav-link" id="tabset-4-2-tab" data-bs-toggle="tab" data-bs-target="#tabset-4-2" role="tab" aria-controls="tabset-4-2" aria-selected="false" href>FeedforwardTwo</a></li><li class="nav-item" role="presentation"><a class="nav-link" id="tabset-4-3-tab" data-bs-toggle="tab" data-bs-target="#tabset-4-3" role="tab" aria-controls="tabset-4-3" aria-selected="false" href>FeedforwardTapered</a></li></ul>
 <div class="tab-content">
@@ -3762,16 +3768,10 @@ hidden size
 learning rate
 </th>
 <th>
-folds done
-</th>
-<th>
 best epoch (median)
 </th>
 <th>
 ROC AUC, half 2 (mean ± SD)
-</th>
-<th>
-ROC AUC, half 1
 </th>
 <th>
 average precision, half 2
@@ -3796,16 +3796,10 @@ average precision, half 2
 0.001
 </td>
 <td>
-12
-</td>
-<td>
 44
 </td>
 <td>
 0.773 ± 0.030
-</td>
-<td>
-0.775
 </td>
 <td>
 0.404
@@ -3828,16 +3822,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 41.5
 </td>
 <td>
 0.773 ± 0.029
-</td>
-<td>
-0.774
 </td>
 <td>
 0.404
@@ -3860,16 +3848,10 @@ average precision, half 2
 0.001
 </td>
 <td>
-12
-</td>
-<td>
 31
 </td>
 <td>
 0.772 ± 0.030
-</td>
-<td>
-0.776
 </td>
 <td>
 0.404
@@ -3892,16 +3874,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 38.5
 </td>
 <td>
 0.772 ± 0.029
-</td>
-<td>
-0.775
 </td>
 <td>
 0.403
@@ -3924,16 +3900,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 48
 </td>
 <td>
 0.772 ± 0.030
-</td>
-<td>
-0.775
 </td>
 <td>
 0.402
@@ -4071,16 +4041,10 @@ hidden size
 learning rate
 </th>
 <th>
-folds done
-</th>
-<th>
 best epoch (median)
 </th>
 <th>
 ROC AUC, half 2 (mean ± SD)
-</th>
-<th>
-ROC AUC, half 1
 </th>
 <th>
 average precision, half 2
@@ -4105,16 +4069,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 22
 </td>
 <td>
 0.775 ± 0.028
-</td>
-<td>
-0.776
 </td>
 <td>
 0.411
@@ -4137,16 +4095,10 @@ average precision, half 2
 0.001
 </td>
 <td>
-12
-</td>
-<td>
 14.5
 </td>
 <td>
 0.775 ± 0.022
-</td>
-<td>
-0.778
 </td>
 <td>
 0.396
@@ -4169,16 +4121,10 @@ average precision, half 2
 0.001
 </td>
 <td>
-12
-</td>
-<td>
 22
 </td>
 <td>
 0.775 ± 0.026
-</td>
-<td>
-0.779
 </td>
 <td>
 0.400
@@ -4201,16 +4147,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 27
 </td>
 <td>
 0.772 ± 0.030
-</td>
-<td>
-0.776
 </td>
 <td>
 0.399
@@ -4233,16 +4173,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 22
 </td>
 <td>
 0.771 ± 0.026
-</td>
-<td>
-0.777
 </td>
 <td>
 0.398
@@ -4380,16 +4314,10 @@ hidden size
 learning rate
 </th>
 <th>
-folds done
-</th>
-<th>
 best epoch (median)
 </th>
 <th>
 ROC AUC, half 2 (mean ± SD)
-</th>
-<th>
-ROC AUC, half 1
 </th>
 <th>
 average precision, half 2
@@ -4414,16 +4342,10 @@ average precision, half 2
 0.001
 </td>
 <td>
-12
-</td>
-<td>
 25
 </td>
 <td>
 0.774 ± 0.028
-</td>
-<td>
-0.776
 </td>
 <td>
 0.409
@@ -4446,16 +4368,10 @@ average precision, half 2
 0.001
 </td>
 <td>
-12
-</td>
-<td>
 14
 </td>
 <td>
 0.774 ± 0.026
-</td>
-<td>
-0.775
 </td>
 <td>
 0.397
@@ -4478,16 +4394,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 13
 </td>
 <td>
 0.774 ± 0.024
-</td>
-<td>
-0.775
 </td>
 <td>
 0.396
@@ -4510,16 +4420,10 @@ average precision, half 2
 0.001
 </td>
 <td>
-12
-</td>
-<td>
 19.5
 </td>
 <td>
 0.773 ± 0.024
-</td>
-<td>
-0.776
 </td>
 <td>
 0.398
@@ -4542,16 +4446,10 @@ average precision, half 2
 0.0005
 </td>
 <td>
-12
-</td>
-<td>
 15.5
 </td>
 <td>
 0.773 ± 0.026
-</td>
-<td>
-0.778
 </td>
 <td>
 0.401
@@ -4671,7 +4569,7 @@ true skill statistic
 </div>
 </section>
 <section id="comparison-of-mlp-results" class="level3">
-<h3 class="anchored">Comparison of MLP results</h3>
+<h3 class="anchored" data-anchor-id="comparison-of-mlp-results">Comparison of MLP results</h3>
 <div class="callout callout-style-default callout-note callout-titled">
 <div class="callout-header d-flex align-content-center">
 <div class="callout-icon-container">
@@ -4804,6 +4702,8 @@ dropout 0.1, hidden size 128, learning rate 0.001
 </tr>
 </tbody>
 </table>
+</div>
+</div>
 <p><code>FeedforwardTwo</code> wins, but only just. The variation between folds is larger than the variation between model variants, so none of the MLPs performs any better than another :( . Take home for <strong>FeedforwardTwo</strong>:</p>
 <ol type="1">
 <li>Test ROC AUC = 0.757: a 76% chance that a random burned pixel gets a higher probability than a random unburned one.</li>
@@ -4814,13 +4714,18 @@ dropout 0.1, hidden size 128, learning rate 0.001
 <li>Unburned pixels are 82% of the test set, so the 24% it wrongly flags add up to 19.6% of all pixels. That’s more than the 10.6% that are correctly flagged burned pixels.</li>
 </ul></li>
 <li>Test mean probability = 0.35: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%).</li>
-<li>Results of the Grid search vary little across the hyper-parameter settings. <code>FeedforwardTwo</code>’s 18 settings score 0.765–0.775 on average, while the repeat k-fold scores range from 0.73 to 0.81 depending on where the fold is. So fold location matters more than the hyper-parameter settings.</li>
 </ol>
+<p>Notable:</p>
+<ul>
+<li>Results of the Grid search vary little across the hyper-parameter settings. <code>FeedforwardTwo</code>’s 18 settings score 0.765–0.775 on average, while the repeat k-fold scores range from 0.73 to 0.81 depending on where the fold is. So fold location matters more than the hyper-parameter settings.</li>
+</ul>
+</section>
 <section id="cnn-results" class="level3">
 <h3 class="anchored" data-anchor-id="cnn-results">CNN results</h3>
 <section id="patchcnn-1" class="level4">
 <h4 class="anchored" data-anchor-id="patchcnn-1">PatchCNN</h4>
 <p>216 of 216 trainings, 6.8 hours of training; code at commit <code>586454d</code> (uncommitted changes: no). Cross-validation, final model and test set done.</p>
+<p>Held at one value in this grid: hidden size 128, patch size 9.</p>
 <p>The 5 best of 18 settings (all of them: <code>runs/cnn_patch/cv_results.csv</code>).</p>
 <table class="dataframe table table-sm table-striped small">
 <thead>
@@ -4835,28 +4740,16 @@ setting
 dropout
 </th>
 <th>
-hidden size
-</th>
-<th>
 learning rate
 </th>
 <th>
-patch size
-</th>
-<th>
 weight decay
-</th>
-<th>
-folds done
 </th>
 <th>
 best epoch (median)
 </th>
 <th>
 ROC AUC, half 2 (mean ± SD)
-</th>
-<th>
-ROC AUC, half 1
 </th>
 <th>
 average precision, half 2
@@ -4875,28 +4768,16 @@ average precision, half 2
 0.3
 </td>
 <td>
-128
-</td>
-<td>
 0.0001
 </td>
 <td>
-9
-</td>
-<td>
 0.1
-</td>
-<td>
-12
 </td>
 <td>
 1
 </td>
 <td>
 0.778 ± 0.030
-</td>
-<td>
-0.772
 </td>
 <td>
 0.421
@@ -4913,28 +4794,16 @@ average precision, half 2
 0.3
 </td>
 <td>
-128
-</td>
-<td>
 0.0001
 </td>
 <td>
-9
-</td>
-<td>
 0.01
-</td>
-<td>
-12
 </td>
 <td>
 2
 </td>
 <td>
 0.774 ± 0.035
-</td>
-<td>
-0.773
 </td>
 <td>
 0.425
@@ -4951,28 +4820,16 @@ average precision, half 2
 0.1
 </td>
 <td>
-128
-</td>
-<td>
 0.0001
 </td>
 <td>
-9
-</td>
-<td>
 0.01
-</td>
-<td>
-12
 </td>
 <td>
 2
 </td>
 <td>
 0.774 ± 0.037
-</td>
-<td>
-0.772
 </td>
 <td>
 0.411
@@ -4989,28 +4846,16 @@ average precision, half 2
 0.5
 </td>
 <td>
-128
-</td>
-<td>
 0.0001
 </td>
 <td>
-9
-</td>
-<td>
 0.1
-</td>
-<td>
-12
 </td>
 <td>
 2
 </td>
 <td>
 0.773 ± 0.035
-</td>
-<td>
-0.774
 </td>
 <td>
 0.422
@@ -5027,28 +4872,16 @@ average precision, half 2
 0.5
 </td>
 <td>
-128
-</td>
-<td>
 0.0001
 </td>
 <td>
-9
-</td>
-<td>
 0.01
-</td>
-<td>
-12
 </td>
 <td>
 2
 </td>
 <td>
 0.770 ± 0.043
-</td>
-<td>
-0.777
 </td>
 <td>
 0.423
@@ -5163,15 +4996,23 @@ true skill statistic
 </tr>
 </tbody>
 </table>
+<p>Marginally outperforms the MLPs in cross-validation (half 2 means):</p>
+<ol type="1">
+<li>ROC AUC = 0.778: a 78% chance that a random burned pixel gets a higher probability than a random unburned one.</li>
+<li>Recall (true positive rate) = 0.658: the model correctly identifies 65.8% of burned pixels.</li>
+<li>Precision = 0.351: of the pixels the model flags as burned, only 35% actually burned.</li>
+<li>Specificity (true negative rate) = 0.713: 71.3% of unburned pixels are correctly left alone.</li>
+</ol>
+<p>Notable:</p>
 <ul>
 <li>The smallest learning rate wins: all 5 top settings use 0.0001 (chosen: dropout 0.3, weight decay 0.1).</li>
 <li>The CNN peaks almost at once: the chosen setting’s median best epoch is 1 (epoch 1 on 7 of 12 folds), and 66% of all its trainings were best by epoch 5. It learns the training places fast, then gets worse on new ones.</li>
 <li>So its final model trained 1 epoch, and scored 0.693 on the test set against 0.778 in cross-validation, with a mean probability of 0.12. One CNN is a lottery; the ensemble fixes it (<a href="#sec-best" class="quarto-xref">Section 2.4</a>).</li>
 </ul>
-<p>This might be a red flag so I’m testing more learning rates and weight decays.</p>
+<p>This might be a red flag, so I’m testing lower learning rates and checking half 1 more often within an epoch (weight decay comes in the next grid).</p>
 <ul>
-<li>Epoch 1 isn’t untrained on epoch 1 barely trained. An epoch is about 1,000 weight updates for the CNN (about 260,000 balanced pixels in batches of 256), against about 63 for the MLP. The CNN reaches its best somewhere inside those first 1,000 updates.</li>
-<li>This is the lucky starting point lottery. The CNN’s useful training is so short that one start’s result is largely luck. the Ensemble does well because averaging 5 starts hides the lucky start.</li>
+<li>Epoch 1 isn’t ‘barely trained’: an epoch is about 1,000 weight updates for the CNN (about 260,000 balanced pixels in batches of 256), against about 63 for the MLP. The CNN reaches its best somewhere inside those first 1,000 updates.</li>
+<li>This is the lucky starting point lottery. The CNN’s useful training is so short that one start’s result is largely luck. The ensemble does well because averaging 5 starts evens that luck out.</li>
 </ul>
 </section>
 </section>
@@ -5206,16 +5047,10 @@ tile size
 weight decay
 </th>
 <th>
-folds done
-</th>
-<th>
 best epoch (median)
 </th>
 <th>
 ROC AUC, half 2 (mean ± SD)
-</th>
-<th>
-ROC AUC, half 1
 </th>
 <th>
 average precision, half 2
@@ -5246,16 +5081,10 @@ average precision, half 2
 0.01
 </td>
 <td>
-12
-</td>
-<td>
 18
 </td>
 <td>
 0.775 ± 0.026
-</td>
-<td>
-0.791
 </td>
 <td>
 0.408
@@ -5284,16 +5113,10 @@ average precision, half 2
 0.1
 </td>
 <td>
-12
-</td>
-<td>
 23.5
 </td>
 <td>
 0.773 ± 0.027
-</td>
-<td>
-0.789
 </td>
 <td>
 0.408
@@ -5322,16 +5145,10 @@ average precision, half 2
 0.1
 </td>
 <td>
-12
-</td>
-<td>
 21
 </td>
 <td>
 0.773 ± 0.035
-</td>
-<td>
-0.791
 </td>
 <td>
 0.422
@@ -5360,16 +5177,10 @@ average precision, half 2
 0.1
 </td>
 <td>
-12
-</td>
-<td>
 13
 </td>
 <td>
 0.772 ± 0.027
-</td>
-<td>
-0.779
 </td>
 <td>
 0.411
@@ -5398,16 +5209,10 @@ average precision, half 2
 0.01
 </td>
 <td>
-12
-</td>
-<td>
 12.5
 </td>
 <td>
 0.770 ± 0.022
-</td>
-<td>
-0.782
 </td>
 <td>
 0.404
@@ -5532,6 +5337,7 @@ true skill statistic
 <li>Half 1 flatters the U-Net more: +0.017 above half 2 for the chosen setting (FeedforwardTwo +0.001, CNN −0.006). Half 2 is the score reported.</li>
 <li>Like the CNN, one U-Net is a lottery: its final model scored 0.718 on the test set against 0.775 in cross-validation.</li>
 </ul>
+</section>
 </section>
 </section>
 <section id="sec-best" class="level2">
@@ -5854,7 +5660,7 @@ none (trained at the real share)
 <li>So, calibrated, the CNN ensemble leads on ranking and on probabilities, by small margins; the U-Net is close and needs no correction.</li>
 </ul>
 <div class="callout callout-style-default callout-note callout-titled">
-<div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-4-contents" aria-controls="callout-4" aria-expanded="false" aria-label="Toggle callout">
+<div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-5-contents" aria-controls="callout-5" aria-expanded="false" aria-label="Toggle callout">
 <div class="callout-icon-container">
 <i class="callout-icon"></i>
 </div>
@@ -5863,7 +5669,7 @@ none (trained at the real share)
 </div>
 <div class="callout-btn-toggle d-inline-block border-0 py-1 ps-1 pe-0 float-end"><i class="callout-toggle"></i></div>
 </div>
-<div id="callout-4" class="callout-4-contents callout-collapse collapse">
+<div id="callout-5" class="callout-5-contents callout-collapse collapse">
 <div class="callout-body-container callout-body">
 <table class="dataframe table table-sm table-striped small">
 <thead>
@@ -6055,7 +5861,7 @@ base maps 16, dropout 0.5, learning rate 0.001, tile size 64, weight decay 0.01
 </div>
 </div>
 <div class="callout callout-style-default callout-note callout-titled">
-<div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-5-contents" aria-controls="callout-5" aria-expanded="false" aria-label="Toggle callout">
+<div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-6-contents" aria-controls="callout-6" aria-expanded="false" aria-label="Toggle callout">
 <div class="callout-icon-container">
 <i class="callout-icon"></i>
 </div>
@@ -6064,7 +5870,7 @@ base maps 16, dropout 0.5, learning rate 0.001, tile size 64, weight decay 0.01
 </div>
 <div class="callout-btn-toggle d-inline-block border-0 py-1 ps-1 pe-0 float-end"><i class="callout-toggle"></i></div>
 </div>
-<div id="callout-5" class="callout-5-contents callout-collapse collapse">
+<div id="callout-6" class="callout-6-contents callout-collapse collapse">
 <div class="callout-body-container callout-body">
 <div class="quarto-figure quarto-figure-center">
 <figure class="figure">
@@ -7173,10 +6979,6 @@ UNet
 <!-- -->
 
 </section>
-</div>
-</div>
-</section>
-</section>
 </section>
 
 </main>
@@ -7714,7 +7516,7 @@ UNet
 <span id="cb6-82"><a href="#cb6-82" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-83"><a href="#cb6-83" aria-hidden="true" tabindex="-1"></a>Matching Lora&#39;s design</span>
 <span id="cb6-84"><a href="#cb6-84" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-85"><a href="#cb6-85" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>200 km blocks; 20% of the <span class="in">`{python} f&quot;{n_pixels:,}&quot;`</span> pixels held out as the test set</span>
+<span id="cb6-85"><a href="#cb6-85" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>200 km blocks; <span class="in">`{python} n_test_blocks`</span> named blocks (20% of the <span class="in">`{python} f&quot;{n_pixels:,}&quot;`</span> pixels) held out as the test set</span>
 <span id="cb6-86"><a href="#cb6-86" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Target variable: <span class="in">`burned01`</span> = 1.2 km pixels with &gt; 50% burned in 2010–2024;</span>
 <span id="cb6-87"><a href="#cb6-87" aria-hidden="true" tabindex="-1"></a><span class="ss">  - </span>includes only cells with more than 20% forest cover</span>
 <span id="cb6-88"><a href="#cb6-88" aria-hidden="true" tabindex="-1"></a><span class="ss">  - </span>~<span class="in">`{python} burned_percent`</span>% burned pixels</span>
@@ -7879,7 +7681,7 @@ UNet
 <span id="cb6-259"><a href="#cb6-259" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-260"><a href="#cb6-260" aria-hidden="true" tabindex="-1"></a><span class="fu">### MLP results</span></span>
 <span id="cb6-261"><a href="#cb6-261" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-262"><a href="#cb6-262" aria-hidden="true" tabindex="-1"></a>The following is the top 5 hyper-parameter selection results from a grid search per model. The best setting is chosen on the mean ROC AUC across all folds and repeats.</span>
+<span id="cb6-262"><a href="#cb6-262" aria-hidden="true" tabindex="-1"></a>The following is the top 5 hyper-parameter selection results from a grid search per model. The best setting is chosen on the mean ROC AUC on half 2 across all folds and repeats.</span>
 <span id="cb6-263"><a href="#cb6-263" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-266"><a href="#cb6-266" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
 <span id="cb6-267"><a href="#cb6-267" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
@@ -7893,7 +7695,7 @@ UNet
 <span id="cb6-275"><a href="#cb6-275" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;Brier skill score&quot;</span>, <span class="st">&quot;Log loss&quot;</span>, <span class="st">&quot;Recall (sensitivity)&quot;</span>, <span class="st">&quot;Specificity&quot;</span>, <span class="st">&quot;Precision&quot;</span>, <span class="st">&quot;True skill statistic (TSS)&quot;</span>,</span>
 <span id="cb6-276"><a href="#cb6-276" aria-hidden="true" tabindex="-1"></a>])</span>
 <span id="cb6-277"><a href="#cb6-277" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-278"><a href="#cb6-278" aria-hidden="true" tabindex="-1"></a>:::</span>
+<span id="cb6-278"><a href="#cb6-278" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-279"><a href="#cb6-279" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-280"><a href="#cb6-280" aria-hidden="true" tabindex="-1"></a>::: {.panel-tabset}</span>
 <span id="cb6-281"><a href="#cb6-281" aria-hidden="true" tabindex="-1"></a></span>
@@ -7919,7 +7721,7 @@ UNet
 <span id="cb6-305"><a href="#cb6-305" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
 <span id="cb6-306"><a href="#cb6-306" aria-hidden="true" tabindex="-1"></a>print_comparison(MLP_RUNS)</span>
 <span id="cb6-307"><a href="#cb6-307" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-308"><a href="#cb6-308" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-308"><a href="#cb6-308" aria-hidden="true" tabindex="-1"></a>:::</span>
 <span id="cb6-309"><a href="#cb6-309" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-310"><a href="#cb6-310" aria-hidden="true" tabindex="-1"></a><span class="in">`FeedforwardTwo`</span> wins, but only just. The variation between folds is larger than the variation between model variants, so none of the MLPs performs any better than another :( . Take home for **FeedforwardTwo**:</span>
 <span id="cb6-311"><a href="#cb6-311" aria-hidden="true" tabindex="-1"></a></span>
@@ -7929,321 +7731,333 @@ UNet
 <span id="cb6-315"><a href="#cb6-315" aria-hidden="true" tabindex="-1"></a><span class="ss">3. </span>Precision = 0.351: of the pixels the model flags as burned, only 35% actually burned.</span>
 <span id="cb6-316"><a href="#cb6-316" aria-hidden="true" tabindex="-1"></a><span class="ss">4. </span>Specificity (true negative rate) = 0.762: 76% of unburned pixels are correctly left alone.</span>
 <span id="cb6-317"><a href="#cb6-317" aria-hidden="true" tabindex="-1"></a><span class="ss">   - </span>Unburned pixels are 82% of the test set, so the 24% it wrongly flags add up to 19.6% of all pixels. That&#39;s more than the 10.6% that are correctly flagged burned pixels.</span>
-<span id="cb6-318"><a href="#cb6-318" aria-hidden="true" tabindex="-1"></a><span class="ss">5. </span>Test mean probability = 0.35: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%). </span>
-<span id="cb6-319"><a href="#cb6-319" aria-hidden="true" tabindex="-1"></a><span class="ss">6. </span>Results of the Grid search vary little across the hyper-parameter settings. <span class="in">`FeedforwardTwo`</span>&#39;s 18 settings score 0.765–0.775 on average, while the repeat k-fold scores range from 0.73 to 0.81 depending on where the fold is. So fold location matters more than the hyper-parameter settings.</span>
-<span id="cb6-320"><a href="#cb6-320" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-318"><a href="#cb6-318" aria-hidden="true" tabindex="-1"></a><span class="ss">5. </span>Test mean probability = 0.35: the average probability over all test pixels, i.e. the share of pixels the model expects to burn. About double the share that did burn (17.6%).</span>
+<span id="cb6-319"><a href="#cb6-319" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-320"><a href="#cb6-320" aria-hidden="true" tabindex="-1"></a>Notable:</span>
 <span id="cb6-321"><a href="#cb6-321" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-322"><a href="#cb6-322" aria-hidden="true" tabindex="-1"></a><span class="fu">### CNN results</span></span>
+<span id="cb6-322"><a href="#cb6-322" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Results of the Grid search vary little across the hyper-parameter settings. <span class="in">`FeedforwardTwo`</span>&#39;s 18 settings score 0.765–0.775 on average, while the repeat k-fold scores range from 0.73 to 0.81 depending on where the fold is. So fold location matters more than the hyper-parameter settings.</span>
 <span id="cb6-323"><a href="#cb6-323" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-326"><a href="#cb6-326" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-327"><a href="#cb6-327" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-328"><a href="#cb6-328" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-329"><a href="#cb6-329" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name <span class="kw">in</span> CNN_RUNS:</span>
-<span id="cb6-330"><a href="#cb6-330" aria-hidden="true" tabindex="-1"></a>    print_run_status(name)</span>
-<span id="cb6-331"><a href="#cb6-331" aria-hidden="true" tabindex="-1"></a>    print_settings_ranking(name, top<span class="op">=</span><span class="dv">5</span>)</span>
-<span id="cb6-332"><a href="#cb6-332" aria-hidden="true" tabindex="-1"></a>    print_learning_curves(name)</span>
-<span id="cb6-333"><a href="#cb6-333" aria-hidden="true" tabindex="-1"></a>    print_final_model(name)</span>
-<span id="cb6-334"><a href="#cb6-334" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-335"><a href="#cb6-335" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-336"><a href="#cb6-336" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-337"><a href="#cb6-337" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The smallest learning rate wins: all 5 top settings use 0.0001 (chosen: dropout 0.3, weight decay 0.1).</span>
-<span id="cb6-338"><a href="#cb6-338" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The CNN peaks almost at once: the chosen setting&#39;s median best epoch is 1 (epoch 1 on 7 of 12 folds),</span>
-<span id="cb6-339"><a href="#cb6-339" aria-hidden="true" tabindex="-1"></a>  and 66% of all its trainings were best by epoch 5. It learns the training places fast, then gets worse</span>
-<span id="cb6-340"><a href="#cb6-340" aria-hidden="true" tabindex="-1"></a>  on new ones.</span>
-<span id="cb6-341"><a href="#cb6-341" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>So its final model trained 1 epoch, and scored 0.693 on the test set against 0.778 in</span>
-<span id="cb6-342"><a href="#cb6-342" aria-hidden="true" tabindex="-1"></a>  cross-validation, with a mean probability of 0.12. One CNN is a lottery; the ensemble fixes it</span>
-<span id="cb6-343"><a href="#cb6-343" aria-hidden="true" tabindex="-1"></a>  (@sec-best).</span>
-<span id="cb6-344"><a href="#cb6-344" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-345"><a href="#cb6-345" aria-hidden="true" tabindex="-1"></a>This might be a red flag so I&#39;m testing more learning rates and weight decays.</span>
+<span id="cb6-324"><a href="#cb6-324" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-325"><a href="#cb6-325" aria-hidden="true" tabindex="-1"></a><span class="fu">### CNN results</span></span>
+<span id="cb6-326"><a href="#cb6-326" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-329"><a href="#cb6-329" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-330"><a href="#cb6-330" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-331"><a href="#cb6-331" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-332"><a href="#cb6-332" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name <span class="kw">in</span> CNN_RUNS:</span>
+<span id="cb6-333"><a href="#cb6-333" aria-hidden="true" tabindex="-1"></a>    print_run_status(name)</span>
+<span id="cb6-334"><a href="#cb6-334" aria-hidden="true" tabindex="-1"></a>    print_settings_ranking(name, top<span class="op">=</span><span class="dv">5</span>)</span>
+<span id="cb6-335"><a href="#cb6-335" aria-hidden="true" tabindex="-1"></a>    print_learning_curves(name)</span>
+<span id="cb6-336"><a href="#cb6-336" aria-hidden="true" tabindex="-1"></a>    print_final_model(name)</span>
+<span id="cb6-337"><a href="#cb6-337" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-338"><a href="#cb6-338" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-339"><a href="#cb6-339" aria-hidden="true" tabindex="-1"></a>Marginally outperforms the MLPs in cross-validation (half 2 means):</span>
+<span id="cb6-340"><a href="#cb6-340" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-341"><a href="#cb6-341" aria-hidden="true" tabindex="-1"></a><span class="ss">1. </span>ROC AUC = 0.778: a 78% chance that a random burned pixel gets a higher probability than a random unburned one.</span>
+<span id="cb6-342"><a href="#cb6-342" aria-hidden="true" tabindex="-1"></a><span class="ss">2. </span>Recall (true positive rate) = 0.658: the model correctly identifies 65.8% of burned pixels.</span>
+<span id="cb6-343"><a href="#cb6-343" aria-hidden="true" tabindex="-1"></a><span class="ss">3. </span>Precision = 0.351: of the pixels the model flags as burned, only 35% actually burned.</span>
+<span id="cb6-344"><a href="#cb6-344" aria-hidden="true" tabindex="-1"></a><span class="ss">4. </span>Specificity (true negative rate) = 0.713: 71.3% of unburned pixels are correctly left alone.</span>
+<span id="cb6-345"><a href="#cb6-345" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb6-346"><a href="#cb6-346" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-347"><a href="#cb6-347" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Epoch 1 isn&#39;t untrained on epoch 1 barely trained. An epoch is about 1,000 weight updates for the CNN (about 260,000 balanced pixels in batches of 256), against about 63 for the MLP. The CNN reaches its best somewhere inside those first 1,000 updates.</span>
-<span id="cb6-348"><a href="#cb6-348" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>This is the lucky starting point lottery. The CNN&#39;s useful training is so short that one start&#39;s result is largely luck. the Ensemble does well because averaging 5 starts hides the lucky start.</span>
-<span id="cb6-349"><a href="#cb6-349" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-350"><a href="#cb6-350" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-351"><a href="#cb6-351" aria-hidden="true" tabindex="-1"></a><span class="fu">### U-Net results</span></span>
-<span id="cb6-352"><a href="#cb6-352" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-355"><a href="#cb6-355" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-356"><a href="#cb6-356" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-357"><a href="#cb6-357" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-358"><a href="#cb6-358" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name <span class="kw">in</span> UNET_RUNS:</span>
-<span id="cb6-359"><a href="#cb6-359" aria-hidden="true" tabindex="-1"></a>    print_run_status(name)</span>
-<span id="cb6-360"><a href="#cb6-360" aria-hidden="true" tabindex="-1"></a>    print_settings_ranking(name, top<span class="op">=</span><span class="dv">5</span>)</span>
-<span id="cb6-361"><a href="#cb6-361" aria-hidden="true" tabindex="-1"></a>    print_learning_curves(name)</span>
-<span id="cb6-362"><a href="#cb6-362" aria-hidden="true" tabindex="-1"></a>    print_final_model(name)</span>
-<span id="cb6-363"><a href="#cb6-363" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-347"><a href="#cb6-347" aria-hidden="true" tabindex="-1"></a>Notable:</span>
+<span id="cb6-348"><a href="#cb6-348" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-349"><a href="#cb6-349" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The smallest learning rate wins: all 5 top settings use 0.0001 (chosen: dropout 0.3, weight decay 0.1).</span>
+<span id="cb6-350"><a href="#cb6-350" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The CNN peaks almost at once: the chosen setting&#39;s median best epoch is 1 (epoch 1 on 7 of 12 folds),</span>
+<span id="cb6-351"><a href="#cb6-351" aria-hidden="true" tabindex="-1"></a>  and 66% of all its trainings were best by epoch 5. It learns the training places fast, then gets worse</span>
+<span id="cb6-352"><a href="#cb6-352" aria-hidden="true" tabindex="-1"></a>  on new ones.</span>
+<span id="cb6-353"><a href="#cb6-353" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>So its final model trained 1 epoch, and scored 0.693 on the test set against 0.778 in</span>
+<span id="cb6-354"><a href="#cb6-354" aria-hidden="true" tabindex="-1"></a>  cross-validation, with a mean probability of 0.12. One CNN is a lottery; the ensemble fixes it</span>
+<span id="cb6-355"><a href="#cb6-355" aria-hidden="true" tabindex="-1"></a>  (@sec-best).</span>
+<span id="cb6-356"><a href="#cb6-356" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-357"><a href="#cb6-357" aria-hidden="true" tabindex="-1"></a>This might be a red flag, so I&#39;m testing lower learning rates and checking half 1 more often within an epoch (weight decay comes in the next grid).</span>
+<span id="cb6-358"><a href="#cb6-358" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-359"><a href="#cb6-359" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Epoch 1 isn&#39;t &#39;barely trained&#39;: an epoch is about 1,000 weight updates for the CNN (about 260,000 balanced pixels in batches of 256), against about 63 for the MLP. The CNN reaches its best somewhere inside those first 1,000 updates.</span>
+<span id="cb6-360"><a href="#cb6-360" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>This is the lucky starting point lottery. The CNN&#39;s useful training is so short that one start&#39;s result is largely luck. The ensemble does well because averaging 5 starts evens that luck out.</span>
+<span id="cb6-361"><a href="#cb6-361" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-362"><a href="#cb6-362" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-363"><a href="#cb6-363" aria-hidden="true" tabindex="-1"></a><span class="fu">### U-Net results</span></span>
 <span id="cb6-364"><a href="#cb6-364" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-365"><a href="#cb6-365" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
-<span id="cb6-366"><a href="#cb6-366" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-367"><a href="#cb6-367" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>72 settings, 864 trainings in 12.6 hours (0.9 minutes per training; FeedforwardTwo 0.6, the CNN 1.9).</span>
-<span id="cb6-368"><a href="#cb6-368" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Chosen: 64-cell tiles, 16 base maps, dropout 0.5, learning rate 0.001, weight decay 0.01. The top 5</span>
-<span id="cb6-369"><a href="#cb6-369" aria-hidden="true" tabindex="-1"></a>  all use 16 maps, and 7 of the top 10 use 64-cell tiles, but the margins are small: averaged over the</span>
-<span id="cb6-370"><a href="#cb6-370" aria-hidden="true" tabindex="-1"></a>  other settings, 64-cell tiles beat 32 by 0.002 and 16 maps beat 32 by 0.004. Learning rate 0.0001 is</span>
-<span id="cb6-371"><a href="#cb6-371" aria-hidden="true" tabindex="-1"></a>  clearly worse (0.740 against 0.760–0.762).</span>
-<span id="cb6-372"><a href="#cb6-372" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Median best epoch 18 for the chosen setting (9–48 between folds); the longest training ran 90 epochs.</span>
-<span id="cb6-373"><a href="#cb6-373" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Not balanced, so its probabilities sit near the real share: the final model&#39;s mean is 0.24 against</span>
-<span id="cb6-374"><a href="#cb6-374" aria-hidden="true" tabindex="-1"></a>  17.6% burned (MLPs 0.35–0.38).</span>
-<span id="cb6-375"><a href="#cb6-375" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>So few pixels pass 0.5: at 0.5 its recall is 0.25 and specificity 0.94 (FeedforwardTwo: 0.60 and</span>
-<span id="cb6-376"><a href="#cb6-376" aria-hidden="true" tabindex="-1"></a>  0.76). Threshold metrics at 0.5 can&#39;t be compared between balanced and unbalanced models; a threshold</span>
-<span id="cb6-377"><a href="#cb6-377" aria-hidden="true" tabindex="-1"></a>  has to be chosen for the purpose (the tuning step).</span>
-<span id="cb6-378"><a href="#cb6-378" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Half 1 flatters the U-Net more: +0.017 above half 2 for the chosen setting (FeedforwardTwo +0.001,</span>
-<span id="cb6-379"><a href="#cb6-379" aria-hidden="true" tabindex="-1"></a>  CNN −0.006). Half 2 is the score reported.</span>
-<span id="cb6-380"><a href="#cb6-380" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Like the CNN, one U-Net is a lottery: its final model scored 0.718 on the test set against 0.775 in</span>
-<span id="cb6-381"><a href="#cb6-381" aria-hidden="true" tabindex="-1"></a>  cross-validation.</span>
-<span id="cb6-382"><a href="#cb6-382" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-383"><a href="#cb6-383" aria-hidden="true" tabindex="-1"></a><span class="fu">## Which model does best? {#sec-best}</span></span>
-<span id="cb6-384"><a href="#cb6-384" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-387"><a href="#cb6-387" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-388"><a href="#cb6-388" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-389"><a href="#cb6-389" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-390"><a href="#cb6-390" aria-hidden="true" tabindex="-1"></a>print_ensemble(ALL_RUNS)</span>
-<span id="cb6-391"><a href="#cb6-391" aria-hidden="true" tabindex="-1"></a>print_fold_comparison(ALL_RUNS, reference<span class="op">=</span><span class="st">&quot;FeedforwardTwo&quot;</span>, ensemble<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb6-392"><a href="#cb6-392" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-393"><a href="#cb6-393" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-394"><a href="#cb6-394" aria-hidden="true" tabindex="-1"></a>--talking points-- (the ensembles on the new table, 2026-12-25)</span>
-<span id="cb6-395"><a href="#cb6-395" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-396"><a href="#cb6-396" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Each model&#39;s final prediction is an ensemble: the chosen setting trained from 5 random starts on every</span>
-<span id="cb6-397"><a href="#cb6-397" aria-hidden="true" tabindex="-1"></a>  fold of every repeat (60 models), each stopped early on its own half 1. Cross-validation: each fold&#39;s 5</span>
-<span id="cb6-398"><a href="#cb6-398" aria-hidden="true" tabindex="-1"></a>  starts averaged, scored on half 2. Test set: all 60 averaged, scored once.</span>
-<span id="cb6-399"><a href="#cb6-399" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Predictions are averaged, never weights: two equally good networks can be organised differently, so</span>
-<span id="cb6-400"><a href="#cb6-400" aria-hidden="true" tabindex="-1"></a>  averaging their weights breaks both (a random forest averages its trees&#39; predictions the same way).</span>
-<span id="cb6-401"><a href="#cb6-401" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The averaged CNN does best: 0.787 in cross-validation and 0.793 on the test set, and the highest</span>
-<span id="cb6-402"><a href="#cb6-402" aria-hidden="true" tabindex="-1"></a>  average precision on the test set (0.487; U-Net 0.432, MLPs 0.38–0.39).</span>
-<span id="cb6-403"><a href="#cb6-403" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The lead is modest: on the same folds the CNN beats FeedforwardTwo on 8 of 12 (mean +0.010) and the</span>
-<span id="cb6-404"><a href="#cb6-404" aria-hidden="true" tabindex="-1"></a>  U-Net on 7 of 12 (+0.004). Place still matters more: the folds range from 0.72 to 0.84.</span>
-<span id="cb6-405"><a href="#cb6-405" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Averaging is what makes the CNN and U-Net work. On the test set, single final model → ensemble: CNN</span>
-<span id="cb6-406"><a href="#cb6-406" aria-hidden="true" tabindex="-1"></a>  0.693 → 0.793, U-Net 0.718 → 0.770, MLPs +0.004 to +0.012. A fold&#39;s 5 starts span 0.045 in ROC AUC</span>
-<span id="cb6-407"><a href="#cb6-407" aria-hidden="true" tabindex="-1"></a>  for the CNN and 0.037 for the U-Net, against 0.012–0.021 for the MLPs: their mistakes differ, so</span>
-<span id="cb6-408"><a href="#cb6-408" aria-hidden="true" tabindex="-1"></a>  averaging cancels more of them.</span>
-<span id="cb6-409"><a href="#cb6-409" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>As trained, only the U-Net&#39;s probabilities can be read as chances: mean 0.16 against 17.6% burned,</span>
-<span id="cb6-410"><a href="#cb6-410" aria-hidden="true" tabindex="-1"></a>  Brier skill +0.14. The MLPs and CNN predict about twice the burned share (0.34–0.37) and score below 0</span>
-<span id="cb6-411"><a href="#cb6-411" aria-hidden="true" tabindex="-1"></a>  on Brier skill: the cost of 1:1 training, undone by a fixed formula (@sec-calibration).</span>
-<span id="cb6-412"><a href="#cb6-412" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The new topography (summarised over each cell) changed little. On the same folds and test blocks as</span>
-<span id="cb6-413"><a href="#cb6-413" aria-hidden="true" tabindex="-1"></a>  the old table, cross-validation moved by −0.002 to +0.006, and the test set by +0.004 to +0.015.</span>
-<span id="cb6-414"><a href="#cb6-414" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The recipe (5 starts, 60 models, the patience) was fixed before any ensemble was scored on the test set.</span>
-<span id="cb6-415"><a href="#cb6-415" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-416"><a href="#cb6-416" aria-hidden="true" tabindex="-1"></a><span class="fu">### Calibration {#sec-calibration}</span></span>
-<span id="cb6-417"><a href="#cb6-417" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-420"><a href="#cb6-420" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-421"><a href="#cb6-421" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-422"><a href="#cb6-422" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-423"><a href="#cb6-423" aria-hidden="true" tabindex="-1"></a>print_calibration(ALL_RUNS)</span>
-<span id="cb6-424"><a href="#cb6-424" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-425"><a href="#cb6-425" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-426"><a href="#cb6-426" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-367"><a href="#cb6-367" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-368"><a href="#cb6-368" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-369"><a href="#cb6-369" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-370"><a href="#cb6-370" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name <span class="kw">in</span> UNET_RUNS:</span>
+<span id="cb6-371"><a href="#cb6-371" aria-hidden="true" tabindex="-1"></a>    print_run_status(name)</span>
+<span id="cb6-372"><a href="#cb6-372" aria-hidden="true" tabindex="-1"></a>    print_settings_ranking(name, top<span class="op">=</span><span class="dv">5</span>)</span>
+<span id="cb6-373"><a href="#cb6-373" aria-hidden="true" tabindex="-1"></a>    print_learning_curves(name)</span>
+<span id="cb6-374"><a href="#cb6-374" aria-hidden="true" tabindex="-1"></a>    print_final_model(name)</span>
+<span id="cb6-375"><a href="#cb6-375" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-376"><a href="#cb6-376" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-377"><a href="#cb6-377" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-378"><a href="#cb6-378" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-379"><a href="#cb6-379" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>72 settings, 864 trainings in 12.6 hours (0.9 minutes per training; FeedforwardTwo 0.6, the CNN 1.9).</span>
+<span id="cb6-380"><a href="#cb6-380" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Chosen: 64-cell tiles, 16 base maps, dropout 0.5, learning rate 0.001, weight decay 0.01. The top 5</span>
+<span id="cb6-381"><a href="#cb6-381" aria-hidden="true" tabindex="-1"></a>  all use 16 maps, and 7 of the top 10 use 64-cell tiles, but the margins are small: averaged over the</span>
+<span id="cb6-382"><a href="#cb6-382" aria-hidden="true" tabindex="-1"></a>  other settings, 64-cell tiles beat 32 by 0.002 and 16 maps beat 32 by 0.004. Learning rate 0.0001 is</span>
+<span id="cb6-383"><a href="#cb6-383" aria-hidden="true" tabindex="-1"></a>  clearly worse (0.740 against 0.760–0.762).</span>
+<span id="cb6-384"><a href="#cb6-384" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Median best epoch 18 for the chosen setting (9–48 between folds); the longest training ran 90 epochs.</span>
+<span id="cb6-385"><a href="#cb6-385" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Not balanced, so its probabilities sit near the real share: the final model&#39;s mean is 0.24 against</span>
+<span id="cb6-386"><a href="#cb6-386" aria-hidden="true" tabindex="-1"></a>  17.6% burned (MLPs 0.35–0.38).</span>
+<span id="cb6-387"><a href="#cb6-387" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>So few pixels pass 0.5: at 0.5 its recall is 0.25 and specificity 0.94 (FeedforwardTwo: 0.60 and</span>
+<span id="cb6-388"><a href="#cb6-388" aria-hidden="true" tabindex="-1"></a>  0.76). Threshold metrics at 0.5 can&#39;t be compared between balanced and unbalanced models; a threshold</span>
+<span id="cb6-389"><a href="#cb6-389" aria-hidden="true" tabindex="-1"></a>  has to be chosen for the purpose (the tuning step).</span>
+<span id="cb6-390"><a href="#cb6-390" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Half 1 flatters the U-Net more: +0.017 above half 2 for the chosen setting (FeedforwardTwo +0.001,</span>
+<span id="cb6-391"><a href="#cb6-391" aria-hidden="true" tabindex="-1"></a>  CNN −0.006). Half 2 is the score reported.</span>
+<span id="cb6-392"><a href="#cb6-392" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Like the CNN, one U-Net is a lottery: its final model scored 0.718 on the test set against 0.775 in</span>
+<span id="cb6-393"><a href="#cb6-393" aria-hidden="true" tabindex="-1"></a>  cross-validation.</span>
+<span id="cb6-394"><a href="#cb6-394" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-395"><a href="#cb6-395" aria-hidden="true" tabindex="-1"></a><span class="fu">## Which model does best? {#sec-best}</span></span>
+<span id="cb6-396"><a href="#cb6-396" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-399"><a href="#cb6-399" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-400"><a href="#cb6-400" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-401"><a href="#cb6-401" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-402"><a href="#cb6-402" aria-hidden="true" tabindex="-1"></a>print_ensemble(ALL_RUNS)</span>
+<span id="cb6-403"><a href="#cb6-403" aria-hidden="true" tabindex="-1"></a>print_fold_comparison(ALL_RUNS, reference<span class="op">=</span><span class="st">&quot;FeedforwardTwo&quot;</span>, ensemble<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb6-404"><a href="#cb6-404" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-405"><a href="#cb6-405" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-406"><a href="#cb6-406" aria-hidden="true" tabindex="-1"></a>--talking points-- (the ensembles on the new table, 2026-12-25)</span>
+<span id="cb6-407"><a href="#cb6-407" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-408"><a href="#cb6-408" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Each model&#39;s final prediction is an ensemble: the chosen setting trained from 5 random starts on every</span>
+<span id="cb6-409"><a href="#cb6-409" aria-hidden="true" tabindex="-1"></a>  fold of every repeat (60 models), each stopped early on its own half 1. Cross-validation: each fold&#39;s 5</span>
+<span id="cb6-410"><a href="#cb6-410" aria-hidden="true" tabindex="-1"></a>  starts averaged, scored on half 2. Test set: all 60 averaged, scored once.</span>
+<span id="cb6-411"><a href="#cb6-411" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Predictions are averaged, never weights: two equally good networks can be organised differently, so</span>
+<span id="cb6-412"><a href="#cb6-412" aria-hidden="true" tabindex="-1"></a>  averaging their weights breaks both (a random forest averages its trees&#39; predictions the same way).</span>
+<span id="cb6-413"><a href="#cb6-413" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The averaged CNN does best: 0.787 in cross-validation and 0.793 on the test set, and the highest</span>
+<span id="cb6-414"><a href="#cb6-414" aria-hidden="true" tabindex="-1"></a>  average precision on the test set (0.487; U-Net 0.432, MLPs 0.38–0.39).</span>
+<span id="cb6-415"><a href="#cb6-415" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The lead is modest: on the same folds the CNN beats FeedforwardTwo on 8 of 12 (mean +0.010) and the</span>
+<span id="cb6-416"><a href="#cb6-416" aria-hidden="true" tabindex="-1"></a>  U-Net on 7 of 12 (+0.004). Place still matters more: the folds range from 0.72 to 0.84.</span>
+<span id="cb6-417"><a href="#cb6-417" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Averaging is what makes the CNN and U-Net work. On the test set, single final model → ensemble: CNN</span>
+<span id="cb6-418"><a href="#cb6-418" aria-hidden="true" tabindex="-1"></a>  0.693 → 0.793, U-Net 0.718 → 0.770, MLPs +0.004 to +0.012. A fold&#39;s 5 starts span 0.045 in ROC AUC</span>
+<span id="cb6-419"><a href="#cb6-419" aria-hidden="true" tabindex="-1"></a>  for the CNN and 0.037 for the U-Net, against 0.012–0.021 for the MLPs: their mistakes differ, so</span>
+<span id="cb6-420"><a href="#cb6-420" aria-hidden="true" tabindex="-1"></a>  averaging cancels more of them.</span>
+<span id="cb6-421"><a href="#cb6-421" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>As trained, only the U-Net&#39;s probabilities can be read as chances: mean 0.16 against 17.6% burned,</span>
+<span id="cb6-422"><a href="#cb6-422" aria-hidden="true" tabindex="-1"></a>  Brier skill +0.14. The MLPs and CNN predict about twice the burned share (0.34–0.37) and score below 0</span>
+<span id="cb6-423"><a href="#cb6-423" aria-hidden="true" tabindex="-1"></a>  on Brier skill: the cost of 1:1 training, undone by a fixed formula (@sec-calibration).</span>
+<span id="cb6-424"><a href="#cb6-424" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The new topography (summarised over each cell) changed little. On the same folds and test blocks as</span>
+<span id="cb6-425"><a href="#cb6-425" aria-hidden="true" tabindex="-1"></a>  the old table, cross-validation moved by −0.002 to +0.006, and the test set by +0.004 to +0.015.</span>
+<span id="cb6-426"><a href="#cb6-426" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The recipe (5 starts, 60 models, the patience) was fixed before any ensemble was scored on the test set.</span>
 <span id="cb6-427"><a href="#cb6-427" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-428"><a href="#cb6-428" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The MLPs and CNN trained on 1:1 pixels, so their probabilities come out about twice the burned share.</span>
-<span id="cb6-429"><a href="#cb6-429" aria-hidden="true" tabindex="-1"></a>  A fixed formula undoes the downsampling: multiply each pixel&#39;s odds by burned ÷ unburned share of the</span>
-<span id="cb6-430"><a href="#cb6-430" aria-hidden="true" tabindex="-1"></a>  training folds (about 0.2). Nothing is fitted. Derivation and references: <span class="in">`modelling_process.qmd`</span>,</span>
-<span id="cb6-431"><a href="#cb6-431" aria-hidden="true" tabindex="-1"></a>  &quot;Calibration&quot;.</span>
-<span id="cb6-432"><a href="#cb6-432" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Standard practice: case–control studies, rare-event logistic regression (King &amp; Zeng 2001), neural</span>
-<span id="cb6-433"><a href="#cb6-433" aria-hidden="true" tabindex="-1"></a>  networks (Saerens et al. 2002), undersampling (Dal Pozzolo et al. 2015), fire occurrence (Phelps &amp;</span>
-<span id="cb6-434"><a href="#cb6-434" aria-hidden="true" tabindex="-1"></a>  Woolford 2021).</span>
-<span id="cb6-435"><a href="#cb6-435" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It keeps the order of the pixels: ROC AUC and average precision don&#39;t change, only the probability level.</span>
-<span id="cb6-436"><a href="#cb6-436" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Cross-validation, corrected: mean probabilities 0.148–0.158 against 16.6% burned, and Brier skill</span>
-<span id="cb6-437"><a href="#cb6-437" aria-hidden="true" tabindex="-1"></a>  0.135–0.141, level with the U-Net&#39;s 0.129.</span>
-<span id="cb6-438"><a href="#cb6-438" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>By probability bin: below about 0.4 (about 90% of pixels) the corrected probabilities match the share</span>
-<span id="cb6-439"><a href="#cb6-439" aria-hidden="true" tabindex="-1"></a>  that burned within 0.03. Above it every model predicts too high, the uncorrected U-Net too (CNN: 0.75</span>
-<span id="cb6-440"><a href="#cb6-440" aria-hidden="true" tabindex="-1"></a>  → 61% burned): overconfidence in new places, not caused by the correction.</span>
-<span id="cb6-441"><a href="#cb6-441" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>A fitted calibration (Platt scaling on half 1) did no better in cross-validation, so the formula stands</span>
-<span id="cb6-442"><a href="#cb6-442" aria-hidden="true" tabindex="-1"></a>  (<span class="in">`manual_zone/scratch/calibration_check.py`</span>).</span>
-<span id="cb6-443"><a href="#cb6-443" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Test set, corrected: Brier skill 0.159 for the CNN, 0.144 for the U-Net, 0.110–0.118 for the MLPs. The</span>
-<span id="cb6-444"><a href="#cb6-444" aria-hidden="true" tabindex="-1"></a>  correction was chosen on cross-validation; this is its only scoring on the test set.</span>
-<span id="cb6-445"><a href="#cb6-445" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Every model predicts less burning than the test blocks had (mean 0.12–0.16 against 17.6%): those blocks</span>
-<span id="cb6-446"><a href="#cb6-446" aria-hidden="true" tabindex="-1"></a>  burned more than the pool the models learned from (16.4%).</span>
-<span id="cb6-447"><a href="#cb6-447" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>So, calibrated, the CNN ensemble leads on ranking and on probabilities, by small margins; the U-Net is</span>
-<span id="cb6-448"><a href="#cb6-448" aria-hidden="true" tabindex="-1"></a>  close and needs no correction.</span>
-<span id="cb6-449"><a href="#cb6-449" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-450"><a href="#cb6-450" aria-hidden="true" tabindex="-1"></a>::: {.callout-note collapse=&quot;true&quot;}</span>
-<span id="cb6-451"><a href="#cb6-451" aria-hidden="true" tabindex="-1"></a><span class="fu">## Single models: the grid search&#39;s trainings and the final model</span></span>
-<span id="cb6-452"><a href="#cb6-452" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-455"><a href="#cb6-455" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-456"><a href="#cb6-456" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-457"><a href="#cb6-457" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-458"><a href="#cb6-458" aria-hidden="true" tabindex="-1"></a>print_comparison(ALL_RUNS)</span>
-<span id="cb6-459"><a href="#cb6-459" aria-hidden="true" tabindex="-1"></a>print_fold_comparison(ALL_RUNS, reference<span class="op">=</span><span class="st">&quot;FeedforwardTwo&quot;</span>)</span>
-<span id="cb6-460"><a href="#cb6-460" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-428"><a href="#cb6-428" aria-hidden="true" tabindex="-1"></a><span class="fu">### Calibration {#sec-calibration}</span></span>
+<span id="cb6-429"><a href="#cb6-429" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-432"><a href="#cb6-432" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-433"><a href="#cb6-433" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-434"><a href="#cb6-434" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-435"><a href="#cb6-435" aria-hidden="true" tabindex="-1"></a>print_calibration(ALL_RUNS)</span>
+<span id="cb6-436"><a href="#cb6-436" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-437"><a href="#cb6-437" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-438"><a href="#cb6-438" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-439"><a href="#cb6-439" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-440"><a href="#cb6-440" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The MLPs and CNN trained on 1:1 pixels, so their probabilities come out about twice the burned share.</span>
+<span id="cb6-441"><a href="#cb6-441" aria-hidden="true" tabindex="-1"></a>  A fixed formula undoes the downsampling: multiply each pixel&#39;s odds by burned ÷ unburned share of the</span>
+<span id="cb6-442"><a href="#cb6-442" aria-hidden="true" tabindex="-1"></a>  training folds (about 0.2). Nothing is fitted. Derivation and references: <span class="in">`modelling_process.qmd`</span>,</span>
+<span id="cb6-443"><a href="#cb6-443" aria-hidden="true" tabindex="-1"></a>  &quot;Calibration&quot;.</span>
+<span id="cb6-444"><a href="#cb6-444" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Standard practice: case–control studies, rare-event logistic regression (King &amp; Zeng 2001), neural</span>
+<span id="cb6-445"><a href="#cb6-445" aria-hidden="true" tabindex="-1"></a>  networks (Saerens et al. 2002), undersampling (Dal Pozzolo et al. 2015), fire occurrence (Phelps &amp;</span>
+<span id="cb6-446"><a href="#cb6-446" aria-hidden="true" tabindex="-1"></a>  Woolford 2021).</span>
+<span id="cb6-447"><a href="#cb6-447" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It keeps the order of the pixels: ROC AUC and average precision don&#39;t change, only the probability level.</span>
+<span id="cb6-448"><a href="#cb6-448" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Cross-validation, corrected: mean probabilities 0.148–0.158 against 16.6% burned, and Brier skill</span>
+<span id="cb6-449"><a href="#cb6-449" aria-hidden="true" tabindex="-1"></a>  0.135–0.141, level with the U-Net&#39;s 0.129.</span>
+<span id="cb6-450"><a href="#cb6-450" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>By probability bin: below about 0.4 (about 90% of pixels) the corrected probabilities match the share</span>
+<span id="cb6-451"><a href="#cb6-451" aria-hidden="true" tabindex="-1"></a>  that burned within 0.03. Above it every model predicts too high, the uncorrected U-Net too (CNN: 0.75</span>
+<span id="cb6-452"><a href="#cb6-452" aria-hidden="true" tabindex="-1"></a>  → 61% burned): overconfidence in new places, not caused by the correction.</span>
+<span id="cb6-453"><a href="#cb6-453" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>A fitted calibration (Platt scaling on half 1) did no better in cross-validation, so the formula stands</span>
+<span id="cb6-454"><a href="#cb6-454" aria-hidden="true" tabindex="-1"></a>  (<span class="in">`manual_zone/scratch/calibration_check.py`</span>).</span>
+<span id="cb6-455"><a href="#cb6-455" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Test set, corrected: Brier skill 0.159 for the CNN, 0.144 for the U-Net, 0.110–0.118 for the MLPs. The</span>
+<span id="cb6-456"><a href="#cb6-456" aria-hidden="true" tabindex="-1"></a>  correction was chosen on cross-validation; this is its only scoring on the test set.</span>
+<span id="cb6-457"><a href="#cb6-457" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Every model predicts less burning than the test blocks had (mean 0.12–0.16 against 17.6%): those blocks</span>
+<span id="cb6-458"><a href="#cb6-458" aria-hidden="true" tabindex="-1"></a>  burned more than the pool the models learned from (16.4%).</span>
+<span id="cb6-459"><a href="#cb6-459" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>So, calibrated, the CNN ensemble leads on ranking and on probabilities, by small margins; the U-Net is</span>
+<span id="cb6-460"><a href="#cb6-460" aria-hidden="true" tabindex="-1"></a>  close and needs no correction.</span>
 <span id="cb6-461"><a href="#cb6-461" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-462"><a href="#cb6-462" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>In cross-validation the single models tie: 0.773–0.778.</span>
-<span id="cb6-463"><a href="#cb6-463" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>On the test set the single CNN (0.693) and U-Net (0.718) drop: one start is a lottery.</span>
-<span id="cb6-464"><a href="#cb6-464" aria-hidden="true" tabindex="-1"></a>:::</span>
-<span id="cb6-465"><a href="#cb6-465" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-466"><a href="#cb6-466" aria-hidden="true" tabindex="-1"></a>::: {.callout-note collapse=&quot;true&quot;}</span>
-<span id="cb6-467"><a href="#cb6-467" aria-hidden="true" tabindex="-1"></a><span class="fu">## Why the ensemble: the CNN&#39;s random starts (scratch runs on the old table, December 21–22)</span></span>
-<span id="cb6-468"><a href="#cb6-468" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-469"><a href="#cb6-469" aria-hidden="true" tabindex="-1"></a><span class="al">![Five random starts of the CNN and FeedforwardTwo on every fold, and their average (from `manual_zone/scratch/cnn_random_starts.py`).](../runs/scratch_cnn_random_starts/random_starts.png)</span></span>
-<span id="cb6-470"><a href="#cb6-470" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-471"><a href="#cb6-471" aria-hidden="true" tabindex="-1"></a><span class="al">![Five random starts on every fold, each stopped early on half 1: one start (dots) and the average of the five, at patience 100 (stars) and 10 (crosses) (from `manual_zone/scratch/cnn_patience_starts.py`).](../runs/scratch_cnn_patience_starts/patience_starts.png)</span></span>
-<span id="cb6-472"><a href="#cb6-472" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-473"><a href="#cb6-473" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>One CNN was a lottery: from 5 random starts its fold score moved by about 0.02 and its mean</span>
-<span id="cb6-474"><a href="#cb6-474" aria-hidden="true" tabindex="-1"></a>  probability by 0.12 (FeedforwardTwo 0.006 and 0.016).</span>
-<span id="cb6-475"><a href="#cb6-475" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Averaging 5 starts, each stopped early on its own half 1, fixed most of it: 0.790 against 0.765 for</span>
-<span id="cb6-476"><a href="#cb6-476" aria-hidden="true" tabindex="-1"></a>  one start. Patience 10, 30 and 100 made no difference; 5 starts at a fixed 2 epochs averaged only 0.774.</span>
-<span id="cb6-477"><a href="#cb6-477" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>That became the ensemble step in <span class="in">`run.py`</span>, used for every model above.</span>
-<span id="cb6-478"><a href="#cb6-478" aria-hidden="true" tabindex="-1"></a>:::</span>
-<span id="cb6-479"><a href="#cb6-479" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-480"><a href="#cb6-480" aria-hidden="true" tabindex="-1"></a><span class="fu">## Metrics on the test set</span></span>
-<span id="cb6-481"><a href="#cb6-481" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-482"><a href="#cb6-482" aria-hidden="true" tabindex="-1"></a>Each tab: the metric&#39;s definition (from the glossary), what a perfect and a no-skill model score, a</span>
-<span id="cb6-483"><a href="#cb6-483" aria-hidden="true" tabindex="-1"></a>figure of FeedforwardTwo on its test set, and the metric for every finished model.</span>
+<span id="cb6-462"><a href="#cb6-462" aria-hidden="true" tabindex="-1"></a>::: {.callout-note collapse=&quot;true&quot;}</span>
+<span id="cb6-463"><a href="#cb6-463" aria-hidden="true" tabindex="-1"></a><span class="fu">## Single models: the grid search&#39;s trainings and the final model</span></span>
+<span id="cb6-464"><a href="#cb6-464" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-467"><a href="#cb6-467" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-468"><a href="#cb6-468" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-469"><a href="#cb6-469" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-470"><a href="#cb6-470" aria-hidden="true" tabindex="-1"></a>print_comparison(ALL_RUNS)</span>
+<span id="cb6-471"><a href="#cb6-471" aria-hidden="true" tabindex="-1"></a>print_fold_comparison(ALL_RUNS, reference<span class="op">=</span><span class="st">&quot;FeedforwardTwo&quot;</span>)</span>
+<span id="cb6-472"><a href="#cb6-472" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-473"><a href="#cb6-473" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-474"><a href="#cb6-474" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>In cross-validation the single models tie: 0.773–0.778.</span>
+<span id="cb6-475"><a href="#cb6-475" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>On the test set the single CNN (0.693) and U-Net (0.718) drop: one start is a lottery.</span>
+<span id="cb6-476"><a href="#cb6-476" aria-hidden="true" tabindex="-1"></a>:::</span>
+<span id="cb6-477"><a href="#cb6-477" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-478"><a href="#cb6-478" aria-hidden="true" tabindex="-1"></a>::: {.callout-note collapse=&quot;true&quot;}</span>
+<span id="cb6-479"><a href="#cb6-479" aria-hidden="true" tabindex="-1"></a><span class="fu">## Why the ensemble: the CNN&#39;s random starts (scratch runs on the old table, December 21–22)</span></span>
+<span id="cb6-480"><a href="#cb6-480" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-481"><a href="#cb6-481" aria-hidden="true" tabindex="-1"></a><span class="al">![Five random starts of the CNN and FeedforwardTwo on every fold, and their average (from `manual_zone/scratch/cnn_random_starts.py`).](../runs/scratch_cnn_random_starts/random_starts.png)</span></span>
+<span id="cb6-482"><a href="#cb6-482" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-483"><a href="#cb6-483" aria-hidden="true" tabindex="-1"></a><span class="al">![Five random starts on every fold, each stopped early on half 1: one start (dots) and the average of the five, at patience 100 (stars) and 10 (crosses) (from `manual_zone/scratch/cnn_patience_starts.py`).](../runs/scratch_cnn_patience_starts/patience_starts.png)</span></span>
 <span id="cb6-484"><a href="#cb6-484" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-485"><a href="#cb6-485" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;!-- The talking points below are FeedforwardTwo&#39;s single final model on the test set (the runs of</span></span>
-<span id="cb6-486"><a href="#cb6-486" aria-hidden="true" tabindex="-1"></a><span class="co">2026-12-25); the figures show it too (ILLUSTRATED_RUN in the setup chunk). --&gt;</span></span>
-<span id="cb6-487"><a href="#cb6-487" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-488"><a href="#cb6-488" aria-hidden="true" tabindex="-1"></a>::: {.panel-tabset}</span>
-<span id="cb6-489"><a href="#cb6-489" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-490"><a href="#cb6-490" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Confusion matrix</span></span>
+<span id="cb6-485"><a href="#cb6-485" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>One CNN was a lottery: from 5 random starts its fold score moved by about 0.02 and its mean</span>
+<span id="cb6-486"><a href="#cb6-486" aria-hidden="true" tabindex="-1"></a>  probability by 0.12 (FeedforwardTwo 0.006 and 0.016).</span>
+<span id="cb6-487"><a href="#cb6-487" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Averaging 5 starts, each stopped early on its own half 1, fixed most of it: 0.790 against 0.765 for</span>
+<span id="cb6-488"><a href="#cb6-488" aria-hidden="true" tabindex="-1"></a>  one start. Patience 10, 30 and 100 made no difference; 5 starts at a fixed 2 epochs averaged only 0.774.</span>
+<span id="cb6-489"><a href="#cb6-489" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>That became the ensemble step in <span class="in">`run.py`</span>, used for every model above.</span>
+<span id="cb6-490"><a href="#cb6-490" aria-hidden="true" tabindex="-1"></a>:::</span>
 <span id="cb6-491"><a href="#cb6-491" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-494"><a href="#cb6-494" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-495"><a href="#cb6-495" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-496"><a href="#cb6-496" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-497"><a href="#cb6-497" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;confusion_matrix&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-498"><a href="#cb6-498" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-492"><a href="#cb6-492" aria-hidden="true" tabindex="-1"></a><span class="fu">## Metrics on the test set</span></span>
+<span id="cb6-493"><a href="#cb6-493" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-494"><a href="#cb6-494" aria-hidden="true" tabindex="-1"></a>Each tab: the metric&#39;s definition (from the glossary), what a perfect and a no-skill model score, a</span>
+<span id="cb6-495"><a href="#cb6-495" aria-hidden="true" tabindex="-1"></a>figure of FeedforwardTwo on its test set, and the metric for every finished model.</span>
+<span id="cb6-496"><a href="#cb6-496" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-497"><a href="#cb6-497" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;!-- The talking points below are FeedforwardTwo&#39;s single final model on the test set (the runs of</span></span>
+<span id="cb6-498"><a href="#cb6-498" aria-hidden="true" tabindex="-1"></a><span class="co">2026-12-25); the figures show it too (ILLUSTRATED_RUN in the setup chunk). --&gt;</span></span>
 <span id="cb6-499"><a href="#cb6-499" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-500"><a href="#cb6-500" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-500"><a href="#cb6-500" aria-hidden="true" tabindex="-1"></a>::: {.panel-tabset}</span>
 <span id="cb6-501"><a href="#cb6-501" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-502"><a href="#cb6-502" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Every threshold metric is a ratio of these four cells: recall = TP / (TP + FN), specificity =</span>
-<span id="cb6-503"><a href="#cb6-503" aria-hidden="true" tabindex="-1"></a>  TN / (TN + FP), precision = TP / (TP + FP), TSS = recall + specificity − 1.</span>
-<span id="cb6-504"><a href="#cb6-504" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>At 0.5 the model flags 30% of the test pixels as burned, though 17.6% burned: 51,349 false alarms</span>
-<span id="cb6-505"><a href="#cb6-505" aria-hidden="true" tabindex="-1"></a>  against 27,831 burns caught. The probabilities run high (see Calibration), so many unburned pixels</span>
-<span id="cb6-506"><a href="#cb6-506" aria-hidden="true" tabindex="-1"></a>  pass 0.5.</span>
-<span id="cb6-507"><a href="#cb6-507" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The four cells move with the threshold; the curves in the next tabs show every threshold at once.</span>
-<span id="cb6-508"><a href="#cb6-508" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-509"><a href="#cb6-509" aria-hidden="true" tabindex="-1"></a><span class="fu">#### ROC AUC</span></span>
-<span id="cb6-510"><a href="#cb6-510" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-513"><a href="#cb6-513" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-514"><a href="#cb6-514" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-515"><a href="#cb6-515" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-516"><a href="#cb6-516" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;roc_auc&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-517"><a href="#cb6-517" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-518"><a href="#cb6-518" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-519"><a href="#cb6-519" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-502"><a href="#cb6-502" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Confusion matrix</span></span>
+<span id="cb6-503"><a href="#cb6-503" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-506"><a href="#cb6-506" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-507"><a href="#cb6-507" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-508"><a href="#cb6-508" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-509"><a href="#cb6-509" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;confusion_matrix&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-510"><a href="#cb6-510" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-511"><a href="#cb6-511" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-512"><a href="#cb6-512" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-513"><a href="#cb6-513" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-514"><a href="#cb6-514" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Every threshold metric is a ratio of these four cells: recall = TP / (TP + FN), specificity =</span>
+<span id="cb6-515"><a href="#cb6-515" aria-hidden="true" tabindex="-1"></a>  TN / (TN + FP), precision = TP / (TP + FP), TSS = recall + specificity − 1.</span>
+<span id="cb6-516"><a href="#cb6-516" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>At 0.5 the model flags 30% of the test pixels as burned, though 17.6% burned: 51,349 false alarms</span>
+<span id="cb6-517"><a href="#cb6-517" aria-hidden="true" tabindex="-1"></a>  against 27,831 burns caught. The probabilities run high (see Calibration), so many unburned pixels</span>
+<span id="cb6-518"><a href="#cb6-518" aria-hidden="true" tabindex="-1"></a>  pass 0.5.</span>
+<span id="cb6-519"><a href="#cb6-519" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The four cells move with the threshold; the curves in the next tabs show every threshold at once.</span>
 <span id="cb6-520"><a href="#cb6-520" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-521"><a href="#cb6-521" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.757: a random burned test pixel gets a higher probability than a random unburned one 76% of the time.</span>
-<span id="cb6-522"><a href="#cb6-522" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It uses only the ranking of the probabilities, so it is blind to calibration: training on 1:1 pixels</span>
-<span id="cb6-523"><a href="#cb6-523" aria-hidden="true" tabindex="-1"></a>  does not hurt it.</span>
-<span id="cb6-524"><a href="#cb6-524" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The curve is recall against the false alarm rate as the threshold slides from 1 to 0; the dot is 0.5.</span>
-<span id="cb6-525"><a href="#cb6-525" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>With 82% of pixels unburned, a small false alarm rate is still many pixels: read it with average precision.</span>
-<span id="cb6-526"><a href="#cb6-526" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-527"><a href="#cb6-527" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Average precision</span></span>
-<span id="cb6-528"><a href="#cb6-528" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-531"><a href="#cb6-531" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-532"><a href="#cb6-532" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-533"><a href="#cb6-533" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-534"><a href="#cb6-534" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;average_precision&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-535"><a href="#cb6-535" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-536"><a href="#cb6-536" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-537"><a href="#cb6-537" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-521"><a href="#cb6-521" aria-hidden="true" tabindex="-1"></a><span class="fu">#### ROC AUC</span></span>
+<span id="cb6-522"><a href="#cb6-522" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-525"><a href="#cb6-525" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-526"><a href="#cb6-526" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-527"><a href="#cb6-527" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-528"><a href="#cb6-528" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;roc_auc&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-529"><a href="#cb6-529" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-530"><a href="#cb6-530" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-531"><a href="#cb6-531" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-532"><a href="#cb6-532" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-533"><a href="#cb6-533" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.757: a random burned test pixel gets a higher probability than a random unburned one 76% of the time.</span>
+<span id="cb6-534"><a href="#cb6-534" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It uses only the ranking of the probabilities, so it is blind to calibration: training on 1:1 pixels</span>
+<span id="cb6-535"><a href="#cb6-535" aria-hidden="true" tabindex="-1"></a>  does not hurt it.</span>
+<span id="cb6-536"><a href="#cb6-536" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The curve is recall against the false alarm rate as the threshold slides from 1 to 0; the dot is 0.5.</span>
+<span id="cb6-537"><a href="#cb6-537" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>With 82% of pixels unburned, a small false alarm rate is still many pixels: read it with average precision.</span>
 <span id="cb6-538"><a href="#cb6-538" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-539"><a href="#cb6-539" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.375 against 0.176 for no skill: about 2.1 times better than flagging pixels at random.</span>
-<span id="cb6-540"><a href="#cb6-540" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Of the 10% of test pixels with the highest probabilities, 43.9% burned: 2.5 times the base rate.</span>
-<span id="cb6-541"><a href="#cb6-541" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It looks only at how the burned pixels are found, so it is more telling than ROC AUC when burns are rare.</span>
-<span id="cb6-542"><a href="#cb6-542" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The far left of the curve rests on few pixels, so it is noisy.</span>
-<span id="cb6-543"><a href="#cb6-543" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-544"><a href="#cb6-544" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Recall</span></span>
-<span id="cb6-545"><a href="#cb6-545" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-548"><a href="#cb6-548" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-549"><a href="#cb6-549" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-550"><a href="#cb6-550" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-551"><a href="#cb6-551" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;recall&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-552"><a href="#cb6-552" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-553"><a href="#cb6-553" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-554"><a href="#cb6-554" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-539"><a href="#cb6-539" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Average precision</span></span>
+<span id="cb6-540"><a href="#cb6-540" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-543"><a href="#cb6-543" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-544"><a href="#cb6-544" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-545"><a href="#cb6-545" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-546"><a href="#cb6-546" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;average_precision&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-547"><a href="#cb6-547" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-548"><a href="#cb6-548" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-549"><a href="#cb6-549" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-550"><a href="#cb6-550" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-551"><a href="#cb6-551" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.375 against 0.176 for no skill: about 2.1 times better than flagging pixels at random.</span>
+<span id="cb6-552"><a href="#cb6-552" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Of the 10% of test pixels with the highest probabilities, 43.9% burned: 2.5 times the base rate.</span>
+<span id="cb6-553"><a href="#cb6-553" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It looks only at how the burned pixels are found, so it is more telling than ROC AUC when burns are rare.</span>
+<span id="cb6-554"><a href="#cb6-554" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The far left of the curve rests on few pixels, so it is noisy.</span>
 <span id="cb6-555"><a href="#cb6-555" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-556"><a href="#cb6-556" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.603 at 0.5: the model flags 60% of the pixels that burned.</span>
-<span id="cb6-557"><a href="#cb6-557" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Recall rises as the threshold falls: 0.82 at 0.3, at the cost of specificity (0.55).</span>
-<span id="cb6-558"><a href="#cb6-558" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-559"><a href="#cb6-559" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Specificity</span></span>
-<span id="cb6-560"><a href="#cb6-560" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-563"><a href="#cb6-563" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-564"><a href="#cb6-564" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-565"><a href="#cb6-565" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-566"><a href="#cb6-566" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;specificity&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-567"><a href="#cb6-567" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-568"><a href="#cb6-568" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-569"><a href="#cb6-569" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-556"><a href="#cb6-556" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Recall</span></span>
+<span id="cb6-557"><a href="#cb6-557" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-560"><a href="#cb6-560" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-561"><a href="#cb6-561" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-562"><a href="#cb6-562" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-563"><a href="#cb6-563" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;recall&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-564"><a href="#cb6-564" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-565"><a href="#cb6-565" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-566"><a href="#cb6-566" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-567"><a href="#cb6-567" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-568"><a href="#cb6-568" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.603 at 0.5: the model flags 60% of the pixels that burned.</span>
+<span id="cb6-569"><a href="#cb6-569" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Recall rises as the threshold falls: 0.82 at 0.3, at the cost of specificity (0.55).</span>
 <span id="cb6-570"><a href="#cb6-570" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-571"><a href="#cb6-571" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.762 at 0.5: 76% of the unburned pixels are correctly left unflagged; 24% are false alarms, which</span>
-<span id="cb6-572"><a href="#cb6-572" aria-hidden="true" tabindex="-1"></a>  with so many unburned pixels is more pixels (51,349) than the burns caught (27,831).</span>
-<span id="cb6-573"><a href="#cb6-573" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-574"><a href="#cb6-574" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Precision</span></span>
-<span id="cb6-575"><a href="#cb6-575" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-578"><a href="#cb6-578" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-579"><a href="#cb6-579" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-580"><a href="#cb6-580" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-581"><a href="#cb6-581" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;precision&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-582"><a href="#cb6-582" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-583"><a href="#cb6-583" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-584"><a href="#cb6-584" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-571"><a href="#cb6-571" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Specificity</span></span>
+<span id="cb6-572"><a href="#cb6-572" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-575"><a href="#cb6-575" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-576"><a href="#cb6-576" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-577"><a href="#cb6-577" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-578"><a href="#cb6-578" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;specificity&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-579"><a href="#cb6-579" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-580"><a href="#cb6-580" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-581"><a href="#cb6-581" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-582"><a href="#cb6-582" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-583"><a href="#cb6-583" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.762 at 0.5: 76% of the unburned pixels are correctly left unflagged; 24% are false alarms, which</span>
+<span id="cb6-584"><a href="#cb6-584" aria-hidden="true" tabindex="-1"></a>  with so many unburned pixels is more pixels (51,349) than the burns caught (27,831).</span>
 <span id="cb6-585"><a href="#cb6-585" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-586"><a href="#cb6-586" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.351 at 0.5: of the flagged pixels, 35% burned; no skill gives 0.176.</span>
-<span id="cb6-587"><a href="#cb6-587" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Precision depends on the burned share: the same model scores higher where fire is more common, so</span>
-<span id="cb6-588"><a href="#cb6-588" aria-hidden="true" tabindex="-1"></a>  compare precision only on the same pixels.</span>
-<span id="cb6-589"><a href="#cb6-589" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-590"><a href="#cb6-590" aria-hidden="true" tabindex="-1"></a><span class="fu">#### TSS</span></span>
-<span id="cb6-591"><a href="#cb6-591" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-594"><a href="#cb6-594" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-595"><a href="#cb6-595" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-596"><a href="#cb6-596" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-597"><a href="#cb6-597" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;true_skill_statistic&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-598"><a href="#cb6-598" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-599"><a href="#cb6-599" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-600"><a href="#cb6-600" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-586"><a href="#cb6-586" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Precision</span></span>
+<span id="cb6-587"><a href="#cb6-587" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-590"><a href="#cb6-590" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-591"><a href="#cb6-591" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-592"><a href="#cb6-592" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-593"><a href="#cb6-593" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;precision&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-594"><a href="#cb6-594" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-595"><a href="#cb6-595" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-596"><a href="#cb6-596" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-597"><a href="#cb6-597" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-598"><a href="#cb6-598" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.351 at 0.5: of the flagged pixels, 35% burned; no skill gives 0.176.</span>
+<span id="cb6-599"><a href="#cb6-599" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Precision depends on the burned share: the same model scores higher where fire is more common, so</span>
+<span id="cb6-600"><a href="#cb6-600" aria-hidden="true" tabindex="-1"></a>  compare precision only on the same pixels.</span>
 <span id="cb6-601"><a href="#cb6-601" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-602"><a href="#cb6-602" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.366 at 0.5. The highest on the test set is 0.393, at 0.40, and TSS stays at 0.37–0.39 from 0.3 to</span>
-<span id="cb6-603"><a href="#cb6-603" aria-hidden="true" tabindex="-1"></a>  0.5: flat near its peak, so the choice of 0.5 costs little.</span>
-<span id="cb6-604"><a href="#cb6-604" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>A threshold picked on the test set is no longer tested by it: any other threshold would have to be</span>
-<span id="cb6-605"><a href="#cb6-605" aria-hidden="true" tabindex="-1"></a>  chosen on validation predictions.</span>
-<span id="cb6-606"><a href="#cb6-606" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Unlike precision, TSS does not depend on the burned share (Allouche et al. 2006).</span>
-<span id="cb6-607"><a href="#cb6-607" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-608"><a href="#cb6-608" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Brier skill score</span></span>
-<span id="cb6-609"><a href="#cb6-609" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-612"><a href="#cb6-612" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-613"><a href="#cb6-613" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-614"><a href="#cb6-614" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-615"><a href="#cb6-615" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;brier_skill_score&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-616"><a href="#cb6-616" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-617"><a href="#cb6-617" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-618"><a href="#cb6-618" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-602"><a href="#cb6-602" aria-hidden="true" tabindex="-1"></a><span class="fu">#### TSS</span></span>
+<span id="cb6-603"><a href="#cb6-603" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-606"><a href="#cb6-606" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-607"><a href="#cb6-607" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-608"><a href="#cb6-608" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-609"><a href="#cb6-609" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;true_skill_statistic&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-610"><a href="#cb6-610" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-611"><a href="#cb6-611" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-612"><a href="#cb6-612" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-613"><a href="#cb6-613" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-614"><a href="#cb6-614" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.366 at 0.5. The highest on the test set is 0.393, at 0.40, and TSS stays at 0.37–0.39 from 0.3 to</span>
+<span id="cb6-615"><a href="#cb6-615" aria-hidden="true" tabindex="-1"></a>  0.5: flat near its peak, so the choice of 0.5 costs little.</span>
+<span id="cb6-616"><a href="#cb6-616" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>A threshold picked on the test set is no longer tested by it: any other threshold would have to be</span>
+<span id="cb6-617"><a href="#cb6-617" aria-hidden="true" tabindex="-1"></a>  chosen on validation predictions.</span>
+<span id="cb6-618"><a href="#cb6-618" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Unlike precision, TSS does not depend on the burned share (Allouche et al. 2006).</span>
 <span id="cb6-619"><a href="#cb6-619" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-620"><a href="#cb6-620" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>−0.173: worse than predicting 17.6% for every pixel (Brier 0.170 against 0.145).</span>
-<span id="cb6-621"><a href="#cb6-621" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Not a ranking failure (ROC AUC 0.76) but a calibration one: the mean predicted probability is 0.35,</span>
-<span id="cb6-622"><a href="#cb6-622" aria-hidden="true" tabindex="-1"></a>  twice the burned share. Expected after training on pixels that were 50% burned.</span>
-<span id="cb6-623"><a href="#cb6-623" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>As trained, the U-Net (unbalanced) is the only ensemble above 0 (+0.14). After the fixed correction</span>
-<span id="cb6-624"><a href="#cb6-624" aria-hidden="true" tabindex="-1"></a>  for 1:1 training, every ensemble is (@sec-calibration).</span>
-<span id="cb6-625"><a href="#cb6-625" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-626"><a href="#cb6-626" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Calibration</span></span>
-<span id="cb6-627"><a href="#cb6-627" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-630"><a href="#cb6-630" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-631"><a href="#cb6-631" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-632"><a href="#cb6-632" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-633"><a href="#cb6-633" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;calibration&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-634"><a href="#cb6-634" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-635"><a href="#cb6-635" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-636"><a href="#cb6-636" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-620"><a href="#cb6-620" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Brier skill score</span></span>
+<span id="cb6-621"><a href="#cb6-621" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-624"><a href="#cb6-624" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-625"><a href="#cb6-625" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-626"><a href="#cb6-626" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-627"><a href="#cb6-627" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;brier_skill_score&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-628"><a href="#cb6-628" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-629"><a href="#cb6-629" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-630"><a href="#cb6-630" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-631"><a href="#cb6-631" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-632"><a href="#cb6-632" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>−0.173: worse than predicting 17.6% for every pixel (Brier 0.170 against 0.145).</span>
+<span id="cb6-633"><a href="#cb6-633" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Not a ranking failure (ROC AUC 0.76) but a calibration one: the mean predicted probability is 0.35,</span>
+<span id="cb6-634"><a href="#cb6-634" aria-hidden="true" tabindex="-1"></a>  twice the burned share. Expected after training on pixels that were 50% burned.</span>
+<span id="cb6-635"><a href="#cb6-635" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>As trained, the U-Net (unbalanced) is the only ensemble above 0 (+0.14). After the fixed correction</span>
+<span id="cb6-636"><a href="#cb6-636" aria-hidden="true" tabindex="-1"></a>  for 1:1 training, every ensemble is (@sec-calibration).</span>
 <span id="cb6-637"><a href="#cb6-637" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-638"><a href="#cb6-638" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Every bin lies below the diagonal: pixels given about 0.35 burned 15% of the time, about 0.55 burned</span>
-<span id="cb6-639"><a href="#cb6-639" aria-hidden="true" tabindex="-1"></a>  28%, about 0.84 burned 50%. Roughly half the predicted value, across the range.</span>
-<span id="cb6-640"><a href="#cb6-640" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The order is right (the observed share rises with every bin), which is what ROC AUC rewards; the scale</span>
-<span id="cb6-641"><a href="#cb6-641" aria-hidden="true" tabindex="-1"></a>  is wrong, which is what Brier and log loss punish.</span>
-<span id="cb6-642"><a href="#cb6-642" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Fixed by undoing the 1:1 sampling: a formula, nothing fitted (@sec-calibration). These figures show the</span>
-<span id="cb6-643"><a href="#cb6-643" aria-hidden="true" tabindex="-1"></a>  probabilities as trained.</span>
-<span id="cb6-644"><a href="#cb6-644" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-645"><a href="#cb6-645" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Log loss</span></span>
-<span id="cb6-646"><a href="#cb6-646" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-649"><a href="#cb6-649" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
-<span id="cb6-650"><a href="#cb6-650" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
-<span id="cb6-651"><a href="#cb6-651" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
-<span id="cb6-652"><a href="#cb6-652" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;log_loss&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
-<span id="cb6-653"><a href="#cb6-653" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
-<span id="cb6-654"><a href="#cb6-654" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-655"><a href="#cb6-655" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-638"><a href="#cb6-638" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Calibration</span></span>
+<span id="cb6-639"><a href="#cb6-639" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-642"><a href="#cb6-642" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-643"><a href="#cb6-643" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-644"><a href="#cb6-644" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-645"><a href="#cb6-645" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;calibration&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-646"><a href="#cb6-646" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-647"><a href="#cb6-647" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-648"><a href="#cb6-648" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-649"><a href="#cb6-649" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-650"><a href="#cb6-650" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Every bin lies below the diagonal: pixels given about 0.35 burned 15% of the time, about 0.55 burned</span>
+<span id="cb6-651"><a href="#cb6-651" aria-hidden="true" tabindex="-1"></a>  28%, about 0.84 burned 50%. Roughly half the predicted value, across the range.</span>
+<span id="cb6-652"><a href="#cb6-652" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The order is right (the observed share rises with every bin), which is what ROC AUC rewards; the scale</span>
+<span id="cb6-653"><a href="#cb6-653" aria-hidden="true" tabindex="-1"></a>  is wrong, which is what Brier and log loss punish.</span>
+<span id="cb6-654"><a href="#cb6-654" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>Fixed by undoing the 1:1 sampling: a formula, nothing fitted (@sec-calibration). These figures show the</span>
+<span id="cb6-655"><a href="#cb6-655" aria-hidden="true" tabindex="-1"></a>  probabilities as trained.</span>
 <span id="cb6-656"><a href="#cb6-656" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-657"><a href="#cb6-657" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.506 against 0.465 for no skill: worse than the constant, for the same reason as Brier.</span>
-<span id="cb6-658"><a href="#cb6-658" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It punishes confident mistakes: a burned pixel given 0.05 costs 3.0, given 0.3 costs 1.2.</span>
-<span id="cb6-659"><a href="#cb6-659" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The same formula as the training loss (<span class="in">`BCEWithLogitsLoss`</span>), but the training loss is on 1:1 pixels, so</span>
-<span id="cb6-660"><a href="#cb6-660" aria-hidden="true" tabindex="-1"></a>  their levels can&#39;t be compared.</span>
-<span id="cb6-661"><a href="#cb6-661" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-662"><a href="#cb6-662" aria-hidden="true" tabindex="-1"></a>:::</span>
+<span id="cb6-657"><a href="#cb6-657" aria-hidden="true" tabindex="-1"></a><span class="fu">#### Log loss</span></span>
+<span id="cb6-658"><a href="#cb6-658" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-661"><a href="#cb6-661" aria-hidden="true" tabindex="-1"></a><span class="in">```{python}</span></span>
+<span id="cb6-662"><a href="#cb6-662" aria-hidden="true" tabindex="-1"></a><span class="co">#| output: asis</span></span>
+<span id="cb6-663"><a href="#cb6-663" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
+<span id="cb6-664"><a href="#cb6-664" aria-hidden="true" tabindex="-1"></a>print_metric(<span class="st">&quot;log_loss&quot;</span>, ALL_RUNS, illustrated<span class="op">=</span>ILLUSTRATED_RUN)</span>
+<span id="cb6-665"><a href="#cb6-665" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
+<span id="cb6-666"><a href="#cb6-666" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-667"><a href="#cb6-667" aria-hidden="true" tabindex="-1"></a>--talking points--</span>
+<span id="cb6-668"><a href="#cb6-668" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-669"><a href="#cb6-669" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>0.506 against 0.465 for no skill: worse than the constant, for the same reason as Brier.</span>
+<span id="cb6-670"><a href="#cb6-670" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>It punishes confident mistakes: a burned pixel given 0.05 costs 3.0, given 0.3 costs 1.2.</span>
+<span id="cb6-671"><a href="#cb6-671" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>The same formula as the training loss (<span class="in">`BCEWithLogitsLoss`</span>), but the training loss is on 1:1 pixels, so</span>
+<span id="cb6-672"><a href="#cb6-672" aria-hidden="true" tabindex="-1"></a>  their levels can&#39;t be compared.</span>
+<span id="cb6-673"><a href="#cb6-673" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-674"><a href="#cb6-674" aria-hidden="true" tabindex="-1"></a>:::</span>
 </code></pre></div><button title="Copy to Clipboard" class="code-copy-button" data-in-quarto-modal><i class="bi"></i></button></div>
 </div></div></div></div></div>
 </div> <!-- /content -->

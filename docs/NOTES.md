@@ -3270,3 +3270,66 @@ per setting, chosen on their averages): the top few settings, or every new
 setting (the user's question). For `unet_wide`: every setting from 5 starts
 is 5,760 trainings, about 3 days at 0.7 min; the top 5 need 240 more
 (start 1 is the grid's own), about 3 hours.
+
+## Overnight results, the crash, and the report's ranking table (2026-12-29)
+
+**The unbalanced CNN** (`cnn_patch_unbalanced`, setting 12 with
+`balance: false`; all four steps, 30 of 30 checks): a tie with the
+balanced CNN in cross-validation. Ensemble half-2 ROC AUC higher on 5 of 12
+folds, mean +0.001 (fold differences -0.019 to +0.039); average precision
++0.002. As trained, its probabilities are calibrated: Brier skill 0.133 in
+cross-validation, against 0.141 for the balanced CNN after the fixed
+correction (-0.265 before). Test set (its one scoring): ROC AUC 0.813,
+average precision 0.509, Brier skill 0.204, against the balanced ensemble's
+0.793, 0.487 and 0.159 corrected. The test set is one place, 14 blocks;
+cross-validation, 12 folds, says tie. Its starts stop later (median best
+epoch 4 against 2) and vary a little less (sd 0.015 against 0.019 within a
+fold). So for the CNN, as for the U-Net (NOTES 2026-12-23), balancing
+changes the probability level, not the ranking; the correction makes the
+two equivalent.
+
+**The finer-stopping test** (`cnn_finer_stopping.py`, 111 minutes, repeat
+1's folds, 3 starts; `runs/scratch_cnn_finer_stopping/`). The built-in check
+held exactly: at 1e-4, "every epoch" repeated the ensemble's starts 1-3
+epoch by epoch (differences 0.00000) with the same best epochs, on all 12.
+Half 2, means over the 4 folds:
+
+| learning rate, stopping | chosen at (epochs, median) | one start | sd between starts | 3 starts averaged | average precision (averaged) | Brier skill (averaged, corrected) |
+|---|---|---|---|---|---|---|
+| 1e-4, every epoch (the runs) | 1.5 | 0.774 | 0.019 | 0.789 | 0.455 | 0.148 |
+| 1e-4, 5 per epoch | 1.7 | 0.778 | 0.022 | 0.795 | 0.454 | 0.171 |
+| 3e-5, every epoch | 3.0 | 0.781 | 0.010 | 0.793 | 0.465 | 0.170 |
+| 3e-5, 5 per epoch | 3.5 | 0.785 | 0.015 | 0.797 | 0.481 | 0.167 |
+| 1e-5, every epoch | 9.0 | 0.792 | 0.009 | 0.805 | 0.489 | 0.174 |
+| 1e-5, 5 per epoch | 7.2 | 0.785 | 0.009 | 0.802 | 0.488 | 0.176 |
+| FeedforwardTwo (saved ensemble, starts 1-3) | | 0.789 | 0.005 | 0.793 | 0.443 | 0.152 |
+
+- A lower learning rate is the fix: at 1e-5 one start scores as well as
+  FeedforwardTwo, starts agree twice as closely, and 3 averaged reach
+  0.805 (average precision 0.489). Most of the gain is on fold 1 (3
+  averaged: 0.743 at 1e-4, 0.800 at 1e-5); folds 2-4 move by -0.01 to +0.01.
+- Checking 5 times per epoch: +0.006, +0.004 and -0.003. Once the
+  learning rate is lower the best epoch moves to about 9, where checking
+  once per epoch is fine. No change to `fit()` needed.
+- 1e-5 is the lowest rate tried, an edge again: the focused CNN grid
+  should include 3e-6. Trainings at 1e-5 ran 11-40 epochs, 2.4-8.4 min with
+  the 5 checks.
+- Four folds and three starts: a direction, not a verdict; the grid on all
+  12 folds decides.
+
+**The crash** (2026-12-29, about 06:20; the GAMs were running too): the
+unbalanced CNN and the finer-stopping test had finished on 12-28 (16:56
+and 18:56). `unet_wide` stopped at 655 of 1,152 trainings (repeat 2,
+setting 68 of 96); its files are saved after every training, so `--resume`
+from `EDF-DNN-side-runs-2` carries on. Z: has to be mounted first (the
+data copy is checked against it). The first side checkout
+(`EDF-DNN-side-runs`) is removed; its results are in `runs/`.
+
+**The report's ranking table** (the user, 2026-12-29): the same score
+columns for every model (best epoch, half-2 ROC AUC mean ± SD, half-2
+average precision); "ROC AUC, half 1" dropped (a check on the halves, not a
+result); "folds done" only while a run is going; hyperparameters a grid
+holds at one value named once above the table, read from the config
+(`searched_and_fixed` in `report/runs.py`). The single final model (step c)
+leaves the report: each model's best result is its ensemble (the
+calibration plan, next).

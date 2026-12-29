@@ -26,7 +26,7 @@ from edf_dnn.report.runs import (METRIC_LABELS, best_finished_run, calibrated_en
                                  paired_differences, trained_downsampled, training_burned_shares,
                                  confusion_counts, explored_burned_percent, fold_table, metric_table,
                                  no_skill_scores, ranked_settings, read_glossary, repeat_offsets_km, run_record,
-                                 run_status, same_data_file, same_split, threshold_sweep)
+                                 run_status, same_data_file, same_split, searched_and_fixed, threshold_sweep)
 from edf_dnn.train.calibration import undo_downsampling
 from edf_dnn.train.metrics import compute_metrics
 from edf_dnn.train.thresholds import OUTCOMES, threshold_rules
@@ -391,6 +391,25 @@ def test_run_results_pieces_work_on_their_own(tmp_path, capsys, monkeypatch):
     assert len(shown) == 3
     assert shown[1]._suptitle.get_text().startswith("Learning curves of setting 1 ")
     plt.close("all")
+
+
+def test_ranking_names_fixed_settings_once_and_shows_folds_done_only_while_running(tmp_path, capsys):
+    # The real configs: cnn_patch lists one hidden size and one patch size, mlp_single none
+    searched, fixed = searched_and_fixed(load_experiment("cnn_patch")[0])
+    assert fixed == {"hidden_size": 128, "patch_size": 9}
+    assert sorted(searched) == ["dropout", "learning_rate", "weight_decay"]
+    assert searched_and_fixed(load_experiment(NAME)[0])[1] == {}
+
+    run_dir = make_run_folder(tmp_path)   # 2 of the 12 folds per setting: still running
+    sections.print_settings_ranking(NAME, runs_dir=tmp_path)
+    printed = capsys.readouterr().out
+    assert "folds done" in printed and "Held at one value" not in printed
+    assert "ROC AUC, half 1" not in printed and "average precision, half 2" in printed
+    # Every setting on all 12 folds: the column goes
+    results = pd.read_csv(run_dir / "cv_results.csv").assign(folds_done=12)
+    results.to_csv(run_dir / "cv_results.csv", index=False)
+    sections.print_settings_ranking(NAME, runs_dir=tmp_path)
+    assert "folds done" not in capsys.readouterr().out
 
 
 def test_comparison_table_and_fold_comparison_print(tmp_path, capsys):

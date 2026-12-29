@@ -20,7 +20,7 @@ from edf_dnn.report.runs import (EXPERIMENTS, EXPLORE, GLOSSARY, METRIC_LABELS, 
                                  confusion_counts, describe_setting, expected_trainings, fold_table, has_ensemble,
                                  hyperparameter_names, load_experiment, metric_table, no_skill_scores,
                                  paired_differences, ranked_settings, read_glossary, repeat_offsets_km, run_record,
-                                 run_status, same_data_file, same_split, threshold_sweep)
+                                 run_status, same_data_file, same_split, searched_and_fixed, threshold_sweep)
 from edf_dnn.train.run import grid_settings, new_model, uses_tiles
 from edf_dnn.train.thresholds import flagged, outcomes
 
@@ -182,25 +182,38 @@ def print_run_status(name, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
 
 
 def print_settings_ranking(name, top=None, runs_dir=RUNS, experiments_dir=EXPERIMENTS):
-    """The settings ranked by mean half-2 ROC AUC, best first: all of them, or only the `top` few."""
+    """The settings ranked by mean half-2 ROC AUC, best first: all of them, or only the `top` few.
+
+    The same score columns for every model; one column per hyperparameter
+    the grid varies, and those it holds at one value named above the table
+    (read from the config, so they stay right when a grid changes). "folds
+    done" only while cross-validation is still running.
+    """
     if not run_has_started(name, runs_dir):
         return
-    experiment, _ = load_experiment(name, experiments_dir)
-    hyperparameters = hyperparameter_names(experiment)
+    experiment, data = load_experiment(name, experiments_dir)
+    searched, fixed = searched_and_fixed(experiment)
     ranked = ranked_settings(runs_dir / name)
+    if fixed:
+        print("Held at one value in this grid: "
+              + ", ".join(f"{hyperparameter.replace('_', ' ')} {value:g}" for hyperparameter, value in fixed.items())
+              + ".\n")
     if top is not None and top < len(ranked):
         print(f"The {top} best of {len(ranked)} settings (all of them: `runs/{name}/cv_results.csv`).\n")
+    folds_per_setting = data["n_folds"] * data["n_repeats"]
+    still_running = (ranked["folds_done"] < folds_per_setting).any()
+    if top is not None:
         ranked = ranked.head(top)   # already sorted best first, like head() in R
 
     table = pd.DataFrame({"rank": ranked["rank"], "setting": ranked["setting"]})
-    for hyperparameter in hyperparameters:
+    for hyperparameter in searched:
         table[hyperparameter.replace("_", " ")] = ranked[hyperparameter].map("{:g}".format)
-    table["folds done"] = ranked["folds_done"]
+    if still_running:
+        table["folds done"] = ranked["folds_done"]
     table["best epoch (median)"] = ranked["best_epoch_median"].map("{:g}".format)
     table["ROC AUC, half 2 (mean ± SD)"] = [f"{mean:.3f} ± {sd:.3f}" if pd.notna(sd) else f"{mean:.3f}"
                                             for mean, sd in zip(ranked["validation_roc_auc_mean"],
                                                                 ranked["validation_roc_auc_sd"])]
-    table["ROC AUC, half 1"] = ranked["stopping_half_roc_auc_mean"].map("{:.3f}".format)
     table["average precision, half 2"] = ranked["validation_average_precision_mean"].map("{:.3f}".format)
     print(html_table(table) + "\n")
 

@@ -56,6 +56,25 @@ def hyperparameter_names(experiment):
     return list(grid_settings(experiment)[0])
 
 
+def searched_and_fixed(experiment):
+    """The hyperparameters a grid varies, and those it holds at one value.
+
+    A config can list one value (hidden_size: [128]): it is still part of
+    the grid's design, but a column of one value tells the reader nothing,
+    so the ranking table names it once above instead.
+
+    Returns (searched, fixed), e.g. (["dropout", "learning_rate"], {"hidden_size": 128})
+    """
+    settings = grid_settings(experiment)
+    searched, fixed = [], {}
+    for name in settings[0]:
+        if len({setting[name] for setting in settings}) > 1:   # like length(unique(...)) > 1 in R
+            searched.append(name)
+        else:
+            fixed[name] = settings[0][name]
+    return searched, fixed
+
+
 def expected_trainings(experiment, data):
     """Settings x folds x repeats: how many trainings cross-validation runs."""
     return len(grid_settings(experiment)) * data["n_folds"] * data["n_repeats"]

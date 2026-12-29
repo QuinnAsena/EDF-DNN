@@ -26,7 +26,7 @@ EDF-DNN/
 ├── cluster_jobs/           job scripts for the NCAR cluster
 ├── reports/                Quarto .qmd reports
 ├── data/        (gitignored)  the copy of the historical table (CSV) the runs read, and the older table
-├── docs/                   notes, TODO, plan, runbook, this file, glossary
+├── docs/                   notes, TODO, plan, report plan, runbook, this file, glossary
 └── manual_zone/            my area
     ├── scratch/            learning and verification mini scripts, on the real data
     ├── artifacts/          reference diagrams (CNN, MLP, U-Net)

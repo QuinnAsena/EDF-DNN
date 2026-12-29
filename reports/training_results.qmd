@@ -80,7 +80,7 @@ The expected benefits of the DNNs are that MLPs can learn non-linear relationshi
 
 Matching Lora's design
 
-- 200 km blocks; 20% of the `{python} f"{n_pixels:,}"` pixels held out as the test set
+- 200 km blocks; `{python} n_test_blocks` named blocks (20% of the `{python} f"{n_pixels:,}"` pixels) held out as the test set
 - Target variable: `burned01` = 1.2 km pixels with > 50% burned in 2010–2024;
   - includes only cells with more than 20% forest cover
   - ~`{python} burned_percent`% burned pixels
@@ -245,7 +245,7 @@ print_glossary([
 
 ### MLP results
 
-The following is the top 5 hyper-parameter selection results from a grid search per model. The best setting is chosen on the mean ROC AUC across all folds and repeats.
+The following is the top 5 hyper-parameter selection results from a grid search per model. The best setting is chosen on the mean ROC AUC on half 2 across all folds and repeats.
 
 ```{python}
 #| output: asis
@@ -314,9 +314,9 @@ for name in CNN_RUNS:
     print_final_model(name)
 ```
 
-Marginally outperforms the MLPs:
+Marginally outperforms the MLPs in cross-validation (half 2 means):
 
-1. Test ROC AUC = 0.778: a 78% chance that a random burned pixel gets a higher probability than a random unburned one.
+1. ROC AUC = 0.778: a 78% chance that a random burned pixel gets a higher probability than a random unburned one.
 2. Recall (true positive rate) = 0.658: the model correctly identifies 65.8% of burned pixels.
 3. Precision = 0.351: of the pixels the model flags as burned, only 35% actually burned.
 4. Specificity (true negative rate) = 0.713: 71.3% of unburned pixels are correctly left alone.
@@ -332,10 +332,10 @@ Notable:
   cross-validation, with a mean probability of 0.12. One CNN is a lottery; the ensemble fixes it
   (@sec-best).
 
-This might be a red flag so I'm testing more learning rates and weight decays.
+This might be a red flag, so I'm testing lower learning rates and checking half 1 more often within an epoch (weight decay comes in the next grid).
 
-- Epoch 1 isn't untrained on epoch 1 barely trained. An epoch is about 1,000 weight updates for the CNN (about 260,000 balanced pixels in batches of 256), against about 63 for the MLP. The CNN reaches its best somewhere inside those first 1,000 updates.
-- This is the lucky starting point lottery. The CNN's useful training is so short that one start's result is largely luck. the Ensemble does well because averaging 5 starts hides the lucky start.
+- Epoch 1 isn't 'barely trained': an epoch is about 1,000 weight updates for the CNN (about 260,000 balanced pixels in batches of 256), against about 63 for the MLP. The CNN reaches its best somewhere inside those first 1,000 updates.
+- This is the lucky starting point lottery. The CNN's useful training is so short that one start's result is largely luck. The ensemble does well because averaging 5 starts evens that luck out.
 
 
 ### U-Net results
