@@ -8,10 +8,12 @@
 # learning rate x weight decay at every update, so at 1e-5 a decay of 0.1
 # pulls 10 times less than at 1e-4, and at 1e-6 it is in effect off. 1.0 at
 # 1e-5 restores the pull cnn_patch chose (about 1% per epoch).
+# Unbalanced (the user, 2026-12-29): every training pixel at the real burned
+# share, as cnn_patch_unbalanced (a tie with the balanced CNN) and the U-Net.
 # 6 settings x 4 folds x 3 repeats = 72 trainings, then the final model and
-# the ensemble of 60. Rough time (an epoch is about 11 s; how many epochs
-# 3e-6 and 1e-6 need is a guess): 13 hours for the grid, 5-20 hours for the
-# ensemble at the winning rate; 2-3 times that unbalanced.
+# the ensemble of 60. Rough time (an unbalanced epoch is about 30 s; how many
+# epochs 3e-6 and 1e-6 need is a guess): 20-26 hours for the grid, 10-20 for
+# the ensemble at the winning rate.
 
 name: cnn_patch_low_rate         # = the run folder name; keep equal to this file's name
 overwrite: false
@@ -23,7 +25,7 @@ model:
   patch_size: [9]
 
 training:
-  balance: true                  # TO SET after the mlp_two_layer_unbalanced check: false if it ties (docs/report-plan.md)
+  balance: false                 # no downsampling (run.downsamples); the user, 2026-12-29 (docs/report-plan.md)
   learning_rate: [1.0e-5, 3.0e-6, 1.0e-6]
   weight_decay: [0.1, 1.0]
   batch_size: 256                # as cnn_patch
