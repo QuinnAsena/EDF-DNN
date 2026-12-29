@@ -1,0 +1,28 @@
+# configs/experiments/mlp_two_layer_unbalanced.yaml
+# A side check (the user, 2026-12-29; NOTES 2026-12-29): FeedforwardTwo's
+# chosen setting from mlp_two_layer (setting 2) with one change, no 1:1
+# downsampling, as cnn_patch_unbalanced did for the CNN. The MLP has never
+# been trained unbalanced (geocomp-2025 compared pos_weight with downsampling
+# only). If it ranks as well as the balanced MLP (ensemble ROC AUC 0.777 in
+# cross-validation), every model may run unbalanced and the calibration step
+# leaves the main line (docs/report-plan.md).
+# One setting x 4 folds x 3 repeats = 12 trainings, then the final model and
+# the ensemble of 60. Each epoch has about 3 times the pixels of a balanced
+# one (0.6 min per balanced training): about 2 hours on the GPU.
+
+name: mlp_two_layer_unbalanced   # = the run folder name; keep equal to this file's name
+overwrite: false
+
+model:
+  architecture: FeedforwardTwo
+  hidden_size: [128]             # setting 2 of mlp_two_layer, as chosen there (2026-12-25)
+  dropout: [0.1]
+
+training:
+  balance: false                 # the one change: no downsampling (run.downsamples)
+  learning_rate: [5.0e-4]
+  batch_size: 4096               # as mlp_two_layer: the same pixels per weight update, so about 3 times the updates per epoch
+  max_epochs: 1000
+  patience: 30                   # as mlp_two_layer
+
+device: auto

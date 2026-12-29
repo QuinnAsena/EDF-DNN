@@ -438,6 +438,25 @@ tree) removes the checkout; the run folder stays in `runs/`. First used for
 `cnn_patch_unbalanced` (2026-12-28): the CNN's chosen setting with
 `balance: false`, a side check on 1:1 downsampling (NOTES 2026-12-28).
 
+### Sharing Cuddles with the GAMs: memory
+
+The GAMs run on the Windows side and have peaked at 224 of the 256 GB
+(steadier around 136 GB). WSL may take up to 125 GB (half, the default: there's
+no `.wslconfig`), and Linux keeps file cache Windows can't take back quickly,
+so together they can run Windows out of memory. The crash of 2026-12-29 may
+have been that, though Windows logged no cause (NOTES 2026-12-29).
+
+- **Log memory** while runs go: `manual_zone/scratch/memory_log.sh` writes
+  Windows' free memory, the R processes, WSL's virtual machine and WSL's own
+  use to `runs/scratch_memory_log.csv` once a minute (start line in its header).
+- **Measure a run's peak** by starting it under `/usr/bin/time -v`: the line
+  "Maximum resident set size" at the end of its log is the peak, in KB.
+- **Cap WSL** once a peak is known: `C:\Users\asenaq\.wslconfig` with
+  `[wsl2]` and `memory=32GB` (the peak plus a margin), then `wsl --shutdown` in
+  Windows PowerShell, which ends every WSL program and VS Code's WSL window,
+  and unmounts Z:. At the cap, Linux stops the run (it resumes) instead of
+  Windows freezing.
+
 ## Checking the pipeline step by step
 
 Scripts in `manual_zone/scratch/`, in pipeline order, to step through with

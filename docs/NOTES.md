@@ -3333,3 +3333,43 @@ holds at one value named once above the table, read from the config
 (`searched_and_fixed` in `report/runs.py`). The single final model (step c)
 leaves the report: each model's best result is its ensemble (the
 calibration plan, next).
+
+**Addendum (2026-12-29, afternoon): the crash's record, balancing, learning rates.**
+
+- *The crash.* Windows' System log: an unexpected stop at about 05:45
+  (Kernel-Power 41: no bug-check code, no power-button press), restarted
+  08:34. No low-memory warning (Resource-Exhaustion-Detector 2004), no
+  hardware (WHEA) or GPU-driver errors before it. `unet_wide` trained at its
+  usual 0.7-1.1 min per training up to its last line. So no recorded cause.
+  The user: the GAMs have peaked at 224 GB (then about 136 GB); Windows has
+  256 GB and WSL may take 125 GB (no `.wslconfig`). Memory is the likely
+  suspect, not proven. Now: `manual_zone/scratch/memory_log.sh` logs both
+  sides once a minute (`runs/scratch_memory_log.csv`, from 16:44; at the
+  start: Windows 138 GB free, R 92 GB, WSL 3 GB); the MLP check runs under
+  `/usr/bin/time -v` for its peak; then a cap (runbook, "Sharing Cuddles with
+  the GAMs").
+- *Balancing.* The MLP has never trained unbalanced: geocomp-2025 compared
+  only `pos_weight` with downsampling (0.798 against 0.796) and kept
+  downsampling for its 3.7x faster epochs. With the U-Net (three ways within
+  0.003) and the CNN (a tie) unaffected, `mlp_two_layer_unbalanced.yaml`
+  checks the MLP. The user: if it ties, every model runs unbalanced (one
+  recipe; honest probabilities, no correction; all unburned pixels used), a
+  step away from the colleague's 1:1 training that the `balance` switch keeps
+  reversible.
+- *The CNN's learning rate.* The user: search the learning rate alone, the
+  rest fixed at setting 12. Weight decay goes with it: AdamW's pull per
+  update is learning rate x weight decay, about 1% per epoch at 1e-4 and 0.1
+  (about 1,000 updates), 0.1% at 1e-5 and 0.01% at 1e-6. So
+  `cnn_patch_low_rate.yaml` is learning rate [1e-5, 3e-6, 1e-6] x weight
+  decay [0.1, 1.0]; its `balance` waits on the MLP check.
+- *Does the U-Net want lower rates too? No: the opposite.* Half-2 means by
+  learning rate: `unet` 0.740 / 0.760 / 0.762 at 1e-4 / 5e-4 / 1e-3 (median
+  best epochs 8, 14, 18); `unet_wide` so far 0.768 / 0.772 / 0.774 at 5e-4 /
+  1e-3 / 2e-3 (repeat 1, complete: 0.768 / 0.775 / 0.777). The U-Net's batch
+  is 65,536 cells (16 tiles) against the CNN's 256 pixels, so it makes about
+  27 updates per epoch (about 430 tiles) against about 1,000. Each update
+  averages over far more cells, so its steps are smoother and can be bigger;
+  the CNN's many small noisy steps overfit within an epoch at 1e-4. The
+  CNN's lesson that does carry over: search past the grid's edge, which for
+  the U-Net is the top (`unet_wide` already goes to 2e-3; the gain is
+  flattening).
