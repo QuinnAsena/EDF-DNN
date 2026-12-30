@@ -12,13 +12,15 @@ model:
   dropout: [0.1, 0.3, 0.5]       # the same three in every config (2026-12-17); 0.3 and 0.5: more regularisation may carry better to new places
 
 training:
+  balance: false                 # every training pixel at the real burned share (the user, 2026-12-30):
+                                 # balanced and unbalanced tied for the MLP and the CNN (NOTES 2026-12-30)
   learning_rate: [1.0e-3, 5.0e-4, 1.0e-4]  # the same three in every config (2026-12-17). 1e-4 is back. On random
                                  # folds MLPs hit the 1000-epoch cap; on blocked folds best epochs were at most 381
                                  # at 1e-3 and 5e-4 (NOTES 2026-12-07). 1e-4 takes smaller steps: check epochs_run
   batch_size: 4096
   max_epochs: 1000               # a time cap: ~3 s per epoch on the laptop CPU, real data (hidden 256); ~40 epochs per training
   patience: 30                   # stop after 30 epochs without a better ROC AUC on half 1 of the validation fold
-  # Imbalance: every training fold is downsampled to 50/50 burned/unburned.
-  # (pos_weight was dropped: same AUC in geocomp-2025, see NOTES.md)
+  # Imbalance: none since 2026-12-30. The balanced runs (every training fold
+  # downsampled to 50/50) are kept in runs/old_balanced_2026-12-30/.
 
 device: auto                     # auto = GPU if available, else CPU

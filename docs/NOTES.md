@@ -3373,3 +3373,120 @@ calibration plan, next).
   CNN's lesson that does carry over: search past the grid's edge, which for
   the U-Net is the top (`unet_wide` already goes to 2e-3; the gain is
   flattening).
+
+## Balanced against unbalanced FeedforwardTwo; peak memory (2026-12-30)
+
+`mlp_two_layer_unbalanced` (setting 2, `balance: false`; 473c2ed, clean)
+finished 2026-12-29 in 76 min; `verify_ensemble.py` 30 of 30. Ensembles,
+half 2 (balanced: probabilities with the fixed correction):
+
+| | balanced | unbalanced |
+|---|---|---|
+| CV ROC AUC (mean of 12 folds) | 0.777 | 0.773 |
+| CV average precision | 0.412 | 0.408 |
+| CV Brier skill | 0.139 (corrected) | 0.135 (as trained) |
+| CV mean probability (16.6% burned) | 0.152 (corrected) | 0.154 |
+| one start, CV ROC AUC | 0.771 | 0.767 |
+| test ROC AUC / average precision | 0.769 / 0.391 | 0.767 / 0.388 |
+| test Brier skill / mean probability (17.6% burned) | 0.118 / 0.134 | 0.120 / 0.139 |
+| best epoch (median) / ensemble minutes | 22 / 35 | 6 / 61 |
+
+- Fold by fold the unbalanced ensemble is higher on 3 of 12 folds (ROC AUC),
+  mean -0.004; the differences run -0.030 to +0.022 (sd 0.013, so the mean's
+  standard error is about 0.004). Average precision -0.004 (4 of 12), Brier
+  skill -0.004 (5 of 12). A tie, at most a hair in favour of balancing; the
+  CNN's check went the other way (+0.001, 5 of 12).
+- Unbalanced, the probabilities land where the corrected balanced ones do,
+  with no correction step. Epochs have 3 times the pixels, so best epochs
+  are about a third (22 -> 6) and the ensemble took 1.7 times as long.
+- Peak memory (`/usr/bin/time -v`, "Maximum resident set size"): 7.9 GB for
+  the MLP run. The CNN run's high-water mark after its grid and 50 ensemble
+  starts: 12.5 GB.
+- The memory log overnight (2026-12-29 16:44 to 12-30 08:17): R processes
+  111-114 GB (no peak near 224 GB), Windows never below 103 GB free, WSL's
+  virtual machine at most 22 GB (about 15 GB in use plus 7 GB file cache).
+- *First read of `cnn_patch_low_rate`* (unbalanced, grid done, ensemble
+  running): single starts over all 12 folds, 0.772-0.778 for the six
+  settings, against 0.769 for the unbalanced CNN at 1e-4 and 0.778 for
+  cnn_patch's chosen 1e-4 (the best of 18, so flattered). Chosen: 3e-6 with
+  weight decay 1.0 (0.778); weight decay made no difference. The lower rates
+  help on repeat 1 (0.785-0.796 against 0.779) but not on repeat 3, so the
+  finer-stopping test's +0.018 on repeat 1 was partly that repeat's luck. The
+  ensemble decides.
+
+**Decision (the user, 2026-12-30): no balancing, for every model.** The
+MLP's check and the CNN's tied with their balanced runs, and the U-Net was
+never balanced. Unbalanced training keeps the probabilities at the real
+burned share (no correction step), uses every unburned pixel, and gives the
+three families one recipe. It departs from the colleague's 1:1 training; the
+`balance` switch keeps it reversible.
+
+- `mlp_single`, `mlp_two_layer` and `mlp_tapered` now say `balance: false`
+  and rerun under the same names, so the report keeps reading them. The
+  balanced runs move to `runs/old_balanced_2026-12-30/` as each rerun starts.
+  The default in `run.downsamples` stays `true`: the old runs' saved configs
+  have no `balance` key. *Corrected the same day:* the report decides whether
+  to correct from `configs/experiments/<name>.yaml`, not from the run's saved
+  config, so until each MLP rerun replaces its old run the report would show
+  that balanced run uncorrected (TODO: read the saved config).
+- The CNN's main run becomes `cnn_patch_low_rate` (unbalanced; its ensemble
+  is finishing); `cnn_patch` and `cnn_patch_unbalanced` stay as records.
+- Calibration (the fixed correction) leaves the report's main tables; its
+  code stays for balanced runs (docs/report-plan.md).
+- Order on the GPU: `cnn_patch_low_rate` finishes; the user caps WSL
+  (`.wslconfig`, 32 GB; runbook, "Sharing Cuddles with the GAMs"); `unet_wide`
+  resumes; then the three MLP grids, each followed by `verify_ensemble.py`.
+  Unbalanced MLP trainings took about 1.6 times the balanced ones in the
+  check, so the three grids with their ensembles take roughly 15-20 hours.
+
+## Balanced against unbalanced, pixel by pixel (2026-12-30)
+
+The colleague asked whether dropping balancing changes individual pixels or
+the map's patterns, not only the domain-level scores, and whether unbalanced
+networks' probabilities settle at the burned share as a random forest's or
+XGBoost's do. `manual_zone/scratch/balance_pixel_check.py` compares the two
+pairs that differ only in balancing (FeedforwardTwo: `mlp_two_layer` against
+`mlp_two_layer_unbalanced`; PatchCNN: `cnn_patch` against
+`cnn_patch_unbalanced`) on every pool pixel (1,049,399), each predicted by the
+15 models that never trained on it (out-of-fold, 3 repeats x 5 starts; balanced
+runs corrected per round). The test set is not read. Results and figures in
+`runs/scratch_balance_pixels/`.
+
+| | FeedforwardTwo | PatchCNN |
+|---|---|---|
+| Mean probability: balanced as trained / corrected / unbalanced (16.4% burned) | 0.382 / 0.153 / 0.154 | 0.366 / 0.160 / 0.171 |
+| Rank correlation, pixel by pixel | 0.979 | 0.958 |
+| Median difference of a pixel | 0.012 | 0.021 |
+| Flagged by both (as many as burned) | 91% | 84% |
+| Typical difference (RMS) | 0.031 | 0.061 |
+| ... expected from the starts' luck alone | 0.017 | 0.056 |
+| ... balancing's own part | 0.025 | 0.018-0.025 |
+
+- **Yes, they settle at the burned share,** as the colleague's trees do:
+  unbalanced 0.154 and 0.171 against 16.4% burned. Balanced networks sit at
+  0.37-0.38 until corrected. The spread (10th-99th percentiles) and the
+  reliability diagrams match too.
+- **Pixels move a little, for real.** Balancing's own part is about 0.025 per
+  pixel (root mean square) in both models, found by taking out what two
+  ensembles of the same recipe differ by (starts 1-2 against 3-4). For the MLP
+  that is more than a 15-model ensemble's luck (0.017); for the CNN much less
+  (0.056): its start lottery dominates.
+- **Where:** the MLP's unbalanced probabilities are slightly flatter (+0.005
+  where low, -0.01 where high); the CNN's slightly higher in the middle
+  (+0.02-0.03 at 0.15-0.45). On the maps the differences are regional patches
+  of up to about 0.05 (MLP), not a domain-wide shift.
+- **The CNN's maps depend on its starts:** two 6-model ensembles of the same
+  recipe differ by regional patches of 0.1. A 60-model average halves the
+  15-model luck (about 0.028 RMS), so the future maps need the full ensemble.
+- **Neither catches more burned pixels.** Per round (5 starts), flagging as
+  many pixels as burned catches 43.2% of the burned ones either way for the
+  MLP (45.1% and 45.2% for the CNN); unbalanced is ahead in 7 of 12 rounds,
+  by -0.03 to +0.03 (CNN -0.06 to +0.03). The top 5% and top 30% tie too (5-6
+  of 12). At the top 5% the two recipes pick somewhat different pixels (their
+  gap is about twice two sets of starts'), but not better ones.
+- Neither recipe is more right: they tie on half-2 scores, on reliability and
+  on burned pixels caught. The user, 2026-12-30: convinced; the decision to
+  drop balancing stands.
+- The difference maps (6 models against 6) look stronger for the CNN than its
+  histogram suggests: the colour stops at +/-0.1, and about a fifth of its
+  pixels move more than that, by luck as much as by recipe.

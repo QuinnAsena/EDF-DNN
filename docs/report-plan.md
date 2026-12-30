@@ -7,11 +7,13 @@
 
 ## Waiting on
 
-- [ ] **Balancing decision.** The unbalanced CNN tied the balanced one; the
-      MLP has never been trained without balancing. If an unbalanced
-      FeedforwardTwo ties too, everything may run unbalanced, and calibration
-      leaves the main tables (see "Calibration" below).
-- [ ] **CNN learning-rate grid** (1e-5 and below). Sets the CNN section's numbers.
+- [x] **Balancing decision** (2026-12-30): no balancing for any model. The
+      unbalanced MLP and CNN both tied their balanced runs. The MLP grids
+      rerun unbalanced (same run names); calibration leaves the main tables.
+- [ ] **The MLP reruns** (`mlp_single`, `mlp_two_layer`, `mlp_tapered`,
+      unbalanced). Until they finish, the report's MLP sections are empty.
+- [ ] **CNN learning-rate grid** (`cnn_patch_low_rate`, unbalanced; grid done,
+      ensemble finishing 2026-12-30). Becomes the report's CNN run.
 - [ ] **`unet_wide`** (stopped by the crash at 655 of 1,152 trainings;
       resumable). Decides which U-Net run the report shows.
 - [ ] **Second round** (5 starts for the top settings), if we run it.
@@ -43,12 +45,10 @@
 
 ## Calibration
 
-- **If any model stays balanced:** the prior correction applies to it (code
-  exists: `train/calibration.py`, `report/runs.py`). The Calibration section
-  explains it, and the best-result tables use corrected probabilities.
-- **If everything runs unbalanced:** the section shrinks to one talking point
-  on why there's no balancing (van den Goorbergh et al. 2022). The code stays,
-  so a balanced run can still be corrected.
+- **Decided 2026-12-30: everything runs unbalanced.** The section shrinks to
+  one or two talking points: why there's no balancing (van den Goorbergh et
+  al. 2022), and the two checks that showed it ranks as well (MLP and CNN,
+  NOTES 2026-12-30). The correction code stays, for a balanced run.
 
 ## Thresholds and maps
 
