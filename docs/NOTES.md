@@ -3422,13 +3422,17 @@ three families one recipe. It departs from the colleague's 1:1 training; the
 `balance` switch keeps it reversible.
 
 - `mlp_single`, `mlp_two_layer` and `mlp_tapered` now say `balance: false`
-  and rerun under the same names, so the report keeps reading them. The
-  balanced runs move to `runs/old_balanced_2026-12-30/` as each rerun starts.
-  The default in `run.downsamples` stays `true`: the old runs' saved configs
-  have no `balance` key. *Corrected the same day:* the report decides whether
-  to correct from `configs/experiments/<name>.yaml`, not from the run's saved
-  config, so until each MLP rerun replaces its old run the report would show
-  that balanced run uncorrected (TODO: read the saved config).
+  and rerun under the same names, so the report keeps reading them.
+  *Changed the same evening (the user): nothing is "old".* The balanced runs
+  stay live beside the unbalanced ones, in case we revert: renamed to
+  `runs/<name>_balanced/` (logs too), each with its own config
+  `configs/experiments/<name>_balanced.yaml` (the balanced config of
+  0fa7a00, renamed, with `balance: true`; grids checked equal to the saved
+  runs'). The report decides whether to correct from
+  `configs/experiments/<name>.yaml`, not from the run's saved config, so the
+  balanced runs need these configs; with them the report corrects them
+  (checked: 0.37-0.38 to 0.15). The default in `run.downsamples` stays
+  `true`: the old saved configs have no `balance` key.
 - The CNN's main run becomes `cnn_patch_low_rate` (unbalanced; its ensemble
   is finishing); `cnn_patch` and `cnn_patch_unbalanced` stay as records.
 - Calibration (the fixed correction) leaves the report's main tables; its
@@ -3490,3 +3494,40 @@ runs corrected per round). The test set is not read. Results and figures in
 - The difference maps (6 models against 6) look stronger for the CNN than its
   histogram suggests: the colour stops at +/-0.1, and about a fifth of its
   pixels move more than that, by luck as much as by recipe.
+
+## The CNN's lower learning rates: better single networks, not a better ensemble (2026-12-30)
+
+`cnn_patch_low_rate` (unbalanced; patch 9, hidden size 128, dropout 0.3;
+learning rate 1e-5 / 3e-6 / 1e-6 x weight decay 0.1 / 1.0) finished with 30 of
+30 checks, peak memory 12.5 GB.
+
+- **Grid (one start per fold, 12 folds):** 1e-5 0.775, 3e-6 0.777, 1e-6 0.773
+  (weight decay made no difference). For a single network the curve peaks at
+  3e-6, so the edge is found, but the top is flat: 1e-5 to 1e-6 lie within
+  about 0.005, the luck of a 12-fold mean of single starts. Median best epoch
+  4 / 7 / 15.5, about 4.5 / 5.5 / 8.7 minutes a training.
+- **Single networks got better and steadier:** one start 0.772 against 0.765
+  at 1e-4 (`cnn_patch_unbalanced`), and starts on the same fold differ by sd
+  0.009 against 0.015. The lottery mostly goes away.
+- **The ensemble got slightly worse:** 5 starts averaged, 0.782 against
+  0.789 at 1e-4, both unbalanced; -0.006 on average, ahead on 6 of 12 folds
+  (-0.09 to +0.04). Averaging gains only +0.010 at 3e-6 against +0.024 at
+  1e-4: the starts agree, so there is less to cancel. The test scores point
+  the same way; not used to choose.
+- **So the grid's ranking (one start) and what we use (the 5-start average)
+  disagree for the CNN.** The best CNN we have is still 1e-4 unbalanced
+  (`cnn_patch_unbalanced`, 0.789). Choosing CNN settings needs their
+  ensemble scores: the "second round" (TODO). Which CNN run the report shows
+  is open (docs/report-plan.md).
+
+**`unet_wide`, partway (repeat 1 complete, 384 of 1,152 trainings):**
+learning rate 5e-4 0.768, 1e-3 0.775, 2e-3 0.777, still rising slightly at
+the top (tile 128: 0.772 / 0.775 / 0.779; tile 64 flat from 1e-3). Levels,
+base maps, dropout and weight decay flat (0.773-0.774 each); tile 128 a
+little ahead (0.775 against 0.771). A higher-rate step (4e-3) waits for the
+full 12 folds, as planned.
+
+**Queue changed (the user, 2026-12-30):** the MLP reruns are lower priority
+than tuning the CNN and the U-Net, so only `unet_wide` and its checker are
+queued (the chain's waiting shell was stopped; the training was not touched).
+The balanced MLP runs stay live as `<name>_balanced` (see the decision above).

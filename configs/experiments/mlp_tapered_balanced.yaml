@@ -1,0 +1,30 @@
+# configs/experiments/mlp_tapered_balanced.yaml
+# Two hidden layers that narrow (hidden -> hidden/2): defined in geocomp-2025
+# but never trained, so there is no old result to compare with. Everything
+# that defines the run lives here and is copied into runs/mlp_tapered_balanced/.
+#
+# The balanced run of mlp_tapered (every training fold downsampled to 50/50),
+# trained before balancing was dropped (2026-12-30) and kept live beside the
+# unbalanced rerun, which is runs/mlp_tapered/. Its run folder was renamed from
+# runs/mlp_tapered/ (its saved config.yaml still says name: mlp_tapered).
+
+name: mlp_tapered_balanced               # = the run folder name; keep equal to this file's name
+overwrite: false                 # a rerun stops rather than delete a finished run (runs/mlp_tapered_balanced/)
+
+model:
+  architecture: FeedforwardTapered  # class name in edf_dnn.models
+  hidden_size: [128, 256]        # lists = values to grid-search over (geocomp-2025's grid)
+  dropout: [0.1, 0.3, 0.5]       # the same three in every config (2026-12-17); 0.3 and 0.5: more regularisation may carry better to new places
+
+training:
+  balance: true                  # downsampled to 50/50, then corrected (train/calibration.py); the
+                                 # report reads this to correct it
+  learning_rate: [1.0e-3, 5.0e-4, 1.0e-4]  # the same three in every config (2026-12-17). 1e-4 is back. On random
+                                 # folds MLPs hit the 1000-epoch cap; on blocked folds best epochs were at most 381
+                                 # at 1e-3 and 5e-4 (NOTES 2026-12-07). 1e-4 takes smaller steps: check epochs_run
+  batch_size: 4096
+  max_epochs: 1000               # a time cap
+  patience: 30                   # stop after 30 epochs without a better ROC AUC on half 1 of the validation fold
+  # Imbalance: every training fold is downsampled to 50/50 burned/unburned.
+
+device: auto                     # auto = GPU if available, else CPU

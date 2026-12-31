@@ -1,0 +1,30 @@
+# configs/experiments/cnn_patch_rate_3e-4.yaml
+# The CNN's ensemble at learning rate 3e-4 (the user, 2026-12-30; NOTES
+# 2026-12-30, "The CNN's lower learning rates"). One start per fold ranked
+# 3e-6 best, but its 5-start ensemble (0.782) came out below the one at 1e-4
+# (cnn_patch_unbalanced, 0.789): lower rates make the starts agree, so
+# averaging gains less. This run gives the ensemble above 1e-4 (cnn_patch's
+# grid tried 5e-4 and 1e-3, one start per fold, never as an ensemble), so the
+# CNN's learning rate can be chosen on what we use: the ensemble.
+# Otherwise exactly cnn_patch_unbalanced: unbalanced, setting 12 of cnn_patch.
+# One setting x 4 folds x 3 repeats = 12 trainings, then the final model and
+# the ensemble of 60: about 5-7 hours on the GPU.
+
+name: cnn_patch_rate_3e-4        # = the run folder name; keep equal to this file's name
+overwrite: false
+
+model:
+  architecture: PatchCNN
+  hidden_size: [128]             # setting 12 of cnn_patch, as cnn_patch_unbalanced
+  dropout: [0.3]
+  patch_size: [9]
+
+training:
+  balance: false                 # no downsampling (run.downsamples), as every run since 2026-12-30
+  learning_rate: [3.0e-4]        # the one change from cnn_patch_unbalanced (1e-4)
+  weight_decay: [0.1]            # as cnn_patch_unbalanced (flat in cnn_patch_low_rate)
+  batch_size: 256
+  max_epochs: 1000
+  patience: 10
+
+device: auto

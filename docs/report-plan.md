@@ -10,10 +10,12 @@
 - [x] **Balancing decision** (2026-12-30): no balancing for any model. The
       unbalanced MLP and CNN both tied their balanced runs. The MLP grids
       rerun unbalanced (same run names); calibration leaves the main tables.
+      The balanced runs stay live as `<name>_balanced` (runs and configs).
 - [ ] **The MLP reruns** (`mlp_single`, `mlp_two_layer`, `mlp_tapered`,
-      unbalanced). Until they finish, the report's MLP sections are empty.
-- [ ] **CNN learning-rate grid** (`cnn_patch_low_rate`, unbalanced; grid done,
-      ensemble finishing 2026-12-30). Becomes the report's CNN run.
+      unbalanced), after the CNN and U-Net tuning. Until they finish, the
+      report's MLP sections are empty, or point them at the `_balanced` runs.
+- [ ] **Which CNN run** the report shows: `cnn_patch_low_rate`'s ensemble came
+      out below `cnn_patch_unbalanced`'s (NOTES 2026-12-30), so not settled.
 - [ ] **`unet_wide`** (stopped by the crash at 655 of 1,152 trainings;
       resumable). Decides which U-Net run the report shows.
 - [ ] **Second round** (5 starts for the top settings), if we run it.
